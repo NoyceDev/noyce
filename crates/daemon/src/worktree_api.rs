@@ -122,7 +122,7 @@ struct JiraPending {
 /// The linked Jira issue is updated after the repository lock is released, so a slow Jira
 /// site can never block other merge, discard or pull-request actions.
 pub(crate) async fn perform(
-    db: &Mutex<Database>,
+    db: &Arc<Mutex<Database>>,
     root: &Path,
     id: &str,
     action: Action,
@@ -231,6 +231,80 @@ async fn perform_locked(
         },
     };
     Ok((outcome, pending))
+}
+
+/// Removes a worktree whose work is all merged, and keeps the chat. Refuses anything else, however
+/// it was when it was offered. Returns the branch.
+pub(crate) async fn remove_spent(
+    db: &Mutex<Database>,
+    root: &Path,
+    id: &str,
+    busy: fn(&WorktreeRecord) -> bool,
+) -> Result<String, WorktreeError> {
+    let _one_at_a_time = ACTIONS.lock().await;
+    let record = find(db, root, id).await?;
+    if busy(&record) {
+        return Err(WorktreeError::InUse);
+    }
+    let kept = || {
+        WorktreeError::Kept(format!(
+            "Kept {}: it has work that is not merged, or that could not be checked.",
+            record.branch
+        ))
+    };
+    if !crate::tidy::spent(&record).await {
+        return Err(kept());
+    }
+    let done = wt::cleanup_worker_worktree(root, &record, false).await?;
+    if !done.worktree_removed {
+        return Err(done.warning.map_or_else(kept, WorktreeError::Kept));
+    }
+    restore_launch_repo(db, id, &record).await;
+    Ok(record.branch)
+}
+
+/// Deletes a worktree with everything in it, and keeps the chat. `seen` is what the person was
+/// shown and confirmed: when anything in it is different now, it stays. Returns the branch and its
+/// last commit.
+pub(crate) async fn remove_seen(
+    db: &Mutex<Database>,
+    root: &Path,
+    seen: &crate::tidy_review::Seen,
+    busy: fn(&WorktreeRecord) -> bool,
+) -> Result<(String, String), WorktreeError> {
+    let _one_at_a_time = ACTIONS.lock().await;
+    let record = find(db, root, &seen.session_id).await?;
+    let kept = |why: &str| {
+        Err(WorktreeError::Kept(format!(
+            "Kept {}: {why}",
+            record.branch
+        )))
+    };
+    if !crate::tidy::awake(Path::new(&record.repo)) {
+        return kept("its WSL distribution is not running.");
+    }
+    let found = crate::tidy_review::look(&record).await;
+    if !found.loss.known() {
+        return kept("what is in it could not be checked.");
+    }
+    if !found.matches(seen) {
+        return kept(
+            "it changed after you looked at it. Review it again to see what is in it now.",
+        );
+    }
+    // Asked last, so an agent that started meanwhile is seen.
+    let at_work = crate::workers::sessions_in_work(&*db.lock().await);
+    if at_work.is_none_or(|ids| ids.contains(&record.session_id)) || busy(&record) {
+        return Err(WorktreeError::InUse);
+    }
+    let done = wt::cleanup_worker_worktree(root, &record, true).await?;
+    if wt::load_record(root, &record.session_id).is_some() {
+        return Err(WorktreeError::Kept(done.warning.unwrap_or_else(|| {
+            format!("{} could not be removed. Try again.", record.branch)
+        })));
+    }
+    restore_launch_repo(db, &seen.session_id, &record).await;
+    Ok((record.branch, found.commit))
 }
 
 async fn http_action(
@@ -444,11 +518,9 @@ async fn chat_command(db: &Arc<Mutex<Database>>, request: &Value, id: &str) -> V
         let record = match find(db, &root, id).await {
             Ok(record) => Some(record),
             Err(_) => {
-                let workspace = {
-                    let db = db.lock().await;
-                    crate::workspace_files::resolve_session_workspace(&db, id).ok()
-                };
+                let workspace = crate::workspace_files::session_workspace(db, id).await;
                 workspace
+                    .ok()
                     .and_then(|workspace| noyce_pty::worktree_lane(&root, &workspace))
                     .and_then(|lane| wt::load_record(&root, &lane))
             }
@@ -638,13 +710,17 @@ async fn git_pane_command(
     reply
 }
 
-/// Sends a metadata-only Slack event naming the real project and agent.
+/// Notes which chat opened the pull request, and sends a metadata-only Slack event naming the real
+/// project and agent.
 async fn notify_pr_opened(
     db: &Arc<Mutex<Database>>,
     id: &str,
     repo: Option<&str>,
     url: Option<String>,
 ) {
+    if let Some(url) = &url {
+        crate::pull_requests::remember_chat(&*db.lock().await, url, id);
+    }
     let (mut project_name, mut project_key, agent) = crate::slack::session_project(db, id).await;
     if let Some(repo) = repo {
         (project_name, project_key) = crate::slack::project_from_repo(repo);
@@ -678,7 +754,7 @@ async fn git_remote_command(
             crate::working_folder::shown(db, id).await
         }
         // Moves the work of the folder the chat was opened in to a worktree of its own.
-        "worktree_move" => crate::workspace_files::resolve_session_workspace(&*db.lock().await, id),
+        "worktree_move" => crate::workspace_files::session_workspace(db, id).await,
         _ => crate::working_folder::acted_on(db, id).await,
     };
     let (workspace, (profile_id, profile_name)) = {

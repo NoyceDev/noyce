@@ -6,6 +6,7 @@ import { Select, SelectOption } from '../ui/Select';
 import { Segmented } from './Settings';
 import { reason } from '../ui/format';
 import { Icon } from '../ui/Icon';
+import { EmptyState } from '../ui/Primitives';
 import { useFocusTrap } from '../ui/focus-trap';
 import {
   CLONE_URL_TAB, cloneUrlProblem, hostOf, nameOf, prepSummary, stepWord,
@@ -47,6 +48,7 @@ export function RepoPicker({ source, distro, machine = null, initial, onUse, onC
     };
   }, []);
   const [providers, setProviders] = useState<RepoProvider[] | null>(null);
+  const [providersFailed, setProvidersFailed] = useState(false);
   const [tab, setTab] = useState('');
   const [query, setQuery] = useState('');
   const [search, setSearch] = useState('');
@@ -73,7 +75,7 @@ export function RepoPicker({ source, distro, machine = null, initial, onUse, onC
         setProviders(list);
         setTab((current) => current || list[0]?.provider || CLONE_URL_TAB);
       })
-      .catch(() => { if (live) { setProviders([]); setTab(CLONE_URL_TAB); } });
+      .catch(() => { if (live) { setProviders([]); setProvidersFailed(true); setTab(CLONE_URL_TAB); } });
     return () => { live = false; };
   }, [source]);
 
@@ -175,7 +177,7 @@ export function RepoPicker({ source, distro, machine = null, initial, onUse, onC
         </div>
         <div className="repo-picker">
           {providers !== null && providers.length === 0 && (
-            <p className="faint small">Sign in to GitHub, GitLab or Bitbucket under Settings, Connections to pick from your repositories, or enter a clone URL.</p>
+            <p className="faint small">{providersFailed ? 'Noyce could not read which services you are signed in to. Enter a clone URL, or close this and open it again.' : 'Sign in to GitHub, GitLab or Bitbucket under Settings, Connections to pick from your repositories, or enter a clone URL.'}</p>
           )}
 
           {tab && tab !== CLONE_URL_TAB && (
@@ -194,7 +196,7 @@ export function RepoPicker({ source, distro, machine = null, initial, onUse, onC
               {!search && shown !== null && shown.length > 0 && <div className="label" aria-hidden="true">Recent</div>}
               <div className="repo-list" role="listbox" aria-label={listName} aria-busy={loading}>
                 {shown === null && <p className="faint small">Loading repositories...</p>}
-                {shown !== null && shown.length === 0 && !listError && <p className="faint small">{search ? `No repositories match "${search}".` : 'No repositories found for this sign-in.'}</p>}
+                {shown !== null && shown.length === 0 && !listError && <EmptyState size="inline" title={search ? `No repositories match "${search}".` : 'No repositories found for this sign-in.'} />}
                 {shown?.map((item) => {
                   const selected = choice?.cloneUrl === item.clone_url;
                   return (

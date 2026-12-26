@@ -2,8 +2,10 @@
 // that is sent takes its place in the conversation.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Chat, Source } from '../data/source';
+import { localInput } from '../ui/chat-place';
 import { when } from '../ui/format';
 import { Icon } from '../ui/Icon';
+import type { ShowNotice } from '../ui/live';
 import { normalizeNativeQueue, type NativeQueueItem, sendAllQueued, sendNowLabel, sendNowReceipt } from '../ui/queue';
 import { LoadError } from '../ui/Skeleton';
 
@@ -14,10 +16,8 @@ const waits = (q: Queued) => ['pending', 'queued', 'delivering'].includes(q.stat
 const unsure = (q: Queued) => q.status === 'uncertain' || q.status === 'failed';
 /** Waiting for a set time, rather than for the agent to be free. */
 const scheduledLater = (q: Queued) => q.due_at * 1000 > Date.now() + 60000;
-/** A Unix time as the value a datetime-local field shows, in this device's time zone. */
-const localInput = (seconds: number) => { const d = new Date(seconds * 1000); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); };
 
-export function QueuedMessages({ source, chat, lastYours, bubble, onSent, onTaken }: { source: Source; chat: Chat; /** Your newest message in the chat: a new one may be one that waited. */ lastYours?: string; /** Draws a message as the chat does. */ bubble: (text: string) => ReactNode; /** One left the queue for the agent. */ onSent: (text: string) => void; /** The agent took one out of its own queue: the chat has it. */ onTaken: () => void }) {
+export function QueuedMessages({ source, chat, lastYours, newest, bubble, onSent, onTaken, onToast }: { source: Source; chat: Chat; /** Your newest message in the chat: a new one may be one that waited. */ lastYours?: string; /** The newest message shown: one that waits comes after it. */ newest: string | null; /** Draws a message as the chat does. */ bubble: (text: string) => ReactNode; /** One left the queue for the agent. */ onSent: (text: string, seen: { last: string | null; at: number }) => void; /** The agent took one out of its own queue: the chat has it. */ onTaken: () => void; onToast: ShowNotice }) {
   const [items, setItems] = useState<Queued[]>([]);
   const [native, setNative] = useState<NativeQueueItem[]>([]);
   const [mode, setMode] = useState(chat.sendNowMode);
@@ -27,13 +27,16 @@ export function QueuedMessages({ source, chat, lastYours, bubble, onSent, onTake
   const [sendingAll, setSendingAll] = useState(false);
   const [problem, setProblem] = useState('');
   const [note, setNote] = useState('');
-  const [removed, setRemoved] = useState<Queued | null>(null);
   // The message whose Send now found the agent busy with no way to add it without stopping.
   const [offer, setOffer] = useState<string | null>(null);
   // Stop held the queue: nothing goes out until the person writes again or sends a message.
   const [held, setHeld] = useState(false);
   const box = useRef<HTMLDivElement>(null);
-  const latest = useRef(0);
+  const reading = useRef<{ again: boolean } | null>(null);
+  // What the chat ended with, and when, as each message was first seen waiting: the agent's copy comes after that.
+  const seen = useRef(new Map<string, { last: string | null; at: number }>());
+  const newestNow = useRef(newest);
+  newestNow.current = newest;
   const shown = useRef<Queued[]>([]);
   shown.current = items;
   const agentHeld = useRef<NativeQueueItem[]>([]);
@@ -42,33 +45,49 @@ export function QueuedMessages({ source, chat, lastYours, bubble, onSent, onTake
   const taken = useRef(onTaken);
   taken.current = onTaken;
 
+  const began = (id: string) => { if (!seen.current.has(id)) seen.current.set(id, { last: newestNow.current, at: Date.now() }); };
+  const loadAgain = useRef<() => unknown>(() => undefined);
   const load = useCallback(() => {
     if (source.connection && source.connection.state !== 'ready') return Promise.resolve();
-    const turn = ++latest.current;
+    // One read at a time. What changed meanwhile makes its answer old, and it is asked once more.
+    if (reading.current) { reading.current.again = true; return Promise.resolve(); }
+    const read = { again: false };
+    reading.current = read;
     return source.command({ type: 'schedules', session_id: chat.id }, 'schedules').then((r) => {
-      if (turn !== latest.current) return;
+      if (reading.current !== read || read.again) return;
       // The desktop lists the newest first.
       const all = ((r.messages as Queued[]) || []).slice().reverse();
       const inAgent = normalizeNativeQueue(r.native_queue);
       const holds = (id: string) => inAgent.some((it) => it.id === id);
       // Typed into the agent's own queue it is delivered, but it still waits: not in the chat yet.
-      for (const was of shown.current) if (waits(was) && !holds(was.id) && all.some((it) => it.id === was.id && it.status === 'delivered')) sent.current(was.text);
+      for (const was of shown.current) if (waits(was) && !holds(was.id) && all.some((it) => it.id === was.id && it.status === 'delivered')) {
+        sent.current(was.text, seen.current.get(was.id) ?? { last: newestNow.current, at: Date.now() });
+      }
       if (agentHeld.current.some((was) => !holds(was.id))) taken.current();
       agentHeld.current = inAgent;
+      for (const it of all) if (waits(it)) began(it.id);
       setItems(all.filter((it) => waits(it) || (unsure(it) && it.text)));
       setHeld(r.held_after_stop === true);
       setMode(typeof r.send_now_mode === 'string' ? r.send_now_mode : chat.sendNowMode);
       setNative(inAgent);
       setFailed(false);
-    }).catch(() => { if (turn === latest.current) setFailed(true); });
+    }).catch(() => { if (reading.current === read) setFailed(true); }).finally(() => {
+      if (reading.current !== read) return;
+      reading.current = null;
+      if (read.again) void loadAgain.current();
+    });
   }, [source, chat.id, chat.sendNowMode]);
 
+  loadAgain.current = load;
+  useEffect(() => () => { reading.current = null; }, [load]);
   useEffect(() => { void load(); }, [load, chat.queuedCount, lastYours]);
   // Only a chat with something waiting is asked again and again.
   const some = items.length + native.length > 0 || Boolean(chat.queuedCount);
   useEffect(() => {
     if (!some) return;
-    const timer = window.setInterval(() => void load(), 5000);
+    // Not on top of a read that is under way: over a slow link no answer would ever count, and a
+    // message that went out would stay here as queued.
+    const timer = window.setInterval(() => { if (!reading.current) void load(); }, 5000);
     return () => window.clearInterval(timer);
   }, [some, load]);
   useEffect(() => {
@@ -76,6 +95,7 @@ export function QueuedMessages({ source, chat, lastYours, bubble, onSent, onTake
     // A message that was just queued is there at once, not after the desktop was asked.
     const changed = (event: Event) => {
       const added = (event as CustomEvent<{ chat: string; id: string; text: string; due_at?: number } | null>).detail;
+      if (added?.chat === chat.id) began(added.id);
       if (added?.chat === chat.id) setItems((list) => (list.some((it) => it.id === added.id) ? list : [...list, { id: added.id, text: added.text, due_at: added.due_at ?? 0, status: 'pending' }]));
       void load();
     };
@@ -91,7 +111,6 @@ export function QueuedMessages({ source, chat, lastYours, bubble, onSent, onTake
   }, [tapped]);
 
   const run = (type: string, id: string, more: Record<string, unknown> = {}, done?: () => void) => {
-    setRemoved(null);
     setProblem('');
     setNote('');
     source.command({ type, session_id: chat.id, id, ...more }, `${type}_ack`).then((r) => {
@@ -100,7 +119,8 @@ export function QueuedMessages({ source, chat, lastYours, bubble, onSent, onTake
       done?.();
       if (type === 'send_now') {
         const receipt = sendNowReceipt(r);
-        setNote(receipt.text);
+        // What did not go through yet stays next to the button that answers it.
+        if (receipt.needsInterrupt || receipt.uncertain) setNote(receipt.text); else onToast(receipt.text);
         setOffer(receipt.needsInterrupt ? id : null);
       } else if (type === 'cancel_schedule' || type === 'dismiss_message') {
         setItems((list) => list.filter((it) => it.id !== id));
@@ -113,11 +133,10 @@ export function QueuedMessages({ source, chat, lastYours, bubble, onSent, onTake
   };
   // Undo only for a message that can be put back whole: its secrets kept, and one the queue takes.
   const whole = (q: Queued) => !q.text.includes('[REDACTED') && !q.text.startsWith('/') && q.text.length <= 4000;
-  const remove = (q: Queued) => run('cancel_schedule', q.id, {}, () => setRemoved(whole(q) ? q : null));
   const putBack = (q: Queued) => {
-    setRemoved(null);
     run('schedule', crypto.randomUUID(), { text: q.text, due_at: Math.max(q.due_at, Math.floor(Date.now() / 1000) + 5) });
   };
+  const remove = (q: Queued) => run('cancel_schedule', q.id, {}, () => onToast('Message removed.', whole(q) ? { label: 'Undo', run: () => putBack(q) } : undefined));
   const sendAll = () => {
     setProblem('');
     setNote('');
@@ -130,7 +149,7 @@ export function QueuedMessages({ source, chat, lastYours, bubble, onSent, onTake
 
   const waiting = items.filter(waits).length;
   const sendNow = sendNowLabel(mode);
-  if (!some && !note && !problem && !removed) return null;
+  if (!some && !note && !problem) return null;
   return (
     <div ref={box} className="queued-list" role="group" aria-label="Queued messages">
       {failed && <LoadError what="queued messages" reason="the desktop did not answer" onRetry={load} compact />}
@@ -148,7 +167,7 @@ export function QueuedMessages({ source, chat, lastYours, bubble, onSent, onTake
       ))}
       {items.map((q) => {
         const timed = scheduledLater(q);
-        if (editing === q.id) return <Edit key={q.id} q={q} timed={timed} onCancel={() => setEditing(null)} onSave={(text, due_at) => run('update_schedule', q.id, { text, ...(due_at ? { due_at } : {}) })} />;
+        if (editing === q.id) return <EditQueued key={q.id} q={q} timed={timed} onCancel={() => setEditing(null)} onSave={(text, due_at) => run('update_schedule', q.id, { text, ...(due_at ? { due_at } : {}) })} />;
         return (
           <div key={q.id} className="bubble-wrap queued" data-open={tapped === q.id || offer === q.id || unsure(q) || undefined}>
             <div className="queued-text" onClick={(e) => { if (!(e.target as HTMLElement).closest('button, a')) setTapped((id) => (id === q.id ? null : q.id)); }}>{bubble(q.text)}</div>
@@ -172,15 +191,15 @@ export function QueuedMessages({ source, chat, lastYours, bubble, onSent, onTake
           </div>
         );
       })}
-      {removed && <p className="queued-note" role="status">Message removed. <button type="button" className="link-btn" onClick={() => putBack(removed)}>Undo</button></p>}
       {(problem || note) && <p className="queued-note" role={problem ? 'alert' : 'status'}>{problem || note}</p>}
     </div>
   );
 }
 
-function Edit({ q, timed, onCancel, onSave }: { q: Queued; timed: boolean; onCancel: () => void; onSave: (text: string, due_at?: number) => void }) {
+/** The words of a message that waits, being changed. */
+export function EditQueued({ q, timed, onCancel, onSave }: { q: Queued; timed: boolean; onCancel: () => void; onSave: (text: string, due_at?: number) => void }) {
   const [text, setText] = useState(q.text);
-  const [at, setAt] = useState(timed ? localInput(q.due_at) : '');
+  const [at, setAt] = useState(timed ? localInput(new Date(q.due_at * 1000)) : '');
   const field = useRef<HTMLTextAreaElement>(null);
   useEffect(() => { const el = field.current; el?.focus(); el?.setSelectionRange(el.value.length, el.value.length); }, []);
   const time = Date.parse(at);

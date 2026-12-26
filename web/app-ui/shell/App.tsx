@@ -10,16 +10,25 @@ import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState }
 import type { Approval, Chat as ChatItem, DeleteChatOptions, Project, ProviderLimits, Source, Today } from '../data/source';
 import { StatusBar } from './StatusBar';
 import { UpdateNotice } from '../ui/UpdateNotice';
+import { CopyOffer } from '../ui/ChatCopies';
 import { costTotal, unpricedNote, compact, ago, reason } from '../ui/format';
+import { ReopenBar } from '../ui/ReopenBar';
+import { TidyBar } from '../ui/TidyBar';
+import { type PlaceAction, isSnoozed, placeChat, placeUndo, snoozeChoices } from '../ui/chat-place';
+import { WaitingBar } from '../screens/WaitingMessages';
 import { Icon, Mark } from '../ui/Icon';
 import { LoadingState, SkChat } from '../ui/Skeleton';
+import { EmptyState } from '../ui/Primitives';
 import { Search, type WorkspaceBridge } from './Search';
-import { shortcutAction, type PaletteMode } from './quick-open';
-import { useRefreshOnReturn } from '../ui/live';
+import { type PaletteMode } from './quick-open';
+import { ariaKeys, inBrackets, keyLabel, keysOf, RUN_SHORTCUT, shellKeys, shortcutFor, type ShortcutId, useOverrides } from '../ui/shortcuts';
+import { useRefreshOnReturn, useTransientNotice } from '../ui/live';
 import { stepOf, useStepChat } from '../data/step-chat';
 import { announceChange, useDataChanged, wasDeleted, type DataTopic } from '../data/changes';
 import { useBusy } from '../ui/busy';
 import { drafts } from '../ui/drafts';
+import { draftFor, startText, type PullRequest } from '../data/pull-requests';
+import { seedComposer } from './Composer';
 import { BrowserPane, desktopBrowser } from '../ui/BrowserPane';
 import { OPEN_SPOTIFY_PANE, useSpotify } from '../ui/useSpotify';
 import { playOnThisComputer } from '../ui/spotify';
@@ -39,14 +48,17 @@ import { Insights } from '../screens/Insights';
 import { Jake } from '../screens/Jake';
 import { usePhoneStatus, useWidgets } from '../ui/StayConnected';
 import { moodOfAll, outfitOf, useJakeState } from '../data/jake';
+import { NEEDS_KEY, toldNeedsKey } from '../data/jake-sealed';
 import { JakeFace } from '../ui/jake/JakeFace';
 import { Automations } from '../screens/Automations';
 import { Sidebar } from './Sidebar';
+import { InstallHost } from '../ui/AgentInstall';
 import { ProjectTrustHost } from '../ui/ProjectTrust';
 import { conflictIndex, entriesOf, type ConflictEntry } from '../ui/conflicts';
 import { ActivityPane } from './ActivityPane';
 import { activityBadge, activityButtonLabel } from '../ui/activity-feed';
 import { ChatActions } from '../ui/ChatActions';
+import { openFind } from '../ui/FindInChat';
 import { hostSwitchRows } from '../data/host-selection';
 import { projectHere } from '../data/new-chat-place';
 import { useWorkspaceLayout } from '../ui/WorkspaceLayout';
@@ -58,21 +70,29 @@ import { demoBackend, desktopBackend } from '../data/onboarding';
 import { installLinkClicks } from '../ui/links';
 import { legacyLink } from '../ui/deep-link';
 import { linkTone, linkWord } from '../ui/link-status';
+import { SwitchComputer } from './SwitchComputer';
+import { showsNow } from '../../lib/tapped';
+import { chatOutOfReach, useTapped } from './tapped';
 import { LinkPill } from '../ui/LinkPill';
 import { LinkMenu } from '../ui/LinkMenu';
 import { freshState as freshSetupState, type StepId } from '../ui/setup-flow';
 import { ProfileSwitcher } from '../ui/ProfileSwitcher';
 import { activateUnifiedProfile, listUnifiedProfiles, type UnifiedProfile } from '../data/profiles';
+import { PullRequests } from '../screens/PullRequests';
 import { Tasks } from '../screens/Tasks';
 import { activeTab } from './active-tab';
 import { Running } from '../ui/Running';
 import { MobileHosts } from '../screens/MobileHosts';
 import { Switch } from '../screens/Settings';
+import { AppBoundary, ViewBoundary } from '../ui/ErrorBoundary';
+import { keepSame } from '../data/keep-same';
+import { useSteady } from '../ui/steady';
 import type { RemoteToggleState } from '../data/source';
 import { phoneChatsText, REMOTE_ON_LOCK, REMOTE_SWITCH, remoteToggleError } from '../ui/remote-toggle';
 import { usePref } from '../ui/prefs';
 import { limitsOriginOfWorkspace } from '../data/limits-origin';
 import { usePopoverFocus } from '../ui/popover-focus';
+import { Toast, toastIsProblem } from '../ui/Toast';
 
 function DesktopRemotePill({
   source,
@@ -208,7 +228,7 @@ function DesktopRemotePill({
   );
 }
 
-type Route = { view: 'home' | 'chat' | 'insights' | 'automations' | 'browser' | 'compare' | 'tasks' | 'hosts' | 'running' | 'jake'; chatId: string | null };
+type Route = { view: 'home' | 'chat' | 'insights' | 'automations' | 'browser' | 'compare' | 'tasks' | 'hosts' | 'running' | 'pulls' | 'jake'; chatId: string | null };
 
 const legacy = () => legacyLink(window.location.hash);
 
@@ -217,11 +237,14 @@ function readRoute(): Route {
   const [view, id] = hash.split('/');
   if (view === 'chat' && id) return { view: 'chat', chatId: decodeURIComponent(id) };
   if (view === 'compare' && id) return { view: 'compare', chatId: decodeURIComponent(id) };
-  if (view === 'insights' || view === 'automations' || view === 'browser' || view === 'tasks' || view === 'hosts' || view === 'running' || view === 'jake') return { view, chatId: null };
+  if (view === 'insights' || view === 'automations' || view === 'browser' || view === 'tasks' || view === 'hosts' || view === 'running' || view === 'pulls' || view === 'jake') return { view, chatId: null };
   // Old links: the phone's PRs & Linear tab is now Tasks.
   if (view === 'prs') return { view: 'tasks', chatId: null };
   return { view: 'home', chatId: null };
 }
+
+/** The unsent text of New chat (the Composer's own default key). */
+const NEW_CHAT_DRAFT = 'new';
 
 function hashGo(view: string, id?: string) {
   window.location.hash = id ? `#/${view}/${encodeURIComponent(id)}` : `#/${view}`;
@@ -268,24 +291,33 @@ function BrowserUseChip({ source, chats, activeChat, onOpen }: { source: Source;
   );
 }
 
+/** The check for approvals has failed for this long before it is shown as an error. */
+const APPROVAL_TROUBLE_MS = 60_000;
+
 /** Approvals waiting in any chat, answerable from any screen. Never approves anything by itself. */
 function ApprovalBar({ source, chats, his, activeChat, onOpen }: { source: Source; chats: ChatItem[] | null; /** Jake's sessions; what he asks is in the conversation with him. */ his: string[] | undefined; /** `jake` on his screen. */ activeChat: string | null; onOpen: (id: string) => void }) {
   const [pending, setPending] = useState<Approval[]>([]);
   const [failed, setFailed] = useState('');
-  const [pollError, setPollError] = useState('');
+  // A check that fails repeats by itself: said quietly at first, and as an error only when it lasts.
+  const [pollError, setPollError] = useState<{ text: string; lasting: boolean } | null>(null);
+  const failing = useRef({ misses: 0, since: 0 });
   // A new approval, or one answered on another device, shows here at once.
   const [heard, setHeard] = useState(0);
   useDataChanged(source, ['approvals'], () => setHeard((n) => n + 1));
   const deciding = useBusy();
   useEffect(() => {
     let live = true;
-    let misses = 0;
     let inFlight = false;
     const load = () => {
       if (inFlight) return;
       inFlight = true;
-      void source.approvals().then((all) => { misses = 0; if (live) { setPending(all); setPollError(''); } })
-        .catch((e: Error) => { misses += 1; if (live && misses >= 2) setPollError(explainServiceError(e, 'Noyce', 'the connection did not answer').text); })
+      void source.approvals().then((all) => { failing.current.misses = 0; if (live) { setPending((shown) => keepSame(shown, all)); setPollError(null); } })
+        .catch((e: Error) => {
+          const now = failing.current;
+          if (!now.misses) now.since = Date.now();
+          now.misses += 1;
+          if (live && now.misses >= 2) setPollError({ text: explainServiceError(e, 'Noyce', 'the connection did not answer').text, lasting: Date.now() - now.since >= APPROVAL_TROUBLE_MS });
+        })
         .finally(() => { inFlight = false; });
     };
     load();
@@ -324,7 +356,9 @@ function ApprovalBar({ source, chats, his, activeChat, onOpen }: { source: Sourc
         );
       })}
       {hidden.length > 0 && <button type="button" className="btn" onClick={() => onOpen(hidden[0].chatId)}>{hidden.length} more waiting</button>}
-      {pollError && <p className="error small" role="alert">Could not check approvals. {pollError} Retrying.</p>}
+      {pollError && (pollError.lasting
+        ? <p className="error small" role="alert">Could not check approvals. {pollError.text} Retrying.</p>
+        : <p className="faint small" role="status">Checking for approvals takes longer than usual. Retrying.</p>)}
       {failed && <p className="error small" role="alert">{failed}</p>}
     </section>
   );
@@ -375,11 +409,19 @@ function NotifyPrompt() {
   );
 }
 
-/**
- * `embedded` keeps navigation in memory instead of the page URL, for the live demo on the
- * website's landing page.
- */
-export function App({ source, embedded = false, setupDemo = false, initialChat = null }: { source: Source; embedded?: boolean; setupDemo?: false | 'local' | 'wsl'; initialChat?: string | null }) {
+type AppProps = {
+  source: Source;
+  /** Keeps navigation in memory instead of the page URL, for the live demo on the website's landing page. */
+  embedded?: boolean;
+  setupDemo?: false | 'local' | 'wsl';
+  initialChat?: string | null;
+};
+
+export function App(props: AppProps) {
+  return <AppBoundary source={props.source}><AppFrame {...props} /></AppBoundary>;
+}
+
+function AppFrame({ source, embedded = false, setupDemo = false, initialChat = null }: AppProps) {
   const spotify = useSpotify(source, { enabled: source.kind === 'local' });
   const spotifyConnected = source.kind === 'local' && spotify.connected === true;
   useDismissMenus();
@@ -423,7 +465,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
       if (document.visibilityState !== 'visible' || inFlight) return;
       inFlight = true;
       source.command({ type: 'conflicts' }, 'conflicts', 15000)
-        .then((r) => { if (live) setConflicts(conflictIndex(entriesOf(r))); })
+        .then((r) => { if (live) setConflicts((shown) => keepSame(shown, conflictIndex(entriesOf(r)))); })
         .catch(() => undefined)
         .finally(() => { inFlight = false; });
     };
@@ -581,6 +623,8 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
   }, [source, refreshDesktopAccount]);
   const [searchMode, setSearchMode] = useState<PaletteMode | null>(null);
   const [focusEventId, setFocusEventId] = useState<string | null>(null);
+  // The Pull requests page's Open tab: which chat should open which pull request.
+  const [prRequest, setPrRequest] = useState<{ chatId: string; number: number } | null>(null);
   // Activity's Open diff: which chat should open its diff, and a number that changes per request.
   const [diffRequest, setDiffRequest] = useState<{ chatId: string; seq: number } | null>(null);
   const workspaceBridgeRef = useRef<WorkspaceBridge | null>(null);
@@ -620,27 +664,51 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
   useDataChanged(source, ['profiles', 'devices', 'settings'], loadProfilesAndRemote);
 
   useEffect(() => {
-    // Ctrl+P is Quick open everywhere in the app. Taken first (capture on window) and stopped, so the
-    // browser's Print dialog and the browser pane's own Ctrl+P never run as well.
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && e.key.toLowerCase() === 'p') {
-        e.preventDefault();
-        e.stopPropagation();
-        setProfileMenuOpen((v) => !v);
-        return;
-      }
-      const next = shortcutAction(e);
-      if (next) {
-        e.preventDefault();
-        e.stopPropagation();
-        setSearchMode(next);
-      }
+    // Quick open and the other keys of the whole app (shortcuts.ts). Taken first (capture on window)
+    // and stopped, so the browser's Print dialog and the browser pane's own keys never run as well.
+    const run = (action: PaletteMode | 'profiles') => {
+      if (action === 'profiles') setProfileMenuOpen((v) => !v);
+      else setSearchMode(action);
     };
+    const onKey = (e: KeyboardEvent) => {
+      const action = shortcutFor(e, ['search', 'quick-open', 'commands', 'profiles']);
+      if (!action) return;
+      e.preventDefault();
+      e.stopPropagation();
+      run(action);
+    };
+    // A page in the desktop's browser pane had the keyboard: the shell names the action instead.
+    const onAsked = (event: Event) => {
+      const action = (event as CustomEvent<ShortcutId>).detail;
+      if (action === 'search' || action === 'quick-open' || action === 'commands') run(action);
+    };
+    window.addEventListener(RUN_SHORTCUT, onAsked);
     window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener(RUN_SHORTCUT, onAsked);
+    };
   }, []);
+  // The desktop shell reads the keys of a page in the browser pane, so it has to know the person's.
+  const shortcutKeys = useOverrides();
+  useEffect(() => {
+    const bridge = (window as unknown as { noyceDesktop?: { setShortcuts?: (keys: ReturnType<typeof shellKeys>) => Promise<void> } }).noyceDesktop;
+    void bridge?.setShortcuts?.(shellKeys(shortcutKeys)).catch(() => undefined);
+  }, [shortcutKeys]);
   const [projects, setProjects] = useState<Project[]>([]);
+  // Until each list was read once, an empty one is not known to be empty.
+  const [projectsRead, setProjectsRead] = useState<'no' | 'yes' | 'failed'>('no');
+  const [chatsError, setChatsError] = useState('');
   const [startIn, setStartIn] = useState<Project | null>(null);
+  // Start a chat on a pull request: the project and text New chat was opened with for it.
+  const [startOn, setStartOn] = useState<{ project: Project; url: string; text: string } | null>(null);
+  const startOnPull = (pr: PullRequest, project: Project) => {
+    const text = startText(pr);
+    seedComposer(NEW_CHAT_DRAFT, draftFor(text, drafts.get(NEW_CHAT_DRAFT), startOn?.text ?? ''));
+    setStartOn({ project, url: pr.url, text });
+    setStartIn(project);
+    go('home');
+  };
   // Translate an old-style link once, then keep the URL in the new form.
   useEffect(() => {
     if (embedded) return;
@@ -655,7 +723,8 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
     window.addEventListener('hashchange', apply);
     return () => window.removeEventListener('hashchange', apply);
   }, [embedded]);
-  const [toast, setToast] = useState('');
+  const notice = useTransientNotice(toastIsProblem);
+  const [, setToast] = notice;
   const [workerAlert, setWorkerAlert] = useState<WorkerAlert | null>(null);
   useEffect(() => {
     const onAlert = (event: Event) => {
@@ -728,22 +797,36 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
   // One round of list reads at a time: asks made meanwhile (a reply streaming in asks about once
   // a second) become one more round after it, instead of piling up on a busy computer.
   const listGate = useRef(newRefreshGate());
+  // A read without news leaves the list on screen as it is, so nothing is drawn again for it.
+  const showChats = useCallback((list: ChatItem[]) => setChats((shown) => keepSame(shown, list.filter((c) => !wasDeleted(source, c.id, c.hostedId)))), [source]);
   const latestRefresh = useRef<() => void>(() => undefined);
   const refresh = useCallback(() => {
     if (link === 'signed-out') return;
     gatedRefresh(listGate.current, () => {
       const read = ++listRead.current;
       return Promise.allSettled([
-        source.chats().then((list) => { if (read === listRead.current) setChats(list.filter((c) => !wasDeleted(source, c.id, c.hostedId))); })
-          .catch(() => { if (read === listRead.current) setChats((c) => c ?? []); }),
-        source.limits().then((l) => { setLimits(l); setLimitsError(''); }).catch((e: Error) => { setLimitsError(e.message || 'no answer'); setLimits((l) => l ?? []); }),
-        source.today().then(setToday).catch(() => undefined),
-        source.projects().then(setProjects).catch(() => undefined),
+        source.chats().then((list) => { if (read === listRead.current) { showChats(list); setChatsError(''); } })
+          .catch((e: Error) => { if (read === listRead.current) setChatsError(e.message || 'no answer'); }),
+        source.limits().then((l) => { setLimits((shown) => keepSame(shown, l)); setLimitsError(''); }).catch((e: Error) => { setLimitsError(e.message || 'no answer'); setLimits((l) => l ?? []); }),
+        source.today().then((t) => setToday((shown) => keepSame(shown, t))).catch(() => undefined),
+        source.projects().then((list) => { setProjects((shown) => keepSame(shown, list)); setProjectsRead('yes'); }).catch(() => setProjectsRead((was) => (was === 'yes' ? was : 'failed'))),
       ]);
     }, () => latestRefresh.current());
     refreshDesktopAccount();
-  }, [source, link, refreshDesktopAccount]);
+  }, [source, link, refreshDesktopAccount, showChats]);
   latestRefresh.current = refresh;
+  const selectComputer = (id: string) => {
+    source.connection?.selectHost?.(id);
+    // What is saved from it shows at once; a round of reads still open may wait for the last one.
+    const read = ++listRead.current;
+    source.chats().then((list) => { if (read === listRead.current) { showChats(list); setChatsError(''); } }).catch(() => undefined);
+    refresh();
+  };
+  const switchComputer = (id: string) => {
+    selectComputer(id);
+    // The open chat stays on the computer it is on.
+    if (route.view === 'chat') go('home');
+  };
   // A message notice moves chats up the list and changes their status; limits, totals and projects
   // do not change with it, so only the chat list is read (the phone link carries every read).
   const chatsGate = useRef(newRefreshGate());
@@ -752,10 +835,10 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
     if (link === 'signed-out') return;
     gatedRefresh(chatsGate.current, () => {
       const read = ++listRead.current;
-      return source.chats().then((list) => { if (read === listRead.current) setChats(list.filter((c) => !wasDeleted(source, c.id, c.hostedId))); })
-        .catch(() => { if (read === listRead.current) setChats((c) => c ?? []); });
+      return source.chats().then((list) => { if (read === listRead.current) { showChats(list); setChatsError(''); } })
+        .catch((e: Error) => { if (read === listRead.current) setChatsError(e.message || 'no answer'); });
     }, () => latestRefreshChats.current());
-  }, [source, link]);
+  }, [source, link, showChats]);
   latestRefreshChats.current = refreshChats;
   useEffect(() => {
     const sw = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined;
@@ -817,13 +900,20 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
   useEffect(() => {
     if (link === 'ready' && source.connection) keepPushSealed((request, reply) => source.command(request, reply)).catch(() => { /* an older desktop: plain sentences */ });
   }, [link, source]);
+  // A device that read Jake before he needed his key is told once how to be let in.
+  useEffect(() => {
+    if (jake.error === NEEDS_KEY && !toldNeedsKey()) setToast(NEEDS_KEY, { label: 'Jake\u2019s settings', run: () => openSettings('Jake') });
+  }, [jake.error, setToast, openSettings]);
   // The sessions Jake speaks in are his; the person talks to him on his own screen.
+  const hisChats = useRef(jake.state?.chats);
+  hisChats.current = keepSame(hisChats.current, jake.state?.chats);
   const ownChats = useMemo(() => {
     // Nothing to show while the link is being made is loading, not an empty list.
     if (!chats?.length && linkTone(link) === 'pending') return null;
-    const his = new Set(jake.state?.chats);
+    const his = new Set(hisChats.current);
     return his.size ? chats?.filter((c) => !his.has(c.id) && !his.has(c.hostedId ?? '')) ?? null : chats;
-  }, [chats, link, jake.state?.chats]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chats, link, hisChats.current]);
   const jakeMood = moodOfAll(jake.state, chats);
   usePhoneStatus(source, ownChats, jake.state);
   useWidgets(source, ownChats, jake.state);
@@ -839,8 +929,26 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
   const deletedOpen = Boolean(route.chatId && !found && wasDeleted(source, route.chatId, shown.current?.chat.id, shown.current?.chat.hostedId));
   const kept = !deletedOpen && shown.current && shown.current.route === route.chatId && shown.current.misses < 2 ? shown.current.chat : null;
   const current = away ? away.chat : found || kept;
+  const tapped = useTapped(source, embedded, link, {
+    missing: route.view === 'chat' && !current && !deletedOpen && chats !== null ? route.chatId : null,
+    select: selectComputer, onRoute: () => setRoute(readRoute()), say: setToast,
+  });
+  const outOfReach = route.view === 'chat' && !current && !deletedOpen && source.connection
+    ? chatOutOfReach({ tapped, hash: window.location.hash, link, connection: source.connection, onHome: () => go('home') }) : null;
   const openChatOrigin = route.view === 'chat' && !settingsOpen ? limitsOriginOfWorkspace(current?.workspace) : '';
   const workspaceLayout = useWorkspaceLayout(current?.workspace || current?.id || '');
+
+  // What the sidebar can do, the same functions for as long as the app is open: it is drawn again
+  // for what it shows, not for every draw of the app around it.
+  const sidebarDoes = {
+    onChanged: useSteady((id: string, action: string, until?: string) => chatChanged(id, action, until)),
+    onNewChatIn: useSteady((p: Project) => { setStartIn(p); go('home'); }),
+    onArchive: useSteady((p: Project, archived: boolean) => void projectBusy.run(`archive:${p.id}`, () => source.archiveProject(p.id, archived).then(() => announceChange(source, ['projects', 'chats'])).then(() => setToast(archived ? `${p.name} archived. Its usage still counts in Insights.` : `${p.name} restored.`)).catch((e: Error) => setToast(`Could not ${archived ? 'archive' : 'restore'} ${p.name}: ${reason(e, 'the computer did not answer')}. Nothing changed; try again.`)))),
+    onDeleteChats: useSteady((list: ChatItem[], options?: DeleteChatOptions) => void deleteChats(list, options)),
+    onNavigate: useSteady((v: string) => go(v)),
+    onOpenChat: useSteady((id: string) => { setFocusEventId(null); go('chat', id); }),
+    onSettings: useSteady(() => openSettings()),
+  };
 
   // Before the return below: a hook after it is skipped when signed out, and React stops the whole page.
   useEffect(() => {
@@ -853,12 +961,19 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
     };
     return () => { delete shell.noyceBack; };
   });
+  // The desktop app, the phone app and the browser's push worker ask before they show a notification.
+  useEffect(() => {
+    const shell = window as { noyceShows?: (url: string) => boolean };
+    shell.noyceShows = (url) => !document.hidden && !settingsOpen && showsNow(url, route.view, [route.chatId, current?.id, current?.hostedId]);
+    return () => { delete shell.noyceShows; };
+  });
   if (link === 'signed-out') {
     return (
       <div className="app signin-screen">
         <Mark size={48} />
         <h1>Sign in to reach your desktop</h1>
         <p className="set-desc">Use the same account you signed in with on your computer.</p>
+        {source.connection?.signedOutNote && <p className="set-desc" role="status">{source.connection.signedOutNote}</p>}
         <a className="btn primary lg" href="/auth">Sign in</a>
         <UpdateNotice source={source} />
       </div>
@@ -866,11 +981,16 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
   }
 
   const switchRows = hostSwitchRows(hostSnap.hosts, hostSnap.id, link);
-  const chatChanged = async (id: string, action: string) => {
-    if ((action === 'delete' || action === 'archive') && current?.id === id) go('home');
+  const chatChanged = async (id: string, action: string, until?: string) => {
+    if ((action === 'delete' || action === 'archive' || action === 'snooze') && current?.id === id) go('home');
+    const said = placeUndo(action, until);
+    if (said) setToast(said.text, { label: 'Undo', run: () => moveChat(id, said.undo) });
     // Every view in this window updates now; other windows and devices hear it from the desktop.
     announceChange(source, CHAT_ACTION_TOPICS, action === 'delete' ? [id] : []);
   };
+  const moveChat = (id: string, action: PlaceAction, until?: Date) => void placeChat(source, id, action, until)
+    .then(() => chatChanged(id, action, until?.toISOString()))
+    .catch((e) => setToast(`Could not change this chat: ${reason(e, 'the computer did not answer')}. Try again.`));
   const deleteChats = async (list: ChatItem[], options?: DeleteChatOptions) => {
     const results = await Promise.allSettled(list.map((c) => source.deleteChat(c.id, options)));
     const done = list.filter((_, i) => results[i].status === 'fulfilled');
@@ -900,15 +1020,15 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
         {!settingsOpen && <button type="button" ref={sidebarToggleRef} data-back={phoneOverviewOpen || backToChats || undefined} className="icon-btn sidebar-toggle" style={{ marginLeft: 12 }} aria-label={sidebarLabel} title={isPhone ? sidebarLabel : sidebarOpen ? 'Unpin sidebar: it opens when you point at it' : 'Pin sidebar open'} aria-expanded={phoneOverviewOpen ? undefined : sidebarOpen} aria-controls={phoneOverviewOpen ? undefined : 'app-sidebar-shell'} aria-pressed={phoneOverviewOpen || backToChats ? undefined : sidebarOpen} onClick={toggleSidebar}><Icon name={phoneOverviewOpen || backToChats ? 'back' : 'sidebar'} size={18} /><span className="sr-only">{sidebarLabel}</span></button>}
         <button type="button" className="icon-btn history-button" style={settingsOpen ? { marginLeft: 12 } : undefined} aria-label={settingsOpen ? 'Close settings' : 'Back'} onClick={() => (settingsOpen ? closeSettings() : embedded ? go('home') : window.history.back())}><Icon name="back" size={18} /></button>
         {!embedded && !settingsOpen && <button type="button" className="icon-btn history-button" aria-label="Forward" onClick={() => window.history.forward()}><Icon name="forward" size={18} /></button>}
-        <button type="button" className="icon-btn bar-secondary" aria-label="Search" aria-keyshortcuts="Control+K Control+P" title="Quick open (Ctrl+P / Ctrl+K)" onClick={() => setSearchMode('search')}><Icon name="search" size={18} /></button>
+        <button type="button" className="icon-btn bar-secondary" aria-label="Search" aria-keyshortcuts={[keysOf('search', shortcutKeys), keysOf('quick-open', shortcutKeys)].filter(Boolean).map((keys) => ariaKeys(keys)).join(' ') || undefined} title={`Quick open${inBrackets(keysOf('quick-open', shortcutKeys))}`} onClick={() => setSearchMode('search')}><Icon name="search" size={18} /></button>
         {current && <div className="crumb"><span>{current.project}</span><span aria-hidden="true">/</span><b>{current.title}</b></div>}
         {route.view === 'jake' && !settingsOpen && <div className="titlebar-jake" ref={setJakeBar} />}
-        {current && !away && route.view === 'chat' && <ChatActions key={current.id} chat={current} source={source} onChanged={chatChanged} phoneItems={(close) => <>
+        {current && !away && route.view === 'chat' && <ChatActions key={current.id} chat={current} source={source} onChanged={chatChanged} onFind={() => openFind(current.id)} phoneItems={(close) => <>
           <button type="button" className="menu-item" onClick={() => { close(); setSearchMode('search'); }}><Icon name="search" size={16} /><span className="grow">Search</span></button>
           {source.connection && (switchRows.length && source.connection.selectHost ? <div role="group" aria-label="Computer">
             <div className="label">Computer</div>
             {switchRows.map((h) => <button key={h.id} type="button" className="menu-item" aria-current={h.current || undefined} disabled={h.disabled}
-              onClick={() => { close(); if (!h.current) { source.connection?.selectHost?.(h.id); refresh(); } }}>
+              onClick={() => { close(); if (!h.current) switchComputer(h.id); }}>
               <span className={`host-dot ${h.current ? linkTone(link) : h.status === 'Online' ? 'online' : 'offline'}`} aria-hidden="true" />
               <span className="grow ellipsis">{h.name}</span><span className="sub">{h.status}</span>
               {h.current && <Icon name="check" size={16} />}
@@ -927,7 +1047,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
                 className="host-select"
                 aria-label="Active host"
                 value={hostSnap.id}
-                onValueChange={(nextValue) => { source.connection?.selectHost?.(nextValue); refresh(); }}
+                onValueChange={switchComputer}
               >
                 {hostSnap.hosts.map((h) => (
                   <SelectOption key={h.id} value={h.id} disabled={!h.remoteEnabled}>
@@ -999,6 +1119,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
           commands={[
             { id: 'nav-home', title: 'New chat', detail: 'Navigation', action: () => go('home') },
             { id: 'nav-tasks', title: 'Tasks', detail: 'Navigation', action: () => go('tasks') },
+            { id: 'nav-pulls', title: 'Pull requests', detail: 'Navigation', action: () => go('pulls') },
             { id: 'nav-hosts', title: 'Hosts', detail: 'Navigation', action: () => go('hosts') },
             { id: 'nav-jake', title: 'Jake', detail: 'Navigation', action: () => go('jake') },
             { id: 'nav-insights', title: 'Insights', detail: 'Navigation', action: () => go('insights') },
@@ -1006,6 +1127,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
             { id: 'nav-automations', title: 'Automations', detail: 'Navigation', action: () => go('automations') },
             { id: 'nav-browser', title: 'Open browser', detail: 'Navigation', action: () => go('browser') },
             { id: 'nav-profiles', title: 'Manage profiles', detail: 'Settings', action: () => { setSettingsInitial('Profiles'); setSettingsOpen(true); } },
+            { id: 'nav-keys', title: 'Keyboard shortcuts', detail: 'Settings', action: () => openSettings('Keyboard') },
             ...profiles.map((p) => ({
               id: `profile-${p.id}`,
               title: `Switch profile: ${p.name}`,
@@ -1027,6 +1149,12 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
               detail: 'Layout',
               action: () => setPhonePanel((open) => !open),
             }] : []),
+            ...(current && !away && route.view === 'chat' ? [
+              { id: 'chat-pin', title: current.pinned ? 'Unpin chat' : 'Pin chat', detail: 'This chat', action: () => moveChat(current.id, current.pinned ? 'unpin' : 'pin') },
+              ...(isSnoozed(current) ? [{ id: 'chat-unsnooze', title: 'Bring back snoozed chat', detail: 'This chat', action: () => moveChat(current.id, 'unsnooze') }]
+                : snoozeChoices().map((it) => ({ id: `chat-snooze-${it.label}`, title: `Snooze chat: ${it.label}`, detail: 'This chat', action: () => moveChat(current.id, 'snooze', it.at) }))),
+              { id: 'chat-archive', title: current.archived ? 'Restore chat' : 'Archive chat', detail: 'This chat', action: () => moveChat(current.id, current.archived ? 'restore' : 'archive') },
+            ] : []),
             ...(spotifyConnected && current && route.view === 'chat' ? [
               { id: 'spotify-open-pane', title: 'Spotify: Open library and player', detail: 'Spotify', action: () => window.dispatchEvent(new Event(OPEN_SPOTIFY_PANE)) },
               { id: 'spotify-switch-device', title: 'Spotify: Switch device', detail: 'Spotify', action: () => window.dispatchEvent(new Event(OPEN_SPOTIFY_PANE)) },
@@ -1076,7 +1204,11 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
       )}
       {link === 'ready' && source.connection && <NotifyPrompt />}
       <UpdateNotice source={source} />
+      <CopyOffer source={source} />
       {link === 'ready' && <ApprovalBar source={source} chats={chats} his={jake.state?.chats} activeChat={route.view === 'jake' ? 'jake' : route.chatId} onOpen={(id) => (id === 'jake' ? go('jake') : go('chat', id))} />}
+      {link === 'ready' && <ReopenBar source={source} />}
+      {link === 'ready' && <TidyBar source={source} onToast={setToast} />}
+      {link === 'ready' && <WaitingBar source={source} open={route.view === 'jake' ? 'jake' : route.chatId} listed={(id) => id === 'jake' || Boolean(chats?.some((it) => it.id === id || it.hostedId === id))} onOpen={(id) => (id === 'jake' ? go('jake') : go('chat', id))} />}
       {source.connection && <LinkPill id="link-pill" connection={source.connection} link={link} asOf={source.dataAsOf?.()} />}
       <div className="body" data-sidebar-open={sidebarOpen}>
         <div id="app-sidebar-shell" ref={sidebarShellRef} className="sidebar-shell" data-collapsed={!sidebarOpen && !sidebarPeek} data-peek={!sidebarOpen && sidebarPeek ? 'true' : undefined}
@@ -1086,35 +1218,29 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
           onFocus={() => { if (!sidebarOpen && !phone()) schedulePeek(true, 0); }}
           onBlur={(event) => { if (!sidebarOpen && !event.currentTarget.contains(event.relatedTarget as Node | null)) schedulePeek(false, 120); }}
           onKeyDown={(event) => { if (event.key === 'Escape' && sidebarPeek && !sidebarOpen) { setPeek(false); sidebarToggleRef.current?.focus(); } }}>
-          <Sidebar collapsed={!sidebarOpen && !sidebarPeek} conflicts={conflicts} source={source} onChanged={chatChanged} chats={ownChats} jakeWaits={jake.state?.mood === 'waiting'} jakeMood={jakeMood} jakeOutfit={outfitOf(jake.state)} jakeLine={jake.state?.line} projects={projects} searchContent={searchContent} width={sidebarWidth}
-            onNewChatIn={(p) => { setStartIn(p); go('home'); }}
-            onArchive={(p, archived) => void projectBusy.run(`archive:${p.id}`, () => source.archiveProject(p.id, archived).then(() => announceChange(source, ['projects', 'chats'])).then(() => setToast(archived ? `${p.name} archived. Its usage still counts in Insights.` : `${p.name} restored.`)).catch((e: Error) => setToast(`Could not ${archived ? 'archive' : 'restore'} ${p.name}: ${reason(e, 'the computer did not answer')}. Nothing changed; try again.`)))}
-            onDeleteChats={(list, options) => void deleteChats(list, options)} view={route.view} chatId={route.chatId} onNavigate={(v) => go(v)} onOpenChat={(id) => { setFocusEventId(null); go('chat', id); }} onSettings={() => openSettings()} />
+          <Sidebar collapsed={!sidebarOpen && !sidebarPeek} conflicts={conflicts} source={source} chats={ownChats} chatsError={chatsError} jakeWaits={jake.state?.mood === 'waiting'} jakeMood={jakeMood} jakeOutfit={outfitOf(jake.state)} jakeLine={jake.state?.line} projects={projects} searchContent={searchContent} width={sidebarWidth}
+            view={route.view} chatId={route.chatId} {...sidebarDoes} />
         </div>
         {sidebarOpen && <Resizer width={sidebarWidth} onChange={(w) => { if (shouldCollapseSidebar(w)) setSidebarOpen(false); else setSidebarWidth(w); }} side="left" label="Resize sidebar" />}
+        <ViewBoundary source={source} resetKey={routeKey} onReport={() => openSettings('Report a problem')}>
         {route.view === 'home' && (
-          <Home key={startIn ? `${startIn.place?.kind === 'ssh' ? startIn.place.machine_id : ''}:${startIn.folder}` : 'home'} startIn={startIn} source={source} name={name} chats={ownChats?.filter((chat) => !chat.archived) ?? null} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id, initial) => { setInitialLaunch(initial ? { chatId: id, ...initial } : null); refresh(); setLaunchedAt(Date.now()); go('chat', id); }} onCompare={(a, b) => { refresh(); setLaunchedAt(Date.now()); go('compare', `${a},${b}`); }}
+          <Home key={startIn ? `${startIn.place?.kind === 'ssh' ? startIn.place.machine_id : ''}:${startIn.folder}` : 'home'} startIn={startIn} ownWorktree={startOn !== null && startOn.project === startIn} source={source} name={name} chats={ownChats?.filter((chat) => !chat.archived && !isSnoozed(chat)) ?? null} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id, initial) => { setInitialLaunch(initial ? { chatId: id, ...initial } : null); if (startOn && initial?.prompt.includes(startOn.url)) { source.command({ type: 'pull_request_chat', url: startOn.url, session_id: id }, 'pull_request_chat').catch(() => undefined); setStartOn(null); } refresh(); setLaunchedAt(Date.now()); go('chat', id); }} onCompare={(a, b) => { refresh(); setLaunchedAt(Date.now()); go('compare', `${a},${b}`); }}
             checklist={setupBackend && !setup.open ? <SetupChecklist backend={setupBackend} mode={setup.mode} state={setup.state} chats={chats} onUpdate={setup.update} onOpen={(step) => startSetup(step)} /> : undefined} />
         )}
         {route.view === 'chat' && current && <Chat key={route.chatId || current.id} source={away?.source ?? source} chat={current} chats={chats} limits={limits} onOpenChat={(id) => go('chat', id)} onOpenJiraSettings={() => openSettings('Jira')} onOpenMachineSettings={source.kind === 'local' ? () => openSettings('Machines') : undefined} onOpenAccountSettings={() => openSettings('Account')} spotifyConnected={spotifyConnected} onOpenSpotifySettings={() => openSettings('Spotify')} panelOpen={panelOpen} onOpenPanel={away ? undefined : () => setPhonePanel(true)} onClosePanel={() => setPanelOpen(false)} layout={workspaceLayout} onChanged={refresh} onSwitchedSession={(nextId) => { if (nextId !== route.chatId && !chatMatches(current, nextId)) { if (current) shown.current = carrySwitchedChat(current, nextId); go('chat', nextId); } }} workspaceBridgeRef={workspaceBridgeRef} focusEventId={focusEventId} onFocused={() => setFocusEventId(null)}
           initialLaunch={initialLaunch && chatMatches(current, initialLaunch.chatId) ? initialLaunch : null}
           onInitialLaunchConsumed={consumeInitialLaunch}
+          openPrRequest={prRequest && chatMatches(current, prRequest.chatId) ? prRequest.number : null} onPrOpened={() => setPrRequest(null)}
           openDiffRequest={diffRequest && chatMatches(current, diffRequest.chatId) ? diffRequest.seq : null} onDiffOpened={() => setDiffRequest(null)} />}
         {route.view === 'chat' && !current && (
-          <main className="panel empty" style={{ flex: 1 }}>{away?.error ? <p role="alert">{away.error}</p> : chats === null || away || shouldHoldNotFound(route.chatId, initialLaunch) ? <div style={{ width: 'min(720px, 100%)', margin: '0 auto', alignSelf: 'flex-start', padding: 28 }}><LoadingState loading what="the conversation" skeleton={<SkChat />} /></div> : deletedOpen ? (
-            <div className="gone-state" role="status">
-              <p>This chat was deleted.</p>
-              <button type="button" className="btn primary" onClick={() => go('home')}>New chat</button>
-            </div>
+          <main className="panel chat-missing">{away?.error ? <p role="alert">{away.error}</p> : outOfReach && !away ? outOfReach : chats === null || away || shouldHoldNotFound(route.chatId, initialLaunch) ? <div style={{ width: 'min(720px, 100%)', margin: '0 auto', alignSelf: 'flex-start', padding: 28 }}><LoadingState loading error={chats === null && !away ? chatsError : ''} what="your chats" onRetry={refresh} skeleton={<SkChat />} /></div> : deletedOpen ? (
+            <EmptyState size="fill" title="This chat was deleted" action={<button type="button" className="btn primary" onClick={() => go('home')}>New chat</button>} />
           ) : (
-            <div className="gone-state" role="status">
-              <p>This chat is not on this computer.</p>
-              <p className="faint small">It may have been deleted, or the list is out of date. Refresh the list to look again.</p>
-              <div className="row">
+            <EmptyState size="fill" title="This chat is not on this computer" reason="It may have been deleted, or the list is out of date. Refresh the list to look again."
+              action={<div className="row">
                 <button type="button" className="btn" onClick={refresh}>Refresh list</button>
                 <button type="button" className="btn primary" onClick={() => go('home')}>Back to Home</button>
-              </div>
-            </div>
+              </div>} />
           )}</main>
         )}
         {route.view === 'compare' && route.chatId && route.chatId.split(',').length === 2 && <Compare source={source} ids={route.chatId.split(',') as [string, string]} chats={chats} onOpenChat={(id) => go('chat', id)} onChanged={refresh} onDone={() => go('home')} />}
@@ -1122,7 +1248,8 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
           <Tasks
             key={tasksProvider || 'saved'}
             source={source}
-            projects={projects}
+            projects={projectsRead === 'yes' ? projects : null}
+            projectsFailed={projectsRead === 'failed'}
             chats={ownChats}
             initialProvider={tasksProvider || undefined}
             onOpenChat={(id) => { refresh(); go('chat', id); }}
@@ -1130,6 +1257,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
             onNotice={setToast}
           />
         )}
+        {route.view === 'pulls' && <PullRequests source={source} onOpenChat={(id) => go('chat', id)} onOpenTab={(chatId, number) => { setPrRequest({ chatId, number }); go('chat', chatId); }} onStart={startOnPull} onOpenSettings={openSettings} />}
         {route.view === 'hosts' && (
           <MobileHosts
             source={source}
@@ -1163,6 +1291,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
             />
           </main>
         )}
+        </ViewBoundary>
         {activityOpen && (
           <>
             <Resizer width={activityWidth} onChange={setActivityWidth} side="right" label="Resize activity" className="activity-resizer" />
@@ -1189,8 +1318,9 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
         <button type="button" className="tab" aria-current={tab === 'hosts' ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setSidebarOpen(false); setPanelOpen(false); setActivityOpen(false); go('hosts'); }}><Icon name="computer" size={21} />Hosts</button>
         <button type="button" className="tab" aria-current={tab === 'settings' ? 'page' : undefined} onClick={() => { setSidebarOpen(false); setPanelOpen(false); setActivityOpen(false); setSettingsOpen(true); }}><Icon name="settings" size={21} />Settings</button>
       </nav>
-      {settingsOpen && <Settings source={source} onClose={closeSettings} initial={settingsInitial} onOpenJake={() => { closeSettings(); go('jake'); }} onOpenInsights={() => { closeSettings(); go('insights'); }} onOpenJira={() => { closeSettings(); setTasksProvider('jira'); go('tasks'); }} onLaunched={(id) => { closeSettings(); refresh(); setLaunchedAt(Date.now()); go('chat', id); }} />}
+      {settingsOpen && <Settings source={source} onClose={closeSettings} initial={settingsInitial} onOpenJake={() => { closeSettings(); go('jake'); }} onOpenInsights={() => { closeSettings(); go('insights'); }} onOpenJira={() => { closeSettings(); setTasksProvider('jira'); go('tasks'); }} onSwitchComputer={switchComputer} onLaunched={(id) => { closeSettings(); refresh(); setLaunchedAt(Date.now()); go('chat', id); }} />}
       <ProjectTrustHost source={source} chats={chats} />
+      <InstallHost source={source} />
       {setupBackend && setup.open && !settingsOpen && (
         <SetupWizard backend={setupBackend} source={source} state={setup.state ?? freshSetupState()} onChange={setup.update} saveError={setup.saveError}
           onClose={() => setSetupOpen(false)}
@@ -1233,7 +1363,8 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
           </button>
         </div>
       )}
-      {toast &&<div className="toast" role="status" onAnimationEnd={() => setToast('')}>{toast}</div>}
+      <Toast of={notice} />
+      {source.connection?.selectHost && <SwitchComputer connection={source.connection} onSwitch={switchComputer} />}
       <LinkMenu />
     </div>
   );

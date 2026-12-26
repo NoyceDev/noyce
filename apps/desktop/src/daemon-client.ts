@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { readFile } from 'node:fs/promises';
 import { get, request as httpRequest } from 'node:http';
@@ -34,6 +34,31 @@ export async function readDaemon(home: string): Promise<string | null> {
   }
 }
 
+/** What the daemon does with the chats before it answers, or why it ended there. */
+export interface DatabaseNow {
+  /** A copy is kept or an update runs; both take longer the more chats there are. */
+  working: boolean;
+  problem: string;
+  /** The copy that this version can go back to. */
+  offer: { name: string; madeAt: string } | null;
+}
+
+/** Reads what `Copies::now` (crates/store/src/copies.rs) left; nothing there means nothing special. */
+export function databaseNow(home: string, alive: (pid: number) => boolean = processAlive): DatabaseNow {
+  let now: Record<string, unknown> = {};
+  try { now = JSON.parse(readFileSync(path.join(home, 'state.db-copies', 'now.json'), 'utf8')) ?? {}; } catch { /* nothing special, or half written: the next look tells */ }
+  const { name, made_at: madeAt } = (now.offer ?? {}) as Record<string, unknown>;
+  return {
+    working: typeof now.pid === 'number' && alive(now.pid),
+    problem: typeof now.problem === 'string' ? now.problem : '',
+    offer: typeof name === 'string' && typeof madeAt === 'string' ? { name, madeAt } : null,
+  };
+}
+
+function processAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; }
+}
+
 /** A child that started and has not exited, so stopping it cannot hit a reused PID. */
 export function childRunning<T extends { pid?: number; exitCode: number | null; signalCode: NodeJS.Signals | null }>(child: T | null): child is T {
   return !!child && child.pid !== undefined && child.exitCode === null && child.signalCode === null;
@@ -44,14 +69,19 @@ export function childRunning<T extends { pid?: number; exitCode: number | null; 
  * daemon keeps its lock, so a copy started next to it only prints "already active" and exits.
  * Starting regardless means a stale daemon.json whose PID now belongs to another process cannot
  * keep Noyce from opening. `spawnDaemon` starts nothing and returns null once Noyce quits; that ends the wait.
+ * While `database` says that the chats are being copied or updated the deadline moves along, and a
+ * daemon that ended because of them is not started again.
  */
-export async function startDaemon(spawnDaemon: () => { exitedEarly: () => boolean } | null, read: () => Promise<string | null>, deadlineMs = 40_000, intervalMs = 250): Promise<string | null> {
+export async function startDaemon(spawnDaemon: () => { exitedEarly: () => boolean } | null, read: () => Promise<string | null>, deadlineMs = 40_000, intervalMs = 250, database: () => Pick<DatabaseNow, 'working' | 'problem'> = () => ({ working: false, problem: '' })): Promise<string | null> {
   let spawned = spawnDaemon();
   let retried = false;
-  for (const deadline = Date.now() + deadlineMs; spawned && Date.now() < deadline;) {
+  for (let deadline = Date.now() + deadlineMs; spawned && Date.now() < deadline;) {
     await new Promise(resolve => setTimeout(resolve, intervalMs));
     const url = await read();
     if (url) return url;
+    const { working, problem } = database();
+    if (working) deadline = Date.now() + deadlineMs;
+    if (problem && spawned.exitedEarly()) return null;
     // Retry once if the first copy exited early during AV/login contention.
     if (spawned.exitedEarly() && !retried) {
       retried = true;

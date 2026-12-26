@@ -1,8 +1,11 @@
 import { useEffect, useId, useRef, useState } from 'react';
+import { EmptyState } from './Primitives';
 import type { Reply, Source } from '../data/source';
 import { copyText } from './Copy';
 import { Icon } from './Icon';
 import { clickedDialogBackdrop } from './dismiss';
+import { useTransientNotice } from './live';
+import { Toast, toastIsProblem } from './Toast';
 
 type Preview = { port: number; url: string; outside_range: boolean };
 type PortReply = Reply & {
@@ -82,7 +85,8 @@ function PortSheet({ source, sessionId, initialResult, onUpdated, close, onOpenP
   const [result, setResult] = useState<PortReply | null>(initialResult ?? null);
   const [loading, setLoading] = useState(!initialResult);
   const [error, setError] = useState('');
-  const [clipboard, setClipboard] = useState('');
+  const toast = useTransientNotice(toastIsProblem);
+  const [, setClipboard] = toast;
   const local = source.kind === 'local';
   const desktop = (window as unknown as { noyceDesktop?: { browser?: { open?: unknown } } }).noyceDesktop;
   const embedded = local && Boolean(desktop?.browser?.open);
@@ -141,7 +145,7 @@ function PortSheet({ source, sessionId, initialResult, onUpdated, close, onOpenP
           {busy.length > 0 && <p className="port-note" role="status">
             {busy.length === 1 ? 'Another or unidentified process is listening on port ' : 'Other or unidentified processes are listening on ports '}{busy.join(', ')}. Stop the service using the port or configure your dev server to use a free port in the reserved range.
           </p>}
-          {!result.notice && previews.length === 0 && <p className="faint">No listening servers detected in this worktree. Start a dev server that uses PORT, then refresh.</p>}
+          {!result.notice && previews.length === 0 && <EmptyState size="inline" title="No listening servers detected in this worktree." reason="Start a dev server that uses PORT, then refresh." />}
           {!local && previews.length > 0 && <p className="faint">These URLs point to services on your desktop. Copy a URL to open it there.</p>}
           {previews.length > 0 && <ul className="preview-port-list" aria-label="Listening servers">
             {previews.map((item) => <li key={item.url}>
@@ -154,7 +158,7 @@ function PortSheet({ source, sessionId, initialResult, onUpdated, close, onOpenP
               </div>
             </li>)}
           </ul>}
-          <div className="small faint" role="status">{clipboard}</div>
+          <Toast of={toast} />
         </>}
       </div>
     </dialog>

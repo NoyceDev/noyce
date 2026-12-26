@@ -110,11 +110,16 @@ fn heavy_database() -> (tempfile::TempDir, Database) {
 
 /// Thousands of virtual-machine steps `read` takes on `db`.
 fn cost<T>(db: &Database, read: impl FnOnce(&Database) -> T) -> u64 {
+    counted(db, STEP, read)
+}
+
+/// Virtual-machine steps `read` takes on `db`, in units of `every`.
+pub(crate) fn counted<T>(db: &Database, every: i32, read: impl FnOnce(&Database) -> T) -> u64 {
     let steps = Arc::new(AtomicU64::new(0));
     let counter = Arc::clone(&steps);
     db.conn
         .progress_handler(
-            STEP,
+            every,
             Some(move || {
                 counter.fetch_add(1, Ordering::Relaxed);
                 false
@@ -123,7 +128,7 @@ fn cost<T>(db: &Database, read: impl FnOnce(&Database) -> T) -> u64 {
         .expect("progress handler");
     let _ = read(db);
     db.conn
-        .progress_handler(STEP, None::<fn() -> bool>)
+        .progress_handler(every, None::<fn() -> bool>)
         .expect("progress handler off");
     steps.load(Ordering::Relaxed)
 }
@@ -138,7 +143,15 @@ type Read = Box<dyn Fn(&Database)>;
 fn repeated_reads_stay_cheap_on_a_heavy_database() {
     let (_dir, db) = heavy_database();
     db.purge_quota_snapshots_older_than(2).expect("retention");
-    let checks: [(&str, u64, Read); 5] = [
+    let checks: [(&str, u64, Read); 6] = [
+        (
+            "chats at work and turns that go on",
+            50,
+            Box::new(|db| {
+                db.working_chats().expect("chats");
+                db.open_turn_files().expect("turns");
+            }),
+        ),
         (
             "latest quota (with the Antigravity cross-check)",
             100,
@@ -194,6 +207,10 @@ fn repeated_reads_stay_cheap_on_a_heavy_database() {
 /// needs none, so nothing grows without bound unnoticed.
 const TABLE_GROWTH: &[(&str, &str)] = &[
     (
+        "action_receipt",
+        "past the newest 1000, forgotten after 30 days",
+    ),
+    (
         "activity_dismissal",
         "one row per dismissed activity batch; removed with its chat",
     ),
@@ -218,6 +235,10 @@ const TABLE_GROWTH: &[(&str, &str)] = &[
     (
         "browser_visit",
         "browser history; the person clears it in the browser pane",
+    ),
+    (
+        "chat_cut",
+        "one row each time the person went back in a chat; removed with the chat",
     ),
     (
         "chat_event",
@@ -256,6 +277,10 @@ const TABLE_GROWTH: &[(&str, &str)] = &[
     ),
     ("jake_cursor", "one row per source Jake watches"),
     ("jake_event", "expired by age in expire_automation_records"),
+    (
+        "jake_item",
+        "one row per thing of Jake's in the account; removed with it",
+    ),
     ("jake_list_item", "one row per thing on the person's lists"),
     ("jake_message", "one row per message the person sent Jake"),
     (
@@ -315,6 +340,10 @@ const TABLE_GROWTH: &[(&str, &str)] = &[
     ),
     ("source_file", "one checkpoint per agent log file read"),
     (
+        "turn_files",
+        "one row per turn; the newest 100 of a chat, for 30 days, removed with the chat",
+    ),
+    (
         "usage_record",
         "one row per model response: the usage history reports show, read through indexes",
     ),
@@ -364,4 +393,61 @@ fn one_more_connection_opens_while_another_one_writes() {
     let second = Database::open_migrated(&path).expect("second");
     assert!(second.data_version().is_ok());
     assert!(started.elapsed() < std::time::Duration::from_secs(2));
+}
+
+/// A console read scans the whole history. After a commit elsewhere SQLite forgets its cached
+/// pages, so without the map each scan read the file again, and sorted into files on disk.
+#[test]
+fn read_connections_map_the_file_and_the_writer_keeps_working_beside_them() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("state.db");
+    let writer = Database::open(&path).expect("writer");
+    let reader = Database::open_read_only(&path).expect("reader");
+    let number = |db: &Database, name: &str| -> i64 {
+        db.conn
+            .query_row(&format!("PRAGMA {name}"), [], |row| row.get(0))
+            .expect(name)
+    };
+    assert_eq!(number(&reader, "mmap_size"), 256 * 1024 * 1024);
+    assert_eq!(number(&reader, "temp_store"), 2, "in memory");
+    assert_eq!(number(&writer, "temp_store"), 2, "in memory");
+    assert_eq!(number(&writer, "mmap_size"), 0);
+    for project in ["p1", "p2"] {
+        writer.set_project_archived(project, true).expect("write");
+        writer
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .expect("checkpoint");
+        assert!(
+            reader.archived_projects().expect("read").contains(project),
+            "the reader sees {project}"
+        );
+    }
+}
+
+/// The console reads the chat list after every change, and most of its time went into usage rows.
+#[test]
+fn the_chat_list_adds_up_usage_from_an_index_alone() {
+    let db = Database::open_in_memory().expect("database");
+    let list = include_str!("sessions.rs");
+    let from = list
+        .find("SELECT session_id, SUM(input_tokens)")
+        .expect("the sums");
+    let sums = &list[from..];
+    let sums = &sums[..sums.find("GROUP BY session_id").expect("end")];
+    let sums = sums.replace("(SELECT id FROM page)", "('one', 'two')");
+    let plan: Vec<String> = db
+        .conn
+        .prepare(&format!("EXPLAIN QUERY PLAN {sums} GROUP BY session_id"))
+        .expect("prepare")
+        .query_map([], |row| row.get(3))
+        .expect("plan")
+        .collect::<Result<_, _>>()
+        .expect("rows");
+    let plan = plan.join("; ");
+    assert!(
+        plan.contains("USING COVERING INDEX idx_usage_session_totals"),
+        "{plan}"
+    );
+    assert!(!plan.contains("TEMP B-TREE"), "{plan}");
 }

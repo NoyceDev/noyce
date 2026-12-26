@@ -8,7 +8,7 @@
 //! moves or deletes them from Settings.
 
 use crate::api::{AppState, validate_auth};
-use crate::workspace_files::resolve_session_workspace;
+use crate::workspace_files::session_workspace;
 use axum::Json;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -299,11 +299,10 @@ async fn upload(
     declared_size: Option<u64>,
     data_base64: String,
 ) -> Result<Staged, String> {
-    let (workspace, folder) = {
-        let db = db.lock().await;
-        let workspace = resolve_session_workspace(&db, session_id).map_err(str::to_owned)?;
-        (workspace, folder_key(&db, session_id))
-    };
+    let workspace = session_workspace(db, session_id)
+        .await
+        .map_err(str::to_owned)?;
+    let folder = folder_key(&*db.lock().await, session_id);
     tokio::task::spawn_blocking(move || {
         stage_attachment(
             &root,
@@ -327,12 +326,10 @@ pub(crate) async fn post_handler(
     Json(payload): Json<UploadAttachmentRequest>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    let (workspace, folder) = {
-        let db = state.db.lock().await;
-        let workspace =
-            resolve_session_workspace(&db, &session_id).map_err(|_| StatusCode::NOT_FOUND)?;
-        (workspace, folder_key(&db, &session_id))
-    };
+    let workspace = session_workspace(&state.db, &session_id)
+        .await
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    let folder = folder_key(&*state.db.lock().await, &session_id);
     let root = noyce_platform::attachments_root();
     let staged = tokio::task::spawn_blocking(move || {
         stage_attachment(
@@ -474,6 +471,10 @@ pub(crate) fn prune_attachments(root: &Path, max_age: Duration, now: SystemTime)
         let Ok(entries) = std::fs::read_dir(dir) else {
             return 0;
         };
+        let old = |entry: &std::fs::DirEntry| {
+            let changed = entry.metadata().and_then(|meta| meta.modified());
+            changed.is_ok_and(|changed| changed < cutoff)
+        };
         let mut removed = 0;
         for entry in entries.flatten() {
             let Ok(kind) = entry.file_type() else {
@@ -482,16 +483,14 @@ pub(crate) fn prune_attachments(root: &Path, max_age: Duration, now: SystemTime)
             let path = entry.path();
             if kind.is_dir() {
                 if depth < 4 {
-                    removed += walk(&path, cutoff, depth + 1);
-                    let _ = std::fs::remove_dir(&path); // only succeeds when empty
+                    let found = walk(&path, cutoff, depth + 1);
+                    removed += found;
+                    // One made a moment ago is empty because its first file is still coming.
+                    if found > 0 || old(&entry) {
+                        let _ = std::fs::remove_dir(&path); // only succeeds when empty
+                    }
                 }
-            } else if kind.is_file()
-                && entry
-                    .metadata()
-                    .and_then(|meta| meta.modified())
-                    .is_ok_and(|modified| modified < cutoff)
-                && std::fs::remove_file(&path).is_ok()
-            {
+            } else if kind.is_file() && old(&entry) && std::fs::remove_file(&path).is_ok() {
                 removed += 1;
             }
         }
@@ -1102,8 +1101,11 @@ mod tests {
                 .set_modified(aged)
                 .unwrap();
         }
+        let new_dir = home.path().join("new-chat");
+        std::fs::create_dir(&new_dir).unwrap();
         assert_eq!(prune_attachments(home.path(), MAX_AGE, now), 2);
         assert!(!old_dir.exists(), "an emptied chat folder goes too");
+        assert!(new_dir.exists(), "a file may be on its way into it");
         assert!(!mixed.join("b.txt").exists());
         assert!(mixed.join("c.txt").exists(), "recent files stay");
         assert!(home.path().exists(), "the root itself stays");

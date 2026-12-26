@@ -24,6 +24,7 @@ import { GitConflicts } from '../ui/GitConflicts';
 import type { RepoState } from '../ui/git-actions';
 import { when, reason } from '../ui/format';
 import { Icon } from '../ui/Icon';
+import { EmptyState } from '../ui/Primitives';
 import type { ReadFile } from '../ui/DocumentView';
 import { FileContents } from '../ui/FileContents';
 import type { LoadPicture } from '../ui/MarkdownHtml';
@@ -35,6 +36,8 @@ import { readTextSize, watchEffectiveTheme } from '../../lib/theme';
 import { LoadError, LoadingState, SkRows } from '../ui/Skeleton';
 import { unwrapWholePaste } from '../ui/side-chat';
 import { conversationKey } from '../data/snapshot-chats';
+import { useTransientNotice } from '../ui/live';
+import { Toast } from '../ui/Toast';
 
 const str = (v: unknown, fallback = '') => (typeof v === 'string' ? v : fallback);
 
@@ -61,6 +64,10 @@ export interface Setup {
   fallbackReason: string;
   /** Plan mode, when the agent offers one: whether turns start in it. Null when it has none. */
   planMode: boolean | null;
+  /** This agent suggests the next message by itself (`capabilities.suggestions`). */
+  suggests: boolean;
+  /** The message it suggests now, while it offers one; empty otherwise. */
+  suggestion: string;
 }
 
 export function useSetup(source: Source, chat: Chat): [Setup | null, () => void] {
@@ -83,19 +90,30 @@ export function useSetup(source: Source, chat: Chat): [Setup | null, () => void]
         nativeTerminal: r.native_terminal === true || (r.native_terminal === undefined && typeof r.agent === 'string' && r.busy === null),
         fallbackReason: str((r.route as { fallback_reason?: unknown } | undefined)?.fallback_reason),
         planMode: typeof (r.plan_mode as { on?: unknown } | null | undefined)?.on === 'boolean' ? Boolean((r.plan_mode as { on: boolean }).on) : null,
+        suggests: (r.capabilities as { suggestions?: unknown } | undefined)?.suggestions === true,
+        suggestion: str(r.suggestion),
       }))
       .catch(() => setSetup(null));
   }, [source, chat.id, chat.hostedId]);
   const waiting = Boolean(setup?.blocker);
+  const suggests = Boolean(setup?.suggests);
+  const suggested = Boolean(setup?.suggestion);
   // A different chat's reading says nothing about this one, and keeping it would judge the new
   // chat by the old chat's turn for a whole round-trip.
   const conversation = conversationKey(chat);
   useEffect(() => { setSetup(null); }, [conversation]);
   useEffect(() => {
     load();
-    const t = window.setInterval(load, waiting ? 2000 : chat.state === 'idle' ? 15000 : 4000);
+    // A suggestion on show is read again sooner: the agent may stop offering it.
+    const t = window.setInterval(load, waiting ? 2000 : chat.state === 'idle' && !suggested ? 15000 : 4000);
     return () => window.clearInterval(t);
-  }, [load, chat.state, waiting]);
+  }, [load, chat.state, waiting, suggested]);
+  // The agent writes its suggestion in the seconds after its turn.
+  useEffect(() => {
+    if (!suggests || chat.state !== 'idle') return;
+    const timers = [2000, 5000].map((ms) => window.setTimeout(load, ms));
+    return () => timers.forEach((timer) => window.clearTimeout(timer));
+  }, [load, chat.state, suggests]);
   return [setup, load];
 }
 
@@ -420,6 +438,8 @@ function ShellMenu({ source, chatId, onNew }: { source: Source; chatId: string; 
   const [shells, setShells] = useState<ShellChoice[] | null>(null);
   const [fallback, setFallback] = useState('');
   const [message, setMessage] = useState('');
+  const toast = useTransientNotice();
+  const [, say] = toast;
   const box = useRef<HTMLSpanElement>(null);
   const menu = useViewportMenu<HTMLDivElement>(open);
   useEffect(() => {
@@ -445,7 +465,7 @@ function ShellMenu({ source, chatId, onNew }: { source: Source; chatId: string; 
     const before = fallback;
     setFallback(shell);
     source.command({ type: 'terminal_shell_default', session_id: chatId, shell }, 'terminal_shell_default')
-      .then(() => setMessage('Saved. New terminals in this project open this shell; open ones keep running.'))
+      .then(() => say('Saved. New terminals in this project open this shell; open ones keep running.'))
       .catch((e: Error) => { setFallback(before); setMessage(`Could not save the default: ${reason(e, 'no answer')}. The one before is still used; try again.`); });
   };
   return (
@@ -471,6 +491,7 @@ function ShellMenu({ source, chatId, onNew }: { source: Source; chatId: string; 
             </div>
           )}
           {message && <p className="small" role="status" style={{ padding: '6px 12px' }}>{message}</p>}
+          <Toast of={toast} />
         </div>
       )}
     </span>
@@ -624,6 +645,9 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
   const [saved, setSaved] = useState(preview.content);
   const [revision, setRevision] = useState(preview.revision);
   const [note, setNote] = useState('');
+  const toast = useTransientNotice();
+  const [, say] = toast;
+  const done = (text: string) => { setNote(''); say(text); };
   const [conflict, setConflict] = useState(false);
   const [ask, setAsk] = useState<'discard' | 'reload' | 'overwrite' | null>(null);
   const [busy, setBusy] = useState(false);
@@ -690,7 +714,7 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
     if (draft == null || (draft === saved && !overwrite) || busy) return;
     setBusy(true);
     source.command({ type: 'save_repo_file', session_id: chat.id, path: preview.path, content: draft, ...(revision && !overwrite && { expected_revision: revision }) }, 'save_repo_file_ack')
-      .then((reply) => { setSaved(draft); setRevision(str(reply.revision) || revision); setDraft(null); setConflict(false); setNote(overwrite ? 'Saved your version over the file on disk.' : 'Saved.'); })
+      .then((reply) => { setSaved(draft); setRevision(str(reply.revision) || revision); setDraft(null); setConflict(false); done(overwrite ? 'Saved your version over the file on disk.' : 'Saved.'); })
       .catch((e: Error) => {
         const changed = e.message.startsWith('File changed on disk.');
         setConflict(changed);
@@ -712,7 +736,7 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
       .finally(() => setBusy(false));
   };
   const openIde = () => source.command({ type: 'open_in_editor', session_id: chat.id, path: preview.path }, 'open_in_editor_ack')
-    .then((r) => setNote(`Opened in ${str(r.app) || 'your editor'}.`))
+    .then((r) => done(`Opened in ${str(r.app) || 'your editor'}.`))
     .catch((e: Error) => setNote(e.message));
   const checkDiagnostics = () => {
     const requestId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -723,7 +747,7 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
         if (diagnosticRequest.current !== str(reply.document_revision)) return;
         const next = Array.isArray(reply.diagnostics) ? reply.diagnostics as MonacoDiagnostic[] : [];
         setDiagnostics(next);
-        setNote(next.length ? `${next.length} local ${next.length === 1 ? 'diagnostic' : 'diagnostics'}.` : 'No local diagnostics.');
+        done(next.length ? `${next.length} local ${next.length === 1 ? 'diagnostic' : 'diagnostics'}.` : 'No local diagnostics.');
       })
       .catch((error: Error) => { if (diagnosticRequest.current === requestId) setNote(error.message); })
       .finally(() => { if (diagnosticRequest.current === requestId) setChecking(false); });
@@ -731,7 +755,7 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
   const cancelDiagnostics = () => {
     const requestId = diagnosticRequest.current;
     diagnosticRequest.current = '';
-    setChecking(false); setNote('Diagnostics cancelled.');
+    setChecking(false); done('Diagnostics cancelled.');
     void source.command({ type: 'lsp_cancel', session_id: chat.id, request_id: requestId }, 'lsp_cancel_ack').catch(() => undefined);
   };
   return (
@@ -763,7 +787,7 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
             {preview.inRepo && !isRemoteChat(chat) && <button type="button" className="btn file-ide" aria-label="Open in IDE" title="Open in IDE" onClick={openIde}><Icon name="external" size={15} /><span>Open in IDE</span></button>}
             {(preview.dataUrl || saved != null) && <button type="button" className="icon-btn" aria-label="Save to device" title="Save to device" onClick={() => {
               const name = shown?.name ?? shownName(preview.path);
-              void saveToDevice(name, { dataUrl: shown?.dataUrl ?? preview.dataUrl, text: saved }).then((r) => setNote(r === 'failed' ? 'Could not save this file. Check that this device has free space, then try again.' : r === 'shared' ? '' : `Saved ${name}.`));
+              void saveToDevice(name, { dataUrl: shown?.dataUrl ?? preview.dataUrl, text: saved }).then((r) => (r === 'failed' ? setNote('Could not save this file. Check that this device has free space, then try again.') : done(r === 'shared' ? '' : `Saved ${name}.`)));
             }}><Icon name="download" size={16} /></button>}
           </>
         )}
@@ -773,6 +797,7 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
         {draft != null && <button type="button" className="btn" disabled={busy} onClick={() => setAsk('overwrite')}>Overwrite with my edits</button>}
         <button type="button" className="btn" disabled={busy} onClick={() => (dirty ? setAsk('reload') : reload())}>Reload from disk</button>
       </>}</p>}
+      <Toast of={toast} />
       {ask && <Confirm
         title={ask === 'overwrite' ? `Overwrite ${shownName(preview.path)}?` : ask === 'reload' ? 'Reload from disk?' : 'Discard your edits?'}
         body={ask === 'overwrite' ? 'The version on disk is replaced with your edits. Changes made on disk since you opened the file are lost.' : `Your unsaved edits to ${shownName(preview.path)} are deleted. This cannot be undone.`}
@@ -825,7 +850,7 @@ export function FilesSection({ source, chat, onOpen }: { source: Source; chat: C
       {open && (
         <div className="ov-tree">
           {path && <button type="button" className="ov-file" title="Up one folder" aria-label={`Up one folder from ${path}`} onClick={() => setPath(path.split('/').slice(0, -1).join('/'))}><Icon name="back" size={14} /><span className="grow ellipsis">{path}</span></button>}
-          {hasNoFolder(error) && <p className="ov-empty">This chat has no project folder, so there are no files to browse.</p>}
+          {hasNoFolder(error) && <EmptyState size="inline" title="This chat has no project folder, so there are no files to browse." />}
           <LoadingState
             loading={entries === null}
             error={hasNoFolder(error) ? '' : error}
@@ -835,7 +860,7 @@ export function FilesSection({ source, chat, onOpen }: { source: Source; chat: C
             compact
             skeleton={<SkRows n={6} />}
           />
-          {entries?.length === 0 && !error && <p className="ov-empty">This folder is empty.</p>}
+          {entries?.length === 0 && !error && <EmptyState size="inline" title="This folder is empty." />}
           {entries && entries.length > 80 ? (
             <div className="ov-tree-window" onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
               // Only the rows on screen exist, so Tab alone cannot reach the rest: arrows, Page
@@ -969,7 +994,7 @@ export function SourcesSection({ source, chat, messages, onOpen, onUpdatePreview
         <div className="ov-tree">
           {error && <p className="ov-empty" role="alert">{error}</p>}
           {error && lastPath && !hasNoFolder(error) && <button type="button" className="ov-file" onClick={() => show(lastPath)}>Retry opening source</button>}
-          {open && items.length === 0 && <p className="ov-empty">Files attached to this chat appear here.</p>}
+          {open && items.length === 0 && <EmptyState size="inline" title="No sources yet." reason="Files attached to this chat show here." />}
           {open && items.map((item) => (
             <button key={item.path} type="button" className="ov-file" data-thumb-key={`source:${item.path}`} title={item.path} onClick={() => show(item.path)}>
               <Icon name="attach" size={14} /><span className="grow ellipsis">{item.name}</span>
@@ -1079,11 +1104,13 @@ const WORKTREE_ACTIONS: Record<WorktreeAction, { request: string; title: (b: str
   },
 };
 
-export function ActionsSection({ source, chat, branch, onDone }: { source: Source; chat: Chat; branch: string | null; onDone: (message: string) => void }) {
+export function ActionsSection({ source, chat, branch }: { source: Source; chat: Chat; branch: string | null }) {
   const [busy, setBusy] = useState('');
   const [confirm, setConfirm] = useState<WorktreeAction | null>(null);
-  // The last worktree action's outcome stays in the panel, so it is still there after the toast fades.
-  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
+  // Shown here, not over the chat: on a phone the Overview covers it.
+  const [problem, setProblem] = useState('');
+  const toast = useTransientNotice();
+  const [, onDone] = toast;
   const [worktree, setWorktree] = useState<WorktreeState | null>(null);
   const [statusTick, setStatusTick] = useState(0);
   // A merge into the project that stopped on conflicts stays open until it is continued or aborted.
@@ -1108,22 +1135,23 @@ export function ActionsSection({ source, chat, branch, onDone }: { source: Sourc
   }, [source, chat.id, branch, statusTick]);
   const run = (key: string, req: Record<string, unknown>, reply: string, done: (r: Reply) => string) => {
     setBusy(key);
-    source.command(req, reply, 90000).then((r) => onDone(done(r))).catch((e: Error) => onDone(e.message)).finally(() => setBusy(''));
+    setProblem('');
+    source.command(req, reply, 90000).then((r) => onDone(done(r))).catch((e: Error) => setProblem(e.message)).finally(() => setBusy(''));
   };
   const runWorktree = (action: WorktreeAction) => {
     const text = WORKTREE_ACTIONS[action];
     setBusy(action);
-    setResult(null);
+    setProblem('');
     source.command({ type: text.request, session_id: chat.id }, 'worktree_action_ack', 90000)
-      .then((r) => { const message = str(r.message, text.done); setResult({ ok: true, text: message }); onDone(message); })
+      .then((r) => onDone(str(r.message, text.done)))
       .catch((e: Error) => {
         const reply = commandReply(e);
         if (reply?.code === 'conflicts' && reply.conflict && typeof reply.conflict === 'object') {
           setMergeConflict({ ...(reply.conflict as RepoState), target: 'base' });
-          setResult({ ok: false, text: reason(e, 'The merge stopped on conflicts') });
+          setProblem(reason(e, 'The merge stopped on conflicts'));
           return;
         }
-        setResult({ ok: false, text: `${text.failed}: ${reason(e, 'Noyce did not answer')}. Fix what it says, then try again. The Git pane shows where the branch stands now.` });
+        setProblem(`${text.failed}: ${reason(e, 'Noyce did not answer')}. Fix what it says, then try again. The Git pane shows where the branch stands now.`);
       })
       .finally(() => { setBusy(''); setStatusTick((n) => n + 1); });
   };
@@ -1173,16 +1201,17 @@ export function ActionsSection({ source, chat, branch, onDone }: { source: Sourc
               chatId={chat.id}
               state={mergeConflict}
               onSendToAgent={chat.managed === false ? undefined : (prompt) => source.send(chat.id, prompt).then(() => true, () => false)}
-              onDone={(message) => { setResult({ ok: true, text: message }); onDone(message); setStatusTick((n) => n + 1); }}
+              onDone={(message) => { setProblem(''); onDone(message); setStatusTick((n) => n + 1); }}
               onState={setMergeConflict}
             />
           )}
-          {(result || (busy && busy in WORKTREE_ACTIONS)) && (
-            <p className={`ov-empty${result && !result.ok ? ' error' : ''}`} role={result && !result.ok ? 'alert' : 'status'} aria-live="polite">
-              {busy && busy in WORKTREE_ACTIONS ? WORKTREE_ACTIONS[busy as WorktreeAction].working : result?.text}
-            </p>
-          )}
         </>
+      )}
+      <Toast of={toast} />
+      {(problem || (busy && busy in WORKTREE_ACTIONS)) && (
+        <p className={`ov-empty${problem ? ' error' : ''}`} role={problem ? 'alert' : 'status'} aria-live="polite">
+          {busy && busy in WORKTREE_ACTIONS ? WORKTREE_ACTIONS[busy as WorktreeAction].working : problem}
+        </p>
       )}
       {!idle && !branch && <p className="ov-empty">{remote ? 'This chat has no worktree. Start one with Isolate in worktree to merge, discard or open a pull request from here.' : 'Resume and other actions appear when the agent is idle.'}</p>}
       {confirm && branch && (
@@ -1298,7 +1327,7 @@ export function FolderBrowser({ source, start, onPick, onClose }: { source: Sour
             skeleton={<SkRows n={7} />}
           />
           {listing?.folders.map((f) => <button key={f.path} type="button" className="ov-file" onClick={() => setPath(f.path)}><Icon name="folder" size={14} /><span className="grow ellipsis">{f.name}</span></button>)}
-          {listing && listing.folders.length === 0 && <p className="ov-empty">No folders inside.</p>}
+          {listing && listing.folders.length === 0 && <EmptyState size="inline" title="No folders inside." />}
           {listing && listing.roots.length > 1 && <div className="ov-label">Drives</div>}
           {listing && listing.roots.length > 1 && listing.roots.map((r) => <button key={r} type="button" className="ov-file" onClick={() => setPath(r)}><Icon name="computer" size={14} /><span className="grow ellipsis">{r}</span></button>)}
         </div>
@@ -1321,7 +1350,7 @@ export function splitAttachments(raw: string): { body: string; files: string[] }
 export const IMAGE = /\.(png|jpe?g|gif|webp|bmp)$/i;
 
 /** Files attached to a message: images as thumbnails, others as chips; both open in the file view. */
-export function Attachments({ source, chat, files, onOpen }: { source: Source; chat: Chat; files: string[]; onOpen: (p: Preview) => void }) {
+export function Attachments({ source, chat, files, onOpen }: { source: Source; chat: Pick<Chat, 'id'>; files: string[]; onOpen: (p: Preview) => void }) {
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
   const [missing, setMissing] = useState<Record<string, boolean>>({});
   const [failed, setFailed] = useState('');

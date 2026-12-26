@@ -20,8 +20,8 @@ public class MainActivity extends BridgeActivity {
     private static volatile java.util.concurrent.CountDownLatch waking;
     static volatile boolean onScreen;
 
-    /** Lets the page save what is new. Holds the caller, and so the app, until it has or {@code seconds} pass. */
-    static void wakePage(int seconds) {
+    /** Lets the page save what is new, first what {@code url} opens. Holds the caller, and so the app, until it has or {@code seconds} pass. */
+    static void wakePage(int seconds, String url) {
         MainActivity here = open.get();
         if (here == null) return;
         java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
@@ -29,7 +29,7 @@ public class MainActivity extends BridgeActivity {
         here.runOnUiThread(() -> {
             WebView web = here.bridge == null ? null : here.bridge.getWebView();
             if (web == null) { done.countDown(); return; }
-            web.evaluateJavascript("window.noyceWake ? (window.noyceWake(), true) : false", (asked) -> { if (!"true".equals(asked)) done.countDown(); });
+            web.evaluateJavascript("window.noyceWake ? (window.noyceWake(" + org.json.JSONObject.quote(url) + "), true) : false", (asked) -> { if (!"true".equals(asked)) done.countDown(); });
         });
         try {
             done.await(seconds, java.util.concurrent.TimeUnit.SECONDS);
@@ -42,6 +42,26 @@ public class MainActivity extends BridgeActivity {
     static void woke() {
         java.util.concurrent.CountDownLatch done = waking;
         if (done != null) done.countDown();
+    }
+
+    /** Whether the person has on screen what {@code url} opens, so a notification would say nothing new. */
+    static boolean shows(String url) {
+        MainActivity here = open.get();
+        if (here == null || !onScreen) return false;
+        java.util.concurrent.CompletableFuture<Boolean> answer = new java.util.concurrent.CompletableFuture<>();
+        here.runOnUiThread(() -> {
+            WebView web = here.bridge == null ? null : here.bridge.getWebView();
+            if (web == null) { answer.complete(false); return; }
+            web.evaluateJavascript("window.noyceShows ? window.noyceShows(" + org.json.JSONObject.quote(url) + ") === true : false", (said) -> answer.complete("true".equals(said)));
+        });
+        try {
+            return answer.get(700, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (Exception late) {
+            return false;
+        }
     }
 
     /** Opens {@code url} in the page. The push plugin takes the tap from these two extras. */

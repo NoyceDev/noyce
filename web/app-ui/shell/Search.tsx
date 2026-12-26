@@ -1,10 +1,12 @@
 // Quick open, command palette, and full-text message search.
-// Opens from the title bar search button, Ctrl/Cmd+K, Ctrl/Cmd+P, or Ctrl/Cmd+Shift+P.
+// Opens from the title bar search button or its shortcuts (shortcuts.ts: Ctrl/Cmd+K, Ctrl/Cmd+P and
+// Ctrl/Cmd+Shift+P unless changed).
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Chat, MessageSearchFilters, MessageSearchHit, MessageSearchPage, Project } from '../data/source';
 import type { WorkspacePane } from '../ui/workspace-layout';
 import { ago } from '../ui/format';
 import { Icon } from '../ui/Icon';
+import { EmptyState } from '../ui/Primitives';
 import { Select, SelectOption } from '../ui/Select';
 import { LoadingState, SkRows } from '../ui/Skeleton';
 import { paneLabels } from '../ui/WorkspaceLayout';
@@ -15,9 +17,11 @@ import {
   parseSnippetParts,
   type DatePreset,
 } from './message-search';
+import { keyLabel, keysOf, type ShortcutId, useOverrides } from '../ui/shortcuts';
 import { buildPaletteItems, createFileSearcher, type PaletteMode, type RepoEntry } from './quick-open';
 
-export type SearchCommand = { id?: string; title: string; detail?: string; action: () => void };
+/** `shortcut`: the action of shortcuts.ts that runs the same thing; its keys show beside it. */
+export type SearchCommand = { id?: string; title: string; detail?: string; shortcut?: ShortcutId; action: () => void };
 
 export type WorkspaceBridge = {
   chatId: string;
@@ -234,6 +238,7 @@ export function Search({
     document.getElementById(`search-${active}`)?.scrollIntoView({ block: 'nearest' });
   }, [active]);
 
+  const overrides = useOverrides();
   const results = useMemo(() => buildPaletteItems({
     query,
     mode,
@@ -268,9 +273,10 @@ export function Search({
       id: c.id ?? `cmd-${idx}-${c.title}`,
       title: c.title,
       detail: c.detail ?? 'Command',
+      keys: c.shortcut && keysOf(c.shortcut, overrides) ? keyLabel(keysOf(c.shortcut, overrides)) : undefined,
       activate: c.action,
     })),
-  }), [query, mode, workspace, visibleProjects, onOpenProject, chats, onOpen, files, commands]);
+  }), [query, mode, workspace, visibleProjects, onOpenProject, chats, onOpen, files, commands, overrides]);
 
   const msgGroups = useMemo(() => groupHitsByChat(msgHits), [msgHits]);
   const flatMsgHits = useMemo(() => msgGroups.flatMap((g) => g.hits), [msgGroups]);
@@ -469,7 +475,7 @@ export function Search({
                 compact
                 skeleton={<SkRows n={3} />}
               />
-              {!searching && results.length === 0 && <p className="search-empty">No results.</p>}
+              {!searching && !fileError && results.length === 0 && <EmptyState size="inline" title={query.trim() ? <>Nothing matches &ldquo;{query.trim()}&rdquo;.</> : 'Chats, files and commands show here.'} reason={query.trim() ? 'Try fewer letters.' : undefined} />}
               {results.map((c, i) => (
                 <button
                   key={c.id}
@@ -484,6 +490,7 @@ export function Search({
                 >
                   <span className="grow ellipsis">{c.title}</span>
                   <span className="sub ellipsis">{c.detail}</span>
+                  {c.keys && <kbd className="palette-keys">{c.keys}</kbd>}
                 </button>
               ))}
             </>
@@ -497,15 +504,11 @@ export function Search({
                 </div>
               )}
               {!msgLoading && !msgError && query.trim().length < 2 && (
-                <p className="search-empty">{query.trim() ? 'Type at least 2 characters to search messages.' : 'Type to search user prompts, agent replies, and tool output across all chats.'}</p>
+                <EmptyState size="inline" title={query.trim() ? 'Type at least 2 characters to search messages.' : 'Type to search user prompts, agent replies, and tool output across all chats.'} />
               )}
               {!msgLoading && !msgError && query.trim().length >= 2 && msgGroups.length === 0 && (
-                <div className="search-empty">
-                  <p>{msgIndexing ? 'No matches yet. Noyce is still indexing older chats, so try again in a minute.' : <>No messages matched &ldquo;{query.trim()}&rdquo;.</>}</p>
-                  {hasActiveFilters && (
-                    <button type="button" className="btn sm" onClick={clearFilters}>Clear filters</button>
-                  )}
-                </div>
+                <EmptyState size="inline" title={msgIndexing ? 'No matches yet.' : <>No messages match &ldquo;{query.trim()}&rdquo;.</>} reason={msgIndexing ? 'Noyce is still indexing older chats, so try again in a minute.' : undefined}
+                  action={hasActiveFilters && <button type="button" className="btn sm" onClick={clearFilters}>Clear filters</button>} />
               )}
               {!msgLoading && !msgError && msgGroups.map((group) => (
                 <div key={group.chatId} className="search-group">

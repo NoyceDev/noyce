@@ -1307,10 +1307,16 @@ mod tests {
 
     #[cfg(unix)]
     fn fake_adb(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let script = dir.join("adb");
-        std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // From a child process: a script this process wrote can be "Text file busy" when another
+        // test thread starts a program at the same time.
+        let status = std::process::Command::new("sh")
+            .args(["-c", r#"printf '%s' "$2" > "$1" && chmod 755 "$1""#, "sh"])
+            .arg(&script)
+            .arg(format!("#!/bin/sh\n{body}\n"))
+            .status()
+            .unwrap();
+        assert!(status.success());
         script
     }
 
@@ -1430,24 +1436,19 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_server_started_by_adb_does_not_hold_the_output_open() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("tempdir");
-        let script = dir.path().join("adb");
         // Like real adb: the first command that needs the server starts one, which keeps the
         // stdout it was given open.
-        std::fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\n\
-                 marker='{}'\n\
+        let script = fake_adb(
+            dir.path(),
+            &format!(
+                "marker='{}'\n\
                  if [ ! -e \"$marker\" ]; then : > \"$marker\"; sleep 30 & fi\n\
                  [ \"$1\" = devices ] && printf 'List of devices attached\\n'\n\
-                 exit 0\n",
+                 exit 0",
                 dir.path().join("server").display()
             ),
-        )
-        .expect("script");
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).expect("mode");
+        );
         let started = std::time::Instant::now();
         let (ok, stdout, _) = run_adb_with(&script, &["devices"], Duration::from_secs(10))
             .await
@@ -1544,11 +1545,9 @@ mod tests {
         }
         #[cfg(not(windows))]
         {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::write(
-                &script,
-                "#!/bin/sh\n\
-                 if [ \"$1\" = \"devices\" ]; then\n\
+            fake_adb(
+                dir.path(),
+                "if [ \"$1\" = \"devices\" ]; then\n\
                    printf 'List of devices attached\\nadb-R5CT123-xYz._adb-tls-connect._tcp\\tdevice model:Pixel_7\\n'\n\
                    exit 0\n\
                  fi\n\
@@ -1572,10 +1571,8 @@ mod tests {
                    printf 'I/SystemNoise: noisy radio line\\nE/AndroidRuntime: FATAL EXCEPTION: main\\njava.lang.IllegalStateException: boom\\n'\n\
                    exit 0\n\
                  fi\n\
-                 exit 0\n",
-            )
-            .unwrap();
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+                 exit 0",
+            );
         }
 
         TEST_ADB_PATH

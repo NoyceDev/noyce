@@ -420,6 +420,54 @@ async fn call(
     )
 }
 
+#[test]
+fn a_screen_error_is_logged_as_places_only() {
+    let line = |body: Value| {
+        serde_json::from_value::<ScreenError>(body)
+            .ok()
+            .and_then(|error| error.line())
+    };
+    assert_eq!(
+        line(
+            json!({"where":"message","kind":"TypeError","react":31,"at":["app.js:12:3456","app.js:1:2"]})
+        )
+        .as_deref(),
+        Some(
+            "message could not be drawn: TypeError (React error 31) at app.js:12:3456 < app.js:1:2"
+        )
+    );
+    // Words, wherever they are put, are refused: they could be from a chat.
+    for body in [
+        json!({"where":"message","kind":"TypeError","message":"my secret plan"}),
+        json!({"where":"my secret plan","kind":"TypeError"}),
+        json!({"where":"view","kind":"my secret plan"}),
+        json!({"where":"view","kind":"TypeError","at":["my secret plan"]}),
+        json!({"where":"view","kind":"TypeError","at":["my secret.js:1:2"]}),
+        json!({"where":"view","kind":"TypeError","at":["app.js:1:2 my secret plan"]}),
+    ] {
+        assert_eq!(line(body.clone()), None, "{body}");
+    }
+}
+
+#[tokio::test]
+async fn screen_errors_are_taken_with_the_token_only() {
+    let uri = "/api/v1/support/screen-error";
+    let body = || Some(json!({"where":"view","kind":"TypeError","at":["app.js:1:2"]}));
+    let (status, _) = call("POST", uri, None, body()).await;
+    assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED);
+    let (status, reply) = call("POST", uri, Some("secret"), body()).await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(reply["ok"], true);
+    let (status, _) = call(
+        "POST",
+        uri,
+        Some("secret"),
+        Some(json!({"where":"view","kind":"a b"})),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+}
+
 #[tokio::test]
 async fn support_endpoints_require_the_bearer_token() {
     let (status, _) = call("GET", "/api/v1/support/diagnostics", None, None).await;

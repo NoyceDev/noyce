@@ -2,13 +2,16 @@ import { useEffect, useRef, useState } from 'react';
 import { copyText } from './Copy';
 import { Icon } from './Icon';
 import { openExternalLink, openLink, paneAvailable, webLinkOf } from './links';
+import { useTransientNotice } from './live';
+import { Toast, toastIsProblem } from './Toast';
 
 type Open = { url: string; x: number; y: number };
 
 /** Noyce's own right-click menu for web links: open in Noyce's browser, open externally, or copy the address. */
 export function LinkMenu() {
   const [menu, setMenu] = useState<Open | null>(null);
-  const [note, setNote] = useState('');
+  const toast = useTransientNotice(toastIsProblem);
+  const [, setNote] = toast;
   const ref = useRef<HTMLDivElement>(null);
   const returnTo = useRef<HTMLElement | null>(null);
   useEffect(() => {
@@ -43,11 +46,6 @@ export function LinkMenu() {
       document.removeEventListener('scroll', dismiss, true);
     };
   }, [menu]);
-  useEffect(() => {
-    if (!note) return;
-    const timer = window.setTimeout(() => setNote(''), 2400);
-    return () => window.clearTimeout(timer);
-  }, [note]);
   // Keep the menu inside the window.
   const [left, top] = menu ? [Math.max(8, Math.min(menu.x, window.innerWidth - 248)), Math.max(8, Math.min(menu.y, window.innerHeight - 160))] : [0, 0];
   const onKeyDown = (event: React.KeyboardEvent) => {
@@ -70,8 +68,7 @@ export function LinkMenu() {
           <button type="button" role="menuitem" className="menu-item" onClick={() => { const url = menu.url; close(true); void copyText(url).then((ok) => setNote(ok ? 'Link address copied.' : 'Could not copy the link address. Select it in the address bar instead.')); }}><Icon name="copy" size={14} /><span className="grow">Copy link address</span></button>
         </div>
       )}
-      <div className="sr-only" role="status" aria-live="polite">{note}</div>
-      {note && <p className="toast link-menu-note" aria-hidden="true">{note}</p>}
+      <Toast of={toast} />
     </>
   );
 }

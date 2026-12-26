@@ -42,7 +42,7 @@ export function linkBannerText(link: string, desktopName = '', reason = ''): str
     case 'connecting':
       return `Connecting to ${target}.`;
     case 'approving':
-      return `Waiting for ${target} to accept this device. Keep Noyce open on it.`;
+      return reason || `Waiting for ${target} to accept this device. Keep Noyce open on it.`;
     case 'offline':
       if (reason === 'remote_off') return `${desktopName.trim() || 'Desktop'} Offline (Remote Off)`;
       return reason || 'Your desktop is offline.';

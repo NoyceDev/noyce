@@ -26,6 +26,8 @@ pub struct SessionQueryParams {
     pub source: Option<String>,
     /// Include child agent conversations (off by default).
     pub include_subagents: Option<bool>,
+    /// On page 1, also list the chats started in Noyce that are older than the page.
+    pub own: Option<bool>,
 }
 
 pub(super) async fn focus_session_handler(
@@ -86,15 +88,33 @@ pub struct LaunchSessionRequest {
     /// takes its session id, and no other worktree is made. Never read from a request body.
     #[serde(skip)]
     pub(crate) prepared: Option<crate::worktree_session::WorktreeRecord>,
+    /// `prepared` holds work already: it stays when the agent cannot be started.
+    #[serde(skip)]
+    pub(crate) keep_tree: bool,
 }
 
 pub(super) async fn launch_session_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
-    Json(payload): Json<LaunchSessionRequest>,
+    Json(asked): Json<LaunchBody>,
 ) -> Result<axum::response::Response, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    launch_with_db(state.db.clone(), payload).await
+    let words = format!("{:?}", asked.launch);
+    let work = launch_with_db(state.db.clone(), asked.launch);
+    match asked.once.as_deref().and_then(valid_message_id) {
+        Some(id) => crate::receipts::http(&state.db, "", id, &words, work).await,
+        None => work.await,
+    }
+}
+
+/// A launch from the console: `once` is an id it made for this one chat, so a launch asked for
+/// again after a lost answer gets the chat that was started.
+#[derive(Debug, Deserialize)]
+pub struct LaunchBody {
+    #[serde(default)]
+    once: Option<String>,
+    #[serde(flatten)]
+    launch: LaunchSessionRequest,
 }
 
 /// The launch itself, needing only the database, so a prepared repository starts its chat the
@@ -104,11 +124,11 @@ pub(crate) async fn launch_with_db(
     mut payload: LaunchSessionRequest,
 ) -> Result<axum::response::Response, StatusCode> {
     let state = LaunchDb { db };
-    // A plugin agent preset from the agent picker starts like a saved terminal agent profile.
+    // A preset from the agent picker with a command of its own starts like a saved profile.
     if let Some(profile) = payload
         .agent
         .strip_prefix("generic-cli:")
-        .filter(|id| id.starts_with("plugin:"))
+        .filter(|id| super::generic_cli::is_preset(id))
     {
         payload.profile_id = Some(profile.to_owned());
         payload.agent = "generic-cli".to_owned();
@@ -402,12 +422,10 @@ async fn workspace_terminal_base(
     db: &std::sync::Arc<tokio::sync::Mutex<noyce_store::Database>>,
     id: &str,
 ) -> Result<(String, String), (StatusCode, String)> {
-    let repo = {
-        let db = db.lock().await;
-        crate::workspace_files::resolve_session_workspace(&db, id)
-            .map(|path| path.to_string_lossy().into_owned())
-            .map_err(|message| (StatusCode::BAD_REQUEST, message.to_owned()))?
-    };
+    let repo = crate::workspace_files::session_workspace(db, id)
+        .await
+        .map(|path| path.to_string_lossy().into_owned())
+        .map_err(|message| (StatusCode::BAD_REQUEST, message.to_owned()))?;
     use sha2::Digest as _;
     let digest = sha2::Sha256::digest(format!("{id}:{repo}").as_bytes());
     let hash = digest
@@ -960,7 +978,7 @@ fn hosted_session_rows_readonly(
                         |name| name.to_string_lossy().into_owned(),
                     )
                 });
-            json!({
+            let mut row = json!({
                 "session_id": root,
                 "conversation_id": root,
                 "alias_ids": alias_ids,
@@ -969,7 +987,6 @@ fn hosted_session_rows_readonly(
                 "is_worker": worker_label.is_some(),
                 "by_jake": by_jake.contains(&root) || alias_ids.iter().any(|id| by_jake.contains(id)),
                 "worker_label": worker_label,
-                "archived": db.chat_presentation(&root).is_ok_and(|(_, archived)| archived),
                 "repo_path": r.repo_path,
                 "model": shown.as_ref().or(r.model.as_ref()),
                 "model_observed": observed.is_some() && shown.as_ref() == observed,
@@ -982,7 +999,9 @@ fn hosted_session_rows_readonly(
                 // A question in the agent's terminal, so a new chat with no history yet shows
                 // as needing you rather than working.
                 "waiting": crate::host_watch::waiting(&r.session_id),
-            })
+            });
+            crate::tidy::describe(db, &root, &mut row);
+            row
         })
         .collect();
     Ok(json!({ "sessions": records }))
@@ -1061,28 +1080,39 @@ pub(super) async fn prompt_session_handler(
             return Ok((StatusCode::BAD_REQUEST, Json(json!({ "message": msg }))).into_response());
         }
     };
+    let Some(raw_id) = payload.id.as_deref() else {
+        return deliver_prompt(state, id, payload).await;
+    };
+    let Some(msg_id) = valid_message_id(raw_id).map(str::to_owned) else {
+        return Ok((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "message": "Invalid prompt delivery id" })),
+        )
+            .into_response());
+    };
+    let words = crate::receipts::message_words(text, payload.shell == Some(true));
+    let db = Arc::clone(&state.db);
+    let work = deliver_prompt(state, id.clone(), payload);
+    crate::receipts::http(&db, &id, &msg_id, &words, work).await
+}
 
-    if let Some(raw_id) = payload.id.as_deref() {
-        let Some(msg_id) = valid_message_id(raw_id) else {
-            return Ok((
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "message": "Invalid prompt delivery id" })),
-            )
-                .into_response());
-        };
+/// Sends a checked prompt, or queues it.
+async fn deliver_prompt(
+    state: AppState,
+    id: String,
+    payload: PromptSessionRequest,
+) -> Result<axum::response::Response, StatusCode> {
+    let text = payload.text.trim();
+    if let Some(msg_id) = payload.id.as_deref().and_then(valid_message_id) {
         let existing = {
             let db = state.db.lock().await;
             db.get_scheduled_message(&id, msg_id)
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         };
         if let Some(item) = existing {
-            let status = match item.status.as_str() {
-                "pending" => "queued",
-                "delivering" => "sending",
-                "delivered" => "sent",
-                other => other,
-            };
+            let status = crate::receipts::message_status(&item.status);
             return Ok(Json(json!({
+                "type": "prompt_ack",
                 "ok": matches!(status, "queued" | "sending" | "sent"),
                 "status": status,
                 "id": item.id,
@@ -1132,28 +1162,6 @@ pub(super) async fn prompt_session_handler(
     let is_hibernated = woke.is_some();
     let wake_notice: Option<String> = woke.flatten();
 
-    let claimed = payload
-        .id
-        .as_deref()
-        .and_then(valid_message_id)
-        .map(str::to_owned);
-    if let Some(msg_id) = claimed.as_deref()
-        && let Some(status) = crate::claim_prompt_id(&id, msg_id)
-    {
-        return Ok(Json(json!({
-            "ok": true,
-            "status": status,
-            "id": msg_id,
-            "session_id": id,
-            "deduplicated": true,
-        }))
-        .into_response());
-    }
-    let mut guard = claimed.as_deref().map(|msg_id| crate::PromptClaim {
-        session: id.clone(),
-        id: msg_id.to_owned(),
-        done: false,
-    });
     let shell = payload.shell == Some(true);
     // Queued or retried, a shell request is held as the rewritten prompt, never as raw text.
     let rewritten = match crate::shell_aware_text(text, shell) {
@@ -1183,16 +1191,13 @@ pub(super) async fn prompt_session_handler(
             delivered = crate::deliver_conversation_prompt(&state.db, &id, text).await;
         }
     }
-    if let Some(mut guard) = guard.take() {
-        guard.done = true;
-        crate::settle_prompt_id(&id, &guard.id, delivered.is_ok().then_some("sent"));
-    }
     // The person wrote again after a Stop: the messages they had queued may follow.
     if delivered.is_ok() {
         crate::automation::release_hold_for(&state.db, &id).await;
     }
     match delivered {
         Ok(()) => Ok(Json(json!({
+            "type": "prompt_ack",
             "ok": true,
             "status": "sent",
             "id": payload.id,
@@ -1213,6 +1218,7 @@ pub(super) async fn prompt_session_handler(
             let db = state.db.lock().await;
             match db.schedule_message(&msg_id, &id, text, 0) {
                 Ok(_) => Ok(Json(json!({
+                    "type": "prompt_ack",
                     "ok": true,
                     "status": "queued",
                     "id": msg_id,
@@ -1462,13 +1468,20 @@ fn list_session_rows(
     limit: usize,
 ) -> Result<SessionPage, noyce_store::Error> {
     let live_hosted = crate::remote::live_hosted_native_ids(db);
-    let (mut sessions, total_count) = db.list_sessions_filtered_with_hosts(
+    let own = if params.own == Some(true) && offset == 0 {
+        crate::remote::OWN_CHATS
+    } else {
+        0
+    };
+    let (mut sessions, total_count) = db.list_sessions_and_own(
         params.agent.as_deref(),
         params.status.as_deref(),
         params.project.as_deref().filter(|value| !value.is_empty()),
         &live_hosted,
+        chrono::Utc::now(),
         offset,
         limit,
+        own,
     )?;
 
     let host = noyce_platform::hostname();
@@ -1549,10 +1562,7 @@ fn list_session_rows(
                 row["worker_label"] = serde_json::json!(label);
                 row["title"] = serde_json::json!(label);
             }
-            row["archived"] = serde_json::json!(
-                db.chat_presentation(&s.id)
-                    .is_ok_and(|(_, archived)| archived)
-            );
+            crate::tidy::describe(db, &root, &mut row);
             let remote_exposed = if s.parent_session_id.is_some() {
                 db.is_conversation_remote_exposed(&s.id).unwrap_or(false)
             } else {
@@ -2089,6 +2099,8 @@ mod tests {
             session("antigravity:ide", AgentId::Antigravity, Surface::Ide),
             session("codex:mine", AgentId::Codex, Surface::Cli),
         ];
+        let mut sessions = sessions;
+        sessions[3].last_event_at = now - chrono::Duration::days(3);
         let checkpoint = noyce_store::SourceCheckpoint {
             file_path: "/fixture/continue.jsonl".into(),
             last_read_offset: 0,
@@ -2124,6 +2136,37 @@ mod tests {
             serde_json::json!({"type":"sessions","page":1,"limit":50}),
         )
         .await;
+        // Newer sessions from elsewhere fill the page; the chat started in Noyce is listed after it.
+        for own in [false, true] {
+            let params = SessionQueryParams {
+                own: Some(own),
+                ..Default::default()
+            };
+            let (desktop, total, _) =
+                super::list_session_rows(&*shared.lock().await, &params, 0, 1).expect("rows");
+            let phone = crate::remote::dispatch(
+                &shared,
+                serde_json::json!({"type":"sessions","page":1,"limit":1,"own":own}),
+            )
+            .await;
+            let phone = phone["sessions"].as_array().cloned().unwrap_or_default();
+            for (list, rows) in [("desktop", desktop), ("phone", phone)] {
+                let mine = |row: &serde_json::Value| {
+                    row["id"] == "codex:mine" || row["conversation_id"] == "codex:mine"
+                };
+                assert_eq!(
+                    rows.iter().filter(|row| mine(row)).count(),
+                    usize::from(own),
+                    "{list}: own {own}"
+                );
+                assert_eq!(
+                    rows.iter().filter(|row| !mine(row)).count(),
+                    1,
+                    "{list}: one other"
+                );
+            }
+            assert_eq!(total, 4);
+        }
         for (list, rows) in [
             ("desktop", rows),
             (

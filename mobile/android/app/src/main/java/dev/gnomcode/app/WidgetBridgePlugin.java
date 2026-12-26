@@ -40,6 +40,40 @@ public class WidgetBridgePlugin extends Plugin {
         call.resolve();
     }
 
+    /** Keeps the key that opens what Jake wrote in a notification. An empty one forgets it. */
+    @PluginMethod
+    public void setJakePushKey(PluginCall call) {
+        String key = call.getString("key", "");
+        if (!key.isEmpty() && !key.matches("[0-9a-f]{64}")) {
+            call.reject("invalid key");
+            return;
+        }
+        SealedMessagingService.keepJakeKey(getContext(), key);
+        call.resolve();
+    }
+
+    /** From now on what notifications are about is kept for this account; without one nothing is. */
+    @PluginMethod
+    public void keepPushed(PluginCall call) {
+        KeptPushes.keepFor(getContext(), call.getString("owner", ""));
+        call.resolve();
+    }
+
+    /** What is kept, sealed: the page has the key too, and puts it into the saved chats. */
+    @PluginMethod
+    public void pushed(PluginCall call) {
+        com.getcapacitor.JSArray boxes = new com.getcapacitor.JSArray();
+        KeptPushes.all(getContext()).forEach((chat, kept) -> boxes.put(new JSObject()
+            .put("chat", chat).put("at", KeptPushes.at(kept)).put("sealed", kept.substring(kept.indexOf(' ') + 1))));
+        call.resolve(new JSObject().put("owner", KeptPushes.owner(getContext())).put("boxes", boxes));
+    }
+
+    @PluginMethod
+    public void dropPushed(PluginCall call) {
+        KeptPushes.drop(getContext(), call.getString("sealed", ""));
+        call.resolve();
+    }
+
     /** Shows what the agents do while "Stay connected" is on; without json it ends. */
     @PluginMethod
     public void setStatus(PluginCall call) {

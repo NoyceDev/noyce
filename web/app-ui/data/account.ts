@@ -2,10 +2,11 @@
 // desktop is reachable; otherwise the last snapshot the desktop published to the account.
 import { supabase } from '../../lib/supabase';
 import { clearWidgets, hasWidgets, publishWidgetSnapshot, type WidgetJake } from '../../lib/widget-bridge';
-import { forgetDevice } from '../../lib/remote-device';
-import { removeDevicePushBeforeSignOut } from '../../lib/notifications';
+import { forgetDevice, forgetJake } from '../../lib/remote-device';
+import { jakePushKeyHere, removeDevicePushBeforeSignOut } from '../../lib/notifications';
 import { RECONNECT_AFTER_AWAY_MS, RemoteLink } from './remote';
 import { remoteTiming } from './remote-timing';
+import { announceChange } from './changes';
 import { mergeMessagesDelta, mergeSessionsDelta } from './delta-sync';
 import { chatFromRow, limitsFromViews, type RawProvider, type RawSession, type RawWindow } from './local';
 import {
@@ -21,7 +22,15 @@ import { attachmentPreviewKind, browserDraws } from '../shell/sources';
 import { ReadFailure, CHAT_PAGE, modelCatalogOf, type ModelCatalog, isHiddenProject, projectTotals, reportCost, type ProjectReportRow, type ProviderModels, type ActivityDismissRequest, type ActivityFeedPage, type ActivityFeedQuery, activityDismissBody, type Agent, type Approval, type Change, type Chat, type DeleteChatOptions, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop, type ApprovalWire, approvalFromWire, type QuestionAnswer, type HandoffPrepare, type HandoffSummaryResult, type PreparedHandoff, type SwitchResult } from './source';
 import { diffStats } from './local';
 import { drafts } from '../ui/drafts';
-import { mergeSnapshotChats } from './snapshot-chats';
+import type { HostCapabilities } from './host-selection';
+import { timeZone } from './jake';
+import { JakeSealed } from './jake-sealed';
+import { doOnce } from './once';
+import { clearOutbox, Outbox } from './outbox';
+import { chatMatches, mergeSnapshotChats } from './snapshot-chats';
+import { pushedByJake, takePushed } from './pushed-chat';
+import { keepPushed } from '../../lib/pushed';
+import { tappedOn } from '../../lib/tapped';
 import { projectsFromRows, type ProjectRow } from './new-chat-place';
 
 const ARTIFACT_IMAGES_KEY = '\u0000artifact-images';
@@ -51,9 +60,11 @@ function readLastLink(): OfflineScope | null {
   try {
     const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(LAST_LINK_KEY) : null;
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<OfflineScope>;
-    if (typeof parsed.owner === 'string' && parsed.owner && typeof parsed.desktopId === 'string' && parsed.desktopId) {
-      return { owner: parsed.owner, desktopId: parsed.desktopId };
+    // The link keeps its last one in the same place, under its own name for the computer.
+    const parsed = JSON.parse(raw) as Partial<OfflineScope> & { desktop?: string };
+    const desktopId = parsed.desktopId ?? parsed.desktop;
+    if (typeof parsed.owner === 'string' && parsed.owner && typeof desktopId === 'string' && desktopId) {
+      return { owner: parsed.owner, desktopId };
     }
   } catch { /* localStorage unavailable */ }
   return null;
@@ -65,6 +76,18 @@ function writeLastLink(scope: OfflineScope | null): void {
     if (scope) localStorage.setItem(LAST_LINK_KEY, JSON.stringify(scope));
     else localStorage.removeItem(LAST_LINK_KEY);
   } catch { /* localStorage unavailable */ }
+}
+
+/** The conversation with Jake, among the chats a message can wait for. */
+const JAKE = 'jake';
+
+/** Whether the Noyce there tells Jake that a message waited. Remembered, for while it is away. */
+function jakeTakesLate(desktopId: string | undefined, now: HostCapabilities | null): boolean {
+  const key = `noyce-jake-late:${desktopId}`;
+  try {
+    if (now) localStorage.setItem(key, String(now.features.jake_late === true));
+    return localStorage.getItem(key) === 'true';
+  } catch { return now?.features.jake_late === true; }
 }
 
 export class AccountSource implements Source {
@@ -81,12 +104,18 @@ export class AccountSource implements Source {
         await removeDevicePushBeforeSignOut();
         await forgetDevice(session.user.id, this.link.desktopId || undefined).catch(() => undefined);
       }
+      this.jake = null;
+      this.jakeHere = null;
+      this.sealedJake.forget();
+      await forgetJake().catch(() => undefined);
       await offlineChatStore?.clearAll?.().catch(() => undefined);
+      await clearOutbox();
       drafts.clearAll();
       writeLastLink(null);
       this.widgetJake = null;
       clearWidgets();
-      await supabase.auth.signOut();
+      // This device only. Ending every sign-in is a step of its own that says so (lost-device.ts).
+      await supabase.auth.signOut({ scope: 'local' });
       this.chatCursors.clear();
       this.ownerId = '';
       this.forgetHost({ owner: '', desktopId: '' });
@@ -195,9 +224,37 @@ export class AccountSource implements Source {
     return this.unsharedCount === null ? null : { unshared: this.unsharedCount };
   }
 
+  /** Messages written while the computer cannot be reached; see data/outbox.ts. */
+  readonly outbox: Outbox;
+
+  /**
+   * What is Jake's goes to a computer sealed with his key when this device has it, and a notification
+   * of his is sealed only for a key of this device's own that arrived that way, with every session
+   * and every connection.
+   */
+  private readonly sealedJake = new JakeSealed({ host: () => this.link.desktopId, pushKey: jakePushKeyHere });
+
   constructor(link = new RemoteLink()) {
     this.link = link;
     this.connection = link;
+    link.jake = (value, type, timeoutMs, raw) => this.sealedJake.ask(value, type, timeoutMs, raw);
+    // Signed out, here or from another device: whoever signs in next may be another account.
+    link.onChange(() => { if (link.state === 'signed-out') this.sealedJake.forget(); });
+    this.outbox = new Outbox({
+      scope: () => this.resolveScopeSync(),
+      // A yes to Jake counts only when it goes out as it is written: while the link comes back the
+      // request itself waits those few seconds, as every one does.
+      // With his key on this device a message waits in the account instead, where any of his computers finds it.
+      ready: (chatId) => this.live || (chatId === JAKE && (this.jakeHere?.useful === true || ['connecting', 'finding'].includes(this.link.state))),
+      receipts: () => this.link.capabilities?.features.receipts === true,
+      keeps: (chatId) => chatId !== JAKE || jakeTakesLate(this.resolveScopeSync()?.desktopId, this.link.capabilities),
+      deliver: ({ id, chatId, text, at, replyTo }) => (chatId === JAKE
+        ? this.link.request({ type: 'jake', op: 'say_late', id, text, written: new Date(at).toISOString(), zone: timeZone(), ...(replyTo ? { reply_to: replyTo } : {}) }, 'jake')
+        : this.deliver(chatId, text, id)),
+    });
+    const waiting = () => { jakeTakesLate(this.link.desktopId, this.link.capabilities ?? null); void this.outbox.reload(); if (this.live) void this.outbox.flush(); };
+    this.link.onChange(waiting);
+    waiting();
     this.link.start();
   }
 
@@ -357,10 +414,14 @@ export class AccountSource implements Source {
       this.chatsFailed = !chats;
       if (chats) return chats;
     }
-    const idle = (list: Chat[]): Chat[] => this.live ? list : list.map((c) => ({ ...c, state: c.state === 'running' || c.state === 'waiting' ? 'idle' : c.state }));
+    // What a saved copy says an agent is doing was true when it was saved, also over a live link that
+    // has not answered yet: only the computer says "working" or "needs you".
+    const idle = (list: Chat[]): Chat[] => list.map((c) => ({ ...c, state: c.state === 'running' || c.state === 'waiting' ? 'idle' : c.state }));
+    await this.takeIn();
+    if (!this.stillHost(host)) return this.chats();
     // While the link is down or reconnecting, keep the live list already on screen: the snapshot is
     // older and leaves out titles and just-started chats, so swapping to it reshuffles everything.
-    if (this.liveChats) return idle(this.liveChats);
+    if (this.liveChats) return this.live ? this.liveChats : idle(this.liveChats);
     const cacheScope = syncScope ?? await this.resolveScope();
     if (cacheScope) {
       const topic = await offlineChatStore.getTopic<Chat[]>(cacheScope, 'sessions').catch(() => null);
@@ -390,6 +451,41 @@ export class AccountSource implements Source {
     return idle(mergeSnapshotChats(snapChats, offline.chats, this.titles, (agent) => NAMES[agent] || agent));
   }
 
+  private taking: Promise<void> | null = null;
+  /** Puts what notifications brought into the saved chats, before one of them is read. */
+  private takeIn(): Promise<void> {
+    return (this.taking ??= (async () => {
+      const { owner, desktopId } = this.currentHost();
+      if (!owner || !isOfflineHistoryEnabled()) return;
+      const added = await takePushed(owner, desktopId);
+      if (!added.length || !this.liveChats || this.currentHost().desktopId !== desktopId) return;
+      this.liveChats = [...added, ...this.liveChats];
+      this.sessionsCursor = '';
+    })().catch(() => undefined).finally(() => { this.taking = null; }));
+  }
+
+  /** Whether `desktopId` is the selected computer. */
+  isSelected(desktopId: string): boolean {
+    return this.currentHost().desktopId === desktopId;
+  }
+
+  /** The computers with chats saved here, the one of `chatId` alone when only one other has it. */
+  async savedOn(chatId?: string): Promise<string[]> {
+    await this.takeIn();
+    const { owner, desktopId } = this.currentHost();
+    const all = await offlineChatStore.computers(owner).catch(() => []);
+    if (!chatId) return all;
+    const has = await Promise.all(all.map(async (id) => id !== desktopId
+      && Boolean((await offlineChatStore.getTopic<Chat[]>({ owner, desktopId: id }, 'sessions').catch(() => null))?.data.some((c) => [c, ...(c.subagents ?? [])].some((it) => chatMatches(it, chatId))))));
+    const those = all.filter((_, i) => has[i]);
+    return those.length === 1 ? those : [];
+  }
+
+  async pushedByJake(): ReturnType<typeof pushedByJake> {
+    const { owner } = this.currentHost();
+    return owner ? pushedByJake(owner) : null;
+  }
+
   private startLiveRead(host: OfflineScope, syncScope: OfflineScope | null): Promise<Chat[] | null> {
     const entry = { host, done: this.readLiveChats(host, syncScope) };
     this.liveRead = entry;
@@ -412,7 +508,7 @@ export class AccountSource implements Source {
     }
     if (!base.length) since = '';
     const reply = await this.link.request(
-      { type: 'sessions', page: 1, limit: 200, include_subagents: true, ...(since ? { since } : {}) },
+      { type: 'sessions', page: 1, limit: 200, include_subagents: true, own: true, ...(since ? { since } : {}) },
       'sessions',
     ).catch(() => null);
     // Asked of another computer than the one selected now: its answer must not show here.
@@ -434,15 +530,26 @@ export class AccountSource implements Source {
 
   /**
    * A push woke the app while nobody looks at it: makes the link again if it broke, and saves what is
-   * new, so it is on screen at once when the person opens the app.
+   * new, so it is on screen at once when the person opens the app. The chat the push is about comes
+   * first: Android may stop the app before the rest is there.
    */
-  async wake(): Promise<void> {
+  async wake(url = ''): Promise<void> {
     this.link.cameBack(RECONNECT_AFTER_AWAY_MS + 1);
     await this.link.back();
+    const { chat, desktop } = tappedOn(url);
+    if (chat && (!desktop || this.isSelected(desktop))) await this.saveFirst(chat).catch(() => undefined);
     await this.saving;
     const chats = await this.chats();
     await this.saving;
     await this.fillWidgets(chats);
+  }
+
+  private async saveFirst(about: string): Promise<void> {
+    const scope = await this.resolveScope();
+    if (!scope || !isOfflineHistoryEnabled()) return;
+    const known = this.liveChats?.flatMap((c) => [c, ...(c.subagents ?? [])]).find((c) => chatMatches(c, about));
+    // One not listed yet gets its name when the list is read, which saves it then.
+    if (known) await this.fetchAndSaveChat(scope, known);
   }
 
   /** The slower part of the widgets, usage and limits, as last read from the computer. */
@@ -481,6 +588,7 @@ export class AccountSource implements Source {
     if (!isOfflineHistoryEnabled()) return;
     const scope = await this.resolveScope();
     if (!scope) return;
+    await keepPushed(scope.owner);
     const liveIds = new Set<string>();
     for (const c of chats) {
       liveIds.add(c.id);
@@ -532,9 +640,12 @@ export class AccountSource implements Source {
     return this.persistChat(scope, chat.id, hasMore, () => offlineChatStore.saveChat(scope, chat, msgs, hasMore, nextCursor, maxTurn, maxSeq));
   }
 
-  private mapMessages(reply: Reply): Message[] {
+  /** `sorted`: the computer sent the events in the order of the chat. */
+  private mapMessages(reply: Reply, sorted = false): Message[] {
     const events = ((reply.events as { event_id: string; role: string; content: string; tool_name: string | null; created_at: string; turn_index: number; status?: string | null; seq?: number }[]) || []).slice();
-    if (events.length > 0 && events.every((e) => typeof e.seq === 'number')) {
+    if (sorted) {
+      // Nothing to do.
+    } else if (events.length > 0 && events.every((e) => typeof e.seq === 'number')) {
       events.sort((a, b) => (a.seq as number) - (b.seq as number));
     } else {
       events.sort((a, b) => a.turn_index - b.turn_index);
@@ -546,6 +657,7 @@ export class AccountSource implements Source {
       tool: e.tool_name,
       at: e.created_at,
       thought: e.status === 'thinking' || undefined,
+      fromLead: (e.role === 'user' && e.status === 'from_lead') || undefined,
       ...(typeof e.seq === 'number' ? { seq: e.seq } : {}),
     }));
   }
@@ -612,12 +724,29 @@ export class AccountSource implements Source {
     return name ? name.split(' ')[0] : null;
   }
 
+  async savedMessages(chatId: string): Promise<Message[] | null> {
+    const host = this.syncHost();
+    const scope = this.resolveScopeSync();
+    if (!scope || !isOfflineHistoryEnabled()) return null;
+    await this.takeIn();
+    const saved = await offlineChatStore.getChat(scope, chatId);
+    return saved && this.stillHost(host) ? saved.messages : null;
+  }
+
   async messages(chatId: string, before?: string, limit = CHAT_PAGE): Promise<Message[]> {
     return this.loadMessages(chatId, before, limit, true);
   }
 
+  async messagesAround(chatId: string, id: string, lead: number, limit: number): Promise<Message[]> {
+    const reply = await this.link.request({ type: 'chat', session_id: chatId, from: id, lead, limit }, 'chat', (r) => r.session_id === chatId);
+    // A computer with an older Noyce does not know `from` and sends the newest messages.
+    if (reply.from !== id) throw new Error('Update Noyce on your computer to open older messages from a search.');
+    return this.mapMessages(reply, true);
+  }
+
   private async loadMessages(chatId: string, before: string | undefined, limit: number, allowDelta: boolean): Promise<Message[]> {
     const host = this.syncHost();
+    if (!this.live) await this.takeIn();
     // Over a live link the request goes out at once; looking up which saved copy it belongs to
     // (which may wait on the account session) runs beside it instead of in front of it.
     const desktopId = this.link.desktopId;
@@ -684,7 +813,8 @@ export class AccountSource implements Source {
       this.chatCursors.delete(chatId);
       return this.loadMessages(chatId, undefined, Math.max(limit, CHAT_PAGE), false);
     }
-    const base = knownCursor?.messages ?? saved?.messages;
+    // What a notification brought has no place among them until the computer sends it.
+    const base = (knownCursor?.messages ?? saved?.messages)?.filter((m) => !m.pushed);
     if (allowDelta && !before && isDelta && !base) {
       this.chatCursors.delete(chatId);
       return this.loadMessages(chatId, before, limit, true);
@@ -721,7 +851,13 @@ export class AccountSource implements Source {
     await this.sendWithReceipt(chatId, text);
   }
 
+  /** With an id a message can wait for the computer (`waiting`). A shell command never runs later than asked. */
   async sendWithReceipt(chatId: string, text: string, id?: string, shell?: boolean): Promise<Reply> {
+    if (!id || shell) return this.deliver(chatId, text, id, shell);
+    return this.outbox.send(chatId, text, id, { title: this.liveChats?.find((it) => it.id === chatId)?.title });
+  }
+
+  private deliver(chatId: string, text: string, id?: string, shell?: boolean): Promise<Reply> {
     return this.link.request({ type: 'prompt', session_id: chatId, text, id: id || crypto.randomUUID(), queue_if_busy: true, ...(shell ? { shell: true } : {}) }, 'prompt_ack');
   }
 
@@ -821,7 +957,7 @@ export class AccountSource implements Source {
   }
 
   async launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean; branch?: string; effort?: string; profileId?: string }): Promise<string> {
-    const reply = await this.link.request({
+    const reply = await doOnce({
       type: 'launch',
       agent,
       repo_path: folder,
@@ -830,11 +966,33 @@ export class AccountSource implements Source {
       ...(options?.worktree && options?.branch ? { worktree_branch: options.branch } : {}),
       effort: options?.effort,
       ...(options?.profileId ? { profile_id: options.profileId } : {}),
-    }, 'launch_ack', undefined, 60000);
+    }, (request) => this.link.request(request, 'launch_ack', undefined, 60000));
     return typeof reply.session_id === 'string' ? reply.session_id : '';
   }
 
+  /** Jake from the account, once his screen was opened. His code is loaded only then. */
+  private jake: Promise<import('./jake-account').JakeAccount | null> | null = null;
+  private jakeHere: import('./jake-account').JakeAccount | null = null;
+
+  /** Reads him from the account while his screen is open, for when no computer answers. Answers how to stop. */
+  openJake(): () => void {
+    this.jake ??= import('./jake-account').then(({ JakeAccount }) => (this.jakeHere = new JakeAccount({
+      live: () => this.live,
+      host: () => this.link.desktopId ?? '',
+      changed: () => announceChange(this, ['jake']),
+    })), () => { this.jake = null; return null; });
+    let stop: (() => void) | null | undefined;
+    void this.jake.then((it) => { if (stop === undefined) stop = it?.open(); });
+    return () => { stop?.(); stop = null; };
+  }
+
   async command(request: Record<string, unknown>, reply: string, timeoutMs = 30000): Promise<Reply> {
+    const jake = request.type === 'jake' && await this.jake;
+    if (jake) return jake.command(request, () => this.ask(request, reply, timeoutMs));
+    return this.ask(request, reply, timeoutMs);
+  }
+
+  private async ask(request: Record<string, unknown>, reply: string, timeoutMs: number): Promise<Reply> {
     const id = typeof request.session_id === 'string' ? request.session_id : null;
     if (request.type === 'chat_image' && id && typeof request.event_id === 'string' && typeof request.index === 'number') {
       const { event_id, index } = request;
@@ -867,7 +1025,7 @@ export class AccountSource implements Source {
       const saved = scope && await offlineChatStore.getAttachment(scope, id, ARTIFACT_IMAGES_KEY).catch(() => null);
       return { type: 'artifacts', session_id: id, artifacts: saved && saved.content ? JSON.parse(saved.content) : [] };
     }
-    const res = (await this.link.request(request, reply, id ? (r) => r.session_id === undefined || r.session_id === id : undefined, timeoutMs)) as Reply;
+    const res = (await doOnce(request, (asked) => this.link.request(asked, reply, id ? (r) => r.session_id === undefined || r.session_id === id : undefined, timeoutMs))) as Reply;
     if (this.live && isOfflineHistoryEnabled() && id) {
       if (request.type === 'artifacts' && Array.isArray(res.artifacts)) {
         const rows: string[] = [];

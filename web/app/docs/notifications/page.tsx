@@ -50,11 +50,12 @@ export default function Page() {
       </section>
       <section>
         <h2>{"What is in a notification?"}</h2>
-        <p>{"The name of the chat and the start of what the agent said, or which limit reset. Jake writes in his own words, with his picture. Tap one to open that chat, where you can answer an approval with Allow or Deny. Noyce never answers an approval for you."}</p>
+        <p>{"The name of the chat and the start of what the agent said, or which limit reset. Jake writes in his own words, with his picture; on a phone that does not have his key yet, or in an Android app older than 2.6.0, his notification only says that there is a message. Tap one to open that chat, where you can answer an approval with Allow or Deny. Noyce never answers an approval for you."}</p>
       </section>
       <section>
         <h2>{"Who can read it?"}</h2>
         <p>{"For your phone or browser, the name of the chat and what was said are encrypted on your computer, for that device alone. The notification service in between sees the kind of event and which agent, not what was said. A device that has not been set up for this yet gets a general sentence instead."}</p>
+        <p>{"Tapping a notification opens its chat on the computer it is on, also when another one is selected. The message is there at once, before your phone has reached the computer; when it is long, the rest follows. If the computer is off, you see what is saved on your phone and that it does not answer."}</p>
       </section>
       <section>
         <h2>{"Quiet hours"}</h2>

@@ -1,7 +1,8 @@
 // Settings > Jake: what he watches, what goes to which project, and what he may do without asking.
 import { useCallback, useEffect, useState, type FormEvent, type InputHTMLAttributes, type ReactNode } from 'react';
 import { askJake, type JakeAccount, type JakeMachines, type JakeState } from '../data/jake';
-import { useDataChanged } from '../data/changes';
+import { announceChange, useDataChanged } from '../data/changes';
+import { NEEDS_KEY } from '../data/jake-sealed';
 import type { Model, Source } from '../data/source';
 import { AskButton, Confirm, useUndo } from '../ui/Confirm';
 import { agentName } from '../ui/format';
@@ -9,8 +10,12 @@ import { Icon } from '../ui/Icon';
 import { ClearChat } from '../ui/jake/ClearChat';
 import { LoadingState } from '../ui/Skeleton';
 import { Select, SelectOption } from '../ui/Select';
+import { SectionHelp } from '../ui/SectionHelp';
 import { SkSettings } from '../ui/Skeleton';
 import { JakeComputers } from './JakeComputers';
+import { JakeDevices } from './JakeDevices';
+import { JakeKeep } from './JakeKeep';
+import { JakeProjects } from './JakeProjects';
 import { AdvancedArea, Group, Row, Switch } from './Settings';
 
 type Mapping = { source: string; key: string; project_id: string };
@@ -41,15 +46,16 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
   const [accounts, setAccounts] = useState<JakeAccount[]>([]);
   const [machines, setMachines] = useState<JakeMachines>({});
   const [away, setAway] = useState('');
+  const [keyed, setKeyed] = useState(false);
   const [error, setError] = useState('');
   const [models, setModels] = useState<Model[]>([]);
   const [asking, setAsking] = useState<{ action: string; name: string } | null>(null);
   const undo = useUndo();
   const undoStart = useUndo();
-  const take = (state: JakeState) => { setValue(state.settings as unknown as JakeSettings); setAccounts(state.accounts ?? []); setMachines(state.machines ?? {}); setAway(state.away ?? ''); };
+  const take = (state: JakeState) => { setValue(state.settings as unknown as JakeSettings); setAccounts(state.accounts ?? []); setMachines(state.machines ?? {}); setAway(state.away ?? ''); setKeyed(state.keyed === true); };
   const load = useCallback(() => {
     setError('');
-    askJake(source, 'state').then(take, (e: Error) => setError(e.message));
+    askJake(source, 'state', { looks: true }).then(take, (e: Error) => setError(e.message));
     source.projects().then((all) => setPlaces(all.flatMap((it) => (it.id ? [{ id: it.id, name: it.name }] : []))), () => undefined);
   }, [source]);
   useEffect(load, [load]);
@@ -57,6 +63,17 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
   useDataChanged(source, ['jake'], load);
   const ask = (op: string, more: Record<string, unknown>) => { setError(''); return askJake(source, op, more).then(take, (e: Error) => setError(e.message)); };
   const set = (patch: Partial<JakeSettings>) => { setValue((it) => it && { ...it, ...patch }); return ask('settings', { settings: patch }).then(() => undefined); };
+  // A device without his key reads nothing of him. It can ask to be let in, and looks every few
+  // seconds whether it was.
+  const locked = !value && error === NEEDS_KEY;
+  useEffect(() => {
+    if (!locked) return undefined;
+    const timer = setInterval(() => {
+      askJake(source, 'state').then((state) => { setError(''); take(state); announceChange(source, ['jake']); }, () => undefined);
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [locked, source]);
+  if (locked) return <><p className="set-desc" role="status">{NEEDS_KEY}</p><JakeDevices source={source} /></>;
   if (!value) return <LoadingState loading={!error} error={error} what="Jake’s settings" onRetry={load} skeleton={<SkSettings rows={5} />} />;
 
   const phone = source.kind === 'account';
@@ -69,9 +86,10 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
   return (
     <>
       {(error || away) && <p className="error" role="alert">{error || away}</p>}
+      <SectionHelp doc="jake" topic="Jake">What he can do, what waits for your yes, and his limits.</SectionHelp>
       <Group>
         <Row title="Take on tickets" desc="Off, he still answers and reminds you."><Switch label="Take on tickets" on={value.enabled} onChange={(enabled) => void set({ enabled })} /></Row>
-        <Row title="On my phone" desc={phone ? 'Changed at your computer.' : 'Text him from paired phones.'}><Switch label="On my phone" on={value.on_phone} disabled={phone} onChange={(on_phone) => void set({ on_phone })} /></Row>
+        <Row title="On my phone" desc={phone ? 'Changed at your computer.' : keyed ? 'Text him from your phone. Only your devices that have his key can read him.' : 'Text him from your phone. Every device that is signed in to your Noyce account can then read him.'}><Switch label="On my phone" on={value.on_phone} disabled={phone} onChange={(on_phone) => void set({ on_phone })} /></Row>
         <Row title="Thinks with">
           <Select aria-label="Agent he thinks with" value={value.chat_agent ?? ''} onValueChange={(it) => void set({ chat_agent: it || null, chat_model: null })}>
             <SelectOption value="">Whoever has room</SelectOption>
@@ -114,7 +132,11 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
 
       <Desk source={source} phone={phone} accounts={accounts} onState={take} onRemove={(id) => void ask('disconnect', { id })} />
 
-      <JakeComputers source={source} phone={phone} machines={machines} stay={value.stay} onState={take} />
+      <JakeKeep source={source} machines={machines} onState={take} />
+
+      <JakeComputers source={source} machines={machines} stay={value.stay} onState={take} />
+
+      <JakeProjects source={source} />
 
       <Group title="Watches">
         {SOURCES.map(([id, name, desc]) => {
@@ -210,7 +232,7 @@ function Desk({ source, phone, accounts, onState, onRemove }: { source: Source; 
   const page = APP_PASSWORDS[typed.user.split('@')[1]?.trim().toLowerCase() ?? ''];
   return (
     <Group title="Calendar and mail">
-      {accounts.map((it) => <Row key={it.id} title={it.name} desc={has(it)}><Remove name={it.name} ask={{ title: `Remove ${it.name}?`, body: 'Jake stops reading it, and its saved password or link is deleted from this computer. Your mail and calendar themselves do not change.' }} onClick={() => onRemove(it.id)} /></Row>)}
+      {accounts.map((it) => <Row key={it.id} title={it.name} desc={has(it)}><Remove name={it.name} ask={{ title: `Remove ${it.name}?`, body: 'Jake stops reading it, and its saved password or link is deleted everywhere he keeps it. Your mail and calendar themselves do not change.' }} onClick={() => onRemove(it.id)} /></Row>)}
       {adding ? (
         <form className="set-row jake-desk" aria-label={adding === 'mail' ? 'Add mail and calendar' : 'Add a calendar link'} aria-busy={busy} onSubmit={connect}>
           {adding === 'mail' ? <>

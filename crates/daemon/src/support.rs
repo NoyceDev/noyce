@@ -71,6 +71,58 @@ const TOKEN_PREFIXES: &[&str] = &[
     "sbp_",
 ];
 
+/// A screen that failed to draw, as the console reports it for this computer's own log. An error's
+/// words can quote a chat, so there is no field for them, and [`ScreenError::line`] refuses
+/// anything that is not a kind of error or a place in Noyce's script.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ScreenError {
+    r#where: String,
+    kind: String,
+    react: Option<u16>,
+    #[serde(default)]
+    at: Vec<String>,
+}
+
+impl ScreenError {
+    /// The line for the log, or `None` when any part is something else than it should be.
+    pub(crate) fn line(&self) -> Option<String> {
+        let number = |text: &str| {
+            (1..=9).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_digit())
+        };
+        let place = |text: &String| {
+            let mut parts = text.splitn(3, ':');
+            let (Some(file), Some(row), Some(column)) = (parts.next(), parts.next(), parts.next())
+            else {
+                return false;
+            };
+            file.strip_suffix(".js").is_some_and(|name| {
+                (1..=60).contains(&name.len())
+                    && name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+            }) && number(row)
+                && number(column)
+        };
+        let sound = matches!(self.r#where.as_str(), "app" | "view" | "message")
+            && (1..=40).contains(&self.kind.len())
+            && self.kind.bytes().all(|byte| byte.is_ascii_alphabetic())
+            && self.at.len() <= 12
+            && self.at.iter().all(place);
+        sound.then(|| {
+            let react = self
+                .react
+                .map_or_else(String::new, |code| format!(" (React error {code})"));
+            format!(
+                "{} could not be drawn: {}{react} at {}",
+                self.r#where,
+                self.kind,
+                self.at.join(" < ")
+            )
+        })
+    }
+}
+
 fn is_word_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')
 }

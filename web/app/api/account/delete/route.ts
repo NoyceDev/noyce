@@ -8,7 +8,7 @@ import {supabaseUrl} from '../../../../lib/supabase';
 // email instead. Every step acts only on the user the access token belongs to.
 
 /** Every account table, children first. Deleting the sign-in also cascades to the tables with a foreign key. */
-const TABLES=['noyce_credential_items','noyce_credential_hosts','gnomcode_push_delivery','gnomcode_push_subscription','gnomcode_usage_record','gnomcode_session_meta','spawnt_device_requests','spawnt_desktops'];
+const TABLES=['noyce_lost','noyce_jake_inbox','noyce_jake_items','noyce_jake_keys','noyce_jake_devices','noyce_jake_closed','noyce_jake_holder','noyce_credential_items','noyce_credential_hosts','gnomcode_push_delivery','gnomcode_push_subscription','gnomcode_usage_record','gnomcode_session_meta','spawnt_device_requests','spawnt_desktops'];
 /** A table that was never created holds nothing to delete. */
 const MISSING=new Set(['42P01','PGRST205']);
 

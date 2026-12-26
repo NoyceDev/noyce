@@ -7,9 +7,11 @@ use noyce_core::{EncryptedRemoteFrame, Project, Session};
 use noyce_store::Database;
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::path::Path;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex as StdMutex, PoisonError};
+use std::time::Instant;
 use thiserror::Error;
 use tokio::sync::{Mutex, mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
@@ -616,7 +618,11 @@ pub(crate) async fn clear_trust_at(path: std::path::PathBuf) -> Result<(), Remot
 }
 
 /// Keeps the key a paired phone made for its notifications.
-async fn save_push_key(db: &Arc<Mutex<Database>>, request: &Value, device: String) -> Value {
+pub(crate) async fn save_push_key(
+    db: &Arc<Mutex<Database>>,
+    request: &Value,
+    device: String,
+) -> Value {
     let word = |key: &str| request[key].as_str().unwrap_or_default().to_owned();
     let (kid, key) = (word("kid"), word("key"));
     let is_hex = crate::account_devices::is_hex;
@@ -699,6 +705,15 @@ async fn run_connection(
             }
             if kind == "jake_peer" {
                 return crate::jake::answer(&db, &value, &own_key).await;
+            }
+            if kind == "jake_devices" {
+                // Remote let this device in: that says it is signed in, nothing about Jake's key.
+                let far = crate::jake::devices::Asked::Far;
+                return crate::jake::devices::command(&db, &value, far).await;
+            }
+            if kind == "jake" {
+                // Once he is in the account, only what is sealed with his key is answered.
+                return crate::jake::sealed::command(&db, value, &device).await;
             }
             if let Some(refusal) = remote_device_refusal(&value) {
                 return refusal;
@@ -884,7 +899,7 @@ async fn run_connection(
                 // told apart only by arrival order, which the concurrent reads below do not keep.
                 let request_id = value.get("request_id").filter(|id| id.is_string()).cloned();
                 if request_type.as_str()==Some("interrupt") {room.activity().await;}
-                if matches!(request_type.as_str(),Some("terminal_screen"|"terminal_input"|"terminal_subscribe"|"terminal_unsubscribe"|"activity"|"prompt"|"launch"|"switch"|"workspaces"|"schedule"|"cancel_schedule"|"requeue_message"|"dismiss_message"|"send_now" | "send_all"|"resume_on_reset"|"approval"|"repo_files"|"repo_file"|"read_document"|"read_media"|"save_repo_file"|"workspace_terminal"|"close_workspace_terminal"|"changes"|"artifacts"|"upload_attachment"|"quick_actions"|"continue_here"|"worktree_status"|"worktree_merge"|"worktree_discard"|"worktree_open_pr"|"worktree_archive"|"worktree_recover"|"git_pr_status"|"git_stage"|"git_unstage"|"git_commit"|"git_push"|"git_sync"|"git_branches" | "git_switch_branch"|"git_open_pr"|"git_stashes"|"git_stash_apply"|"git_stash_pop"|"git_stash_drop"|"git_log"|"git_commit_diff"|"git_file_diff"|"git_apply_selection"|"git_discard_file"|"git_pull"|"git_amend"|"git_force_push_preview"|"git_force_push"|"git_repo_state"|"git_conflict_details"|"git_continue"|"git_abort"|"git_write_commit_message"|"git_merge_pr"|"git_approve_pr"|"git_ready_pr"|"git_unapprove_pr"|"worktree_ports"|"worktree_move"|"approvals"|"trust_folder"|"profiles"|"save_profile"|"delete_profile"|"unified_profiles"|"unified_profile_save"|"unified_profile_delete"|"unified_profile_activate"|"unified_profile_resolve"|"unified_profile_agent_enabled"|"unified_profile_agent_unlink"|"tasks"|"task_preview"|"task_start_worktree"|"orchestration_list"|"orchestration_create"|"orchestration_run"|"orchestration_cancel"|"orchestration_cleanup"|"orchestration_worker_update"|"remote_design_start"|"remote_design_status"|"remote_design_frame"|"remote_design_input"|"remote_design_revoke"|"playwright_status"|"playwright_configure"|"playwright_run"|"playwright_cancel"|"android_devices"|"android_action"|"ios_simulators"|"ios_action"|"desktop_qa_windows"|"desktop_qa_authorize"|"desktop_qa_action"|"desktop_qa_stop"|"host_capabilities"|"host_readiness"|"set_profile_secret"|"host_repo_map_get"|"host_repo_map_set"|"host_affinity_get"|"host_affinity_set"|"byovm_auto_clone_set"|"preflight_agent"|"resolve_or_clone_repo"|"ssh_targets"|"ssh_target_save"|"ssh_target_delete"|"ssh_tunnel_open"|"ssh_tunnel_close"|"ssh_probe"|"ssh_clone"|"ssh_always_on_plan"|"ssh_always_on_setup"|"ssh_always_on_finish_signin"|"ssh_always_on_status"|"ssh_always_on_teardown"|"cloud_env_list"|"cloud_env_preview"|"cloud_env_provision"|"cloud_env_reconcile"|"cloud_env_teardown"|"plugin_list"|"plugin_preview"|"plugin_install"|"plugin_toggle"|"plugin_remove"|"plugin_rollback"|"automation_jobs_list"|"automation_job_create"|"automation_job_update"|"automation_job_pause"|"automation_job_cancel"|"automation_job_trigger"|"spending_limit_resume"|"chat_queue_list"|"chat_queue_add"|"chat_queue_update"|"chat_queue_delete"|"bot_connectors_list"|"bot_connector_save"|"bot_connector_delete"|"bot_defaults_save"|"bot_ingest_event"|"bot_task_action"|"bot_lease_status"|"bot_take_over"|"bot_memory_get"|"bot_memory_save"|"bot_memory_clear"|"bot_memory_export"|"bot_memory_delete"|"dictation_status"|"dictation_configure"|"dictation_transcribe")) {room.activity().await;}
+                if matches!(request_type.as_str(),Some("terminal_screen"|"terminal_input"|"terminal_subscribe"|"terminal_unsubscribe"|"activity"|"prompt"|"go_back"|"go_back_undo"|"launch"|"switch"|"workspaces"|"schedule"|"cancel_schedule"|"requeue_message"|"dismiss_message"|"send_now" | "send_all"|"resume_on_reset"|"approval"|"repo_files"|"repo_file"|"read_document"|"read_media"|"save_repo_file"|"workspace_terminal"|"close_workspace_terminal"|"changes"|"artifacts"|"upload_attachment"|"quick_actions"|"continue_here"|"worktree_status"|"worktree_merge"|"worktree_discard"|"worktree_open_pr"|"worktree_archive"|"worktree_recover"|"git_pr_status"|"git_stage"|"git_unstage"|"git_commit"|"git_push"|"git_sync"|"git_branches" | "git_switch_branch"|"git_open_pr"|"git_stashes"|"git_stash_apply"|"git_stash_pop"|"git_stash_drop"|"git_log"|"git_commit_diff"|"git_file_diff"|"git_apply_selection"|"git_discard_file"|"git_pull"|"git_amend"|"git_force_push_preview"|"git_force_push"|"git_repo_state"|"git_conflict_details"|"git_continue"|"git_abort"|"git_write_commit_message"|"git_merge_pr"|"git_approve_pr"|"git_ready_pr"|"git_unapprove_pr"|"worktree_ports"|"worktree_move"|"approvals"|"trust_folder"|"profiles"|"save_profile"|"delete_profile"|"unified_profiles"|"unified_profile_save"|"unified_profile_delete"|"unified_profile_activate"|"unified_profile_resolve"|"unified_profile_agent_enabled"|"unified_profile_agent_unlink"|"tasks"|"task_preview"|"task_start_worktree"|"orchestration_list"|"orchestration_add"|"orchestration_create"|"orchestration_run"|"orchestration_cancel"|"orchestration_cleanup"|"orchestration_worker_update"|"remote_design_start"|"remote_design_status"|"remote_design_frame"|"remote_design_input"|"remote_design_revoke"|"playwright_status"|"playwright_configure"|"playwright_run"|"playwright_cancel"|"android_devices"|"android_action"|"ios_simulators"|"ios_action"|"desktop_qa_windows"|"desktop_qa_authorize"|"desktop_qa_action"|"desktop_qa_stop"|"host_capabilities"|"host_readiness"|"set_profile_secret"|"host_repo_map_get"|"host_repo_map_set"|"host_affinity_get"|"host_affinity_set"|"byovm_auto_clone_set"|"preflight_agent"|"resolve_or_clone_repo"|"ssh_targets"|"ssh_target_save"|"ssh_target_delete"|"ssh_tunnel_open"|"ssh_tunnel_close"|"ssh_probe"|"ssh_clone"|"ssh_always_on_plan"|"ssh_always_on_setup"|"ssh_always_on_finish_signin"|"ssh_always_on_status"|"ssh_always_on_teardown"|"cloud_env_list"|"cloud_env_preview"|"cloud_env_provision"|"cloud_env_reconcile"|"cloud_env_teardown"|"plugin_list"|"plugin_preview"|"plugin_install"|"plugin_toggle"|"plugin_remove"|"plugin_rollback"|"automation_jobs_list"|"automation_job_create"|"automation_job_update"|"automation_job_pause"|"automation_job_cancel"|"automation_job_trigger"|"spending_limit_resume"|"chat_queue_list"|"chat_queue_add"|"chat_queue_update"|"chat_queue_delete"|"bot_connectors_list"|"bot_connector_save"|"bot_connector_delete"|"bot_defaults_save"|"bot_ingest_event"|"bot_task_action"|"bot_lease_status"|"bot_take_over"|"bot_memory_get"|"bot_memory_save"|"bot_memory_clear"|"bot_memory_export"|"bot_memory_delete"|"dictation_status"|"dictation_configure"|"dictation_transcribe")) {room.activity().await;}
                 if request_type.as_str()==Some("activity") {continue;}
                 // The subscribe and unsubscribe handlers below own connection state and answer at once.
                 // Every other request goes to the lane: it runs on its own task, so nothing here
@@ -953,7 +968,9 @@ fn assemble_upload_chunk(buffer: &mut String, part: &Value) -> Result<Option<Val
     }
     let value: Value = serde_json::from_str(&std::mem::take(buffer)).map_err(|_| ())?;
     let kind = value.get("type").and_then(Value::as_str);
-    if !matches!(kind, Some("upload_attachment" | "jake_peer")) {
+    // A file for Jake comes sealed with his key, inside a request to him.
+    let to_jake = kind == Some("jake") && value["op"] == "sealed";
+    if !to_jake && !matches!(kind, Some("upload_attachment" | "jake_peer")) {
         return Err(());
     }
     Ok(Some(value))
@@ -1159,7 +1176,14 @@ async fn remote_terminal(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
     let Some(host) = host.filter(|host| {
         matches!(
             host.agent.as_str(),
-            "claude-code" | "claude" | "codex" | "antigravity" | "agy" | "terminal" | "generic-cli"
+            "claude-code"
+                | "claude"
+                | "codex"
+                | "antigravity"
+                | "agy"
+                | "acp"
+                | "terminal"
+                | "generic-cli"
         )
     }) else {
         return json!({"type":"error","message":crate::remote_terminal::no_terminal_message(id)});
@@ -1379,6 +1403,15 @@ pub(crate) enum CommandOrigin {
     Remote,
 }
 
+/// One command as a task of its own.
+pub(crate) fn boxed_request(
+    db: Arc<Mutex<Database>>,
+    request: Value,
+    origin: CommandOrigin,
+) -> futures_util::future::BoxFuture<'static, Value> {
+    Box::pin(async move { dispatch_request(&db, request, origin).await })
+}
+
 /// Answers one command and, when it changed something, announces that to every open view
 /// (desktop windows and paired devices) so their lists update at once.
 pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value {
@@ -1403,9 +1436,16 @@ pub(crate) async fn dispatch_with_origin(
     }
     let deleted = crate::changes::command_deleted(&request);
     let topics = crate::changes::request_topics(&kind, &request);
-    let opens_terminal = matches!(kind.as_str(), "workspace_terminal" | "ssh_machine_terminal");
+    let opens_terminal = matches!(
+        kind.as_str(),
+        "workspace_terminal" | "ssh_machine_terminal" | "agent_terminal"
+    );
     let asked = opens_terminal.then(|| request.clone());
-    let mut response = Box::pin(dispatch_request(db, request, origin)).await;
+    let id = crate::receipts::id_of(&kind, &request).map(str::to_owned);
+    let mut response = match id {
+        Some(id) => crate::receipts::command(db, &kind, &id, request, origin).await,
+        None => Box::pin(dispatch_request(db, request, origin)).await,
+    };
     if response.get("type").and_then(Value::as_str) != Some("error") {
         crate::changes::notify(topics, deleted);
     }
@@ -1413,8 +1453,9 @@ pub(crate) async fn dispatch_with_origin(
         crate::remote_scope::remember_terminal(&asked, &response);
     }
     if origin == CommandOrigin::Remote && crate::remote_scope::needs_remote_filter(&kind) {
+        let his = crate::jake::sealed::came_sealed();
         response = crate::reads::read(db, move |guard| {
-            crate::remote_scope::filter_remote_reply(guard, &mut response);
+            crate::remote_scope::filter_remote_reply_for(guard, &mut response, his);
             response
         })
         .await
@@ -1428,8 +1469,10 @@ pub(crate) async fn dispatch_with_origin(
 /// then also checked by its real path there (`remote_scope::machine_link_refusal`).
 async fn remote_scope_refusal(db: &Arc<Mutex<Database>>, request: &Value) -> Option<Value> {
     let asked = request.clone();
+    // Read here: the check runs on another thread, which does not know who asked.
+    let his = crate::jake::sealed::came_sealed();
     let checked = crate::reads::read(db, move |guard| {
-        crate::remote_scope::remote_refusal(guard, &asked)
+        crate::remote_scope::remote_refusal_for(guard, &asked, his)
             .ok_or_else(|| crate::remote_scope::machine_folders(guard, &asked))
     })
     .await;
@@ -1488,6 +1531,11 @@ async fn dispatch_request(
         Some("chat_image") => crate::chat_images::remote_command(db, &request).await,
         Some("chat_controls" | "chat_compact") => crate::chat_controls::command(db, &request).await,
         Some("export_chat") => crate::chat_export::remote_command(db, &request).await,
+        Some("chat_find") => crate::chat_find::find(db, &request).await,
+        Some("chat_copies") => crate::api::chat_copies(db, &request).await,
+        Some("chat") if request.get("from").is_some_and(Value::is_string) => {
+            crate::chat_find::page(db, &request).await
+        }
         Some("side_chat_plan" | "side_chat_link" | "side_chat_info") => {
             crate::side_chat::remote_command(db, &request).await
         }
@@ -1497,8 +1545,16 @@ async fn dispatch_request(
         Some("chat_state" | "chat_handoff" | "chat_state_mark") => {
             crate::chat_state::command(db, &request).await
         }
+        Some(
+            "chat_turns" | "turn_diff" | "chat_version" | "go_back_look" | "go_back"
+            | "go_back_undo",
+        ) => crate::go_back::command(db, &request).await,
         Some("agent_activity") => agent_activity(db, &request).await,
+        Some("message_being_written") => crate::writing::command(db, &request).await,
         Some("agent_exit") => agent_exit(db, &request).await,
+        Some(kind) if crate::agent_terminal::handles(kind) => {
+            crate::agent_terminal::command(&request).await
+        }
         Some("switch_target") => {
             let current = request["current"].as_str().unwrap_or("").to_owned();
             let db = db.lock().await;
@@ -1598,6 +1654,12 @@ async fn dispatch_request(
                     .map_or(true, |hidden| hidden.contains(id))
             {
                 return json!({"type":"error","message":"Conversation was not found."});
+            }
+            if let Some(done) = crate::tidy::act(&db, id, &request) {
+                return match done {
+                    Ok(()) => json!({"type":"chat_presentation_ack","session_id":id}),
+                    Err(message) => json!({"type":"error","message":message}),
+                };
             }
             let result = match request["action"].as_str() {
                 Some("rename") => {
@@ -1969,7 +2031,8 @@ async fn dispatch_request(
                         "project",
                         "status",
                         "source",
-                        "include_subagents"
+                        "include_subagents",
+                        "own"
                     ]
                     .map(|field| &request[field])
                 )
@@ -1992,7 +2055,9 @@ async fn dispatch_request(
             };
             let is_profile = agent == "generic-cli"
                 || agent.starts_with("cli:")
-                || agent.starts_with("generic-cli:plugin:");
+                || agent
+                    .strip_prefix("generic-cli:")
+                    .is_some_and(crate::api::generic_cli::is_preset);
             if !is_profile
                 && !matches!(
                     agent,
@@ -2026,6 +2091,7 @@ async fn dispatch_request(
                         .map(str::to_owned),
                     profile_id,
                     prepared: None,
+                    keep_tree: false,
                 };
                 return match crate::api::generic_cli::launch_with_db(db.clone(), launch_req).await {
                     Ok(response) => {
@@ -2228,6 +2294,11 @@ async fn dispatch_request(
                 .get("after_seq")
                 .and_then(Value::as_i64)
                 .filter(|seq| *seq >= 0);
+            // Who went back in the chat since has messages to forget: all of it, not what is new.
+            let after_seq = match after_seq {
+                Some(seq) if crate::go_back::since(db, session_id, seq).await => None,
+                same => same,
+            };
             let cursor = crate::changes::current_cursor();
             if before.is_none()
                 && after_seq.is_none()
@@ -2524,24 +2595,9 @@ async fn dispatch_request(
             if let Some(id) = prompt_id.as_deref()
                 && let Ok(Some(item)) = db.lock().await.get_scheduled_message(session_id, id)
             {
-                let status = match item.status.as_str() {
-                    "pending" => "queued",
-                    "delivering" => "sending",
-                    "delivered" => "sent",
-                    other => other,
-                };
+                let status = crate::receipts::message_status(&item.status);
                 return json!({"type": "prompt_ack", "session_id": session_id, "status": status, "id": item.id, "deduplicated": true});
             }
-            if let Some(id) = prompt_id.as_deref()
-                && let Some(status) = crate::claim_prompt_id(session_id, id)
-            {
-                return json!({"type": "prompt_ack", "session_id": session_id, "status": status, "id": id, "deduplicated": true});
-            }
-            let mut guard = prompt_id.as_deref().map(|id| crate::PromptClaim {
-                session: session_id.to_owned(),
-                id: id.to_owned(),
-                done: false,
-            });
             let woke = match crate::hibernation::wake_for_prompt(db, session_id).await {
                 Ok(woke) => woke,
                 Err((_, message)) => return json!({"type":"error","message":message}),
@@ -2563,10 +2619,6 @@ async fn dispatch_request(
                     delivered = crate::deliver_conversation_prompt(db, session_id, text).await;
                 }
             }
-            if let Some(mut guard) = guard.take() {
-                guard.done = true;
-                crate::settle_prompt_id(session_id, &guard.id, delivered.is_ok().then_some("sent"));
-            }
             // The person wrote again after a Stop: the messages they had queued may follow.
             if delivered.is_ok() {
                 crate::automation::release_hold_for(db, session_id).await;
@@ -2574,6 +2626,7 @@ async fn dispatch_request(
             match delivered {
                 Ok(()) => json!({
                     "type": "prompt_ack",
+                    "ok": true,
                     "session_id": session_id,
                     "status": "sent",
                     "id": prompt_id,
@@ -2589,6 +2642,9 @@ async fn dispatch_request(
                     | crate::HandoffError::OrphanBusy),
                 ) => {
                     json!({"type":"error","message":error.to_string()})
+                }
+                Err(error @ crate::HandoffError::Unconfirmed) => {
+                    json!({"type":"error","code":crate::receipts::UNCERTAIN,"message":error.to_string()})
                 }
                 Err(_) => {
                     json!({"type":"error","message":"Delivery could not be confirmed. Check the conversation before retrying; your draft is saved."})
@@ -2642,7 +2698,17 @@ async fn dispatch_request(
             | "worktree_setup_retry",
         ) => crate::worktree_api::remote_command(db, &request).await,
         Some("running") => crate::running::command(db, &request).await,
+        Some("pull_requests" | "pull_request_chat") => {
+            crate::pull_requests::command(db, &request).await
+        }
         Some("jake") => crate::jake::command(db, &request, origin).await,
+        Some("jake_devices") => {
+            let asked = match origin {
+                CommandOrigin::Local => crate::jake::devices::Asked::Here,
+                CommandOrigin::Remote => crate::jake::devices::Asked::Far,
+            };
+            crate::jake::devices::command(db, &request, asked).await
+        }
         // Agents run on this computer.
         Some("jake_agent") if origin == CommandOrigin::Local => {
             crate::jake::call(db, &request).await
@@ -2669,6 +2735,8 @@ async fn dispatch_request(
         Some("jira_issues" | "jira_link") => crate::jira::command(db, &request).await,
         Some(
             "orchestration_list"
+            | "orchestration_add"
+            | "orchestration_budget"
             | "orchestration_create"
             | "orchestration_run"
             | "orchestration_cancel"
@@ -2697,8 +2765,18 @@ async fn dispatch_request(
             Some(reply) => reply,
             None => crate::pr_review::remote_command(db, &request).await,
         },
+        Some("reopen_list" | "reopen_chats" | "reopen_dismiss") => {
+            crate::reopen::command(db, &request).await
+        }
+        Some("turn_take" | "turn_free" | "turns_list") => {
+            crate::turns::remote_command(db, &request).await
+        }
         Some(
             "workers_list"
+            | "workers_message"
+            | "workers_read"
+            | "workers_pause"
+            | "workers_resume"
             | "workers_start"
             | "workers_retry"
             | "workers_stop"
@@ -3011,6 +3089,7 @@ async fn queue_or_reject_prompt(
     match guard.schedule_message(&msg_id, session_id, text, 0) {
         Ok(_) => json!({
             "type": "prompt_ack",
+            "ok": true,
             "session_id": session_id,
             "status": "queued",
             "id": msg_id,
@@ -3160,7 +3239,7 @@ pub(crate) fn needs_conversation_binding_sync(
 ) -> bool {
     let missing_launch = hosted
         .iter()
-        .filter(|record| crate::agent_for_model("@default", Some(&record.agent)).is_some())
+        .filter(|record| crate::chat_agent(&record.agent))
         .any(|record| {
             db.conversation_launch(&record.session_id)
                 .ok()
@@ -3170,16 +3249,84 @@ pub(crate) fn needs_conversation_binding_sync(
     if missing_launch {
         return true;
     }
-    session_bindings(sessions, hosted)
-        .into_iter()
-        .any(|(session, record)| {
-            db.conversation_target(&record.session_id)
-                .ok()
-                .flatten()
-                .and_then(|(_, native, _)| native)
-                .as_deref()
-                != Some(session.id.as_str())
+    let bindings = session_bindings(sessions, hosted);
+    bindings
+        .iter()
+        .any(|(session, record)| saved_native(db, record).as_deref() != Some(session.id.as_str()))
+        || !folder_bindings(db, sessions, hosted, &bindings).is_empty()
+}
+
+/// The native session a host is already tied to.
+fn saved_native(db: &Database, record: &noyce_pty::SessionRecord) -> Option<String> {
+    let target = db.conversation_target(&record.session_id).ok().flatten();
+    target.and_then(|(_, native, _)| native)
+}
+
+/// Pairs for the hosts that project and time leave open, by the folder each transcript names.
+/// Agents that start together in worktrees of one repository look the same to
+/// [`session_bindings`]; the folder each runs in tells them apart.
+fn folder_bindings<'s, 'h>(
+    db: &Database,
+    sessions: &'s [Session],
+    hosted: &'h [noyce_pty::SessionRecord],
+    bound: &[(&Session, &noyce_pty::SessionRecord)],
+) -> Vec<(&'s Session, &'h noyce_pty::SessionRecord)> {
+    let folder = |record: &noyce_pty::SessionRecord| {
+        let path = record.repo_path.replace('\\', "/");
+        path.trim_end_matches('/').to_lowercase()
+    };
+    let open = hosted.iter().filter(|record| {
+        record.native_id.is_none()
+            && !bound.iter().any(|(_, it)| it.session_id == record.session_id)
+            // Two of one agent in one folder cannot be told apart by it.
+            && !hosted.iter().any(|other| {
+                other.session_id != record.session_id
+                    && noyce_core::canonical_agent(&other.agent)
+                        == noyce_core::canonical_agent(&record.agent)
+                    && folder(other) == folder(record)
+            })
+            && saved_native(db, record).is_none()
+    });
+    let pair = |record: &'h noyce_pty::SessionRecord| {
+        let started = chrono::DateTime::parse_from_rfc3339(&record.started_at).ok()?;
+        let fits = |it: &&'s Session| {
+            it.agent.as_str() == noyce_core::canonical_agent(&record.agent)
+                && it.parent_session_id.is_none()
+                && !matches!(
+                    it.surface,
+                    noyce_core::Surface::DesktopApp | noyce_core::Surface::Ide
+                )
+                && started_with(record, it.started_at)
+                && !bound.iter().any(|(session, _)| session.id == it.id)
+                // Not one of another conversation.
+                && db.conversation_id(&it.id).is_ok_and(|root| root == it.id)
+        };
+        let near: Vec<&Session> = sessions.iter().filter(fits).collect();
+        if near.is_empty() {
+            return None;
+        }
+        let since = started.to_utc() - chrono::Duration::seconds(5);
+        let since = since.format("%Y-%m-%dT%H:%M:%S").to_string();
+        let there = db.sessions_started_in_folder(&record.repo_path, &since);
+        let there = there.ok()?;
+        let mut found = near.into_iter().filter(|it| there.contains(&it.id));
+        let only = found.next()?;
+        found.next().is_none().then_some((only, record))
+    };
+    open.filter_map(pair).collect()
+}
+
+/// Whether a transcript that begins `at` can be the one of this launch.
+fn started_with(record: &noyce_pty::SessionRecord, at: chrono::DateTime<chrono::Utc>) -> bool {
+    // Agents start their transcript at the first message, which can come long after the
+    // launch (a trust prompt, a person who waits): measure from that too.
+    let anchors = [Some(&record.started_at), record.first_input_at.as_ref()];
+    anchors.into_iter().flatten().any(|anchor| {
+        chrono::DateTime::parse_from_rfc3339(anchor).is_ok_and(|anchor| {
+            let delta = at.signed_duration_since(anchor);
+            delta >= chrono::Duration::seconds(-5) && delta <= chrono::Duration::minutes(5)
         })
+    })
 }
 
 type SharedBuild = Arc<tokio::sync::OnceCell<Value>>;
@@ -3217,6 +3364,8 @@ pub(crate) async fn sync_bindings(db: &Arc<Mutex<Database>>) -> bool {
         let sessions =
             crate::reads::read_blocking(&db, |read| read.list_active_sessions(usize::MAX))?;
         let hosted = noyce_pty::list_active_sessions();
+        // Looks at the hosts' folders now, so the write below finds the answers ready.
+        let _ = session_bindings(&sessions, &hosted);
         sync_conversation_bindings(&db.blocking_lock(), &sessions, &hosted)
     })
     .await
@@ -3230,7 +3379,7 @@ pub(crate) fn sync_conversation_bindings(
 ) -> Result<(), noyce_store::Error> {
     for record in hosted
         .iter()
-        .filter(|record| crate::agent_for_model("@default", Some(&record.agent)).is_some())
+        .filter(|record| crate::chat_agent(&record.agent))
     {
         if db.conversation_launch(&record.session_id)?.is_none() {
             db.save_conversation_launch(
@@ -3241,7 +3390,9 @@ pub(crate) fn sync_conversation_bindings(
             )?;
         }
     }
-    for (session, record) in session_bindings(sessions, hosted) {
+    let bindings = session_bindings(sessions, hosted);
+    let by_folder = folder_bindings(db, sessions, hosted, &bindings);
+    for (session, record) in bindings.into_iter().chain(by_folder) {
         db.bind_conversation_host(&record.session_id, &session.id)?;
     }
     Ok(())
@@ -3320,7 +3471,7 @@ fn conversation_host_in<'s, 'a>(
                     .map(|(_, record)| record)
             })
     };
-    Ok(record.filter(|record| crate::agent_for_model("@default", Some(&record.agent)).is_some()))
+    Ok(record.filter(|record| crate::chat_agent(&record.agent)))
 }
 
 pub(crate) fn conversation_chat_needs_sync(
@@ -3333,7 +3484,7 @@ pub(crate) fn conversation_chat_needs_sync(
     let matching: Vec<&noyce_pty::SessionRecord> = hosted
         .iter()
         .filter(|record| {
-            crate::agent_for_model("@default", Some(&record.agent)).is_some()
+            crate::chat_agent(&record.agent)
                 && (record.session_id == requested
                     || session_bindings(sessions, std::slice::from_ref(*record))
                         .into_iter()
@@ -3358,6 +3509,14 @@ pub(crate) fn conversation_chat_needs_sync(
     });
     if needs_binding {
         return true;
+    }
+    // Its transcript can only be told by its folder: tie it now, or the chat opens empty.
+    if matching.iter().any(|record| record.session_id == requested) {
+        let bindings = session_bindings(sessions, hosted);
+        let by_folder = folder_bindings(db, sessions, hosted, &bindings);
+        if by_folder.iter().any(|(_, it)| it.session_id == requested) {
+            return true;
+        }
     }
     requested != native
         && matches!(
@@ -3488,6 +3647,48 @@ fn conversation_chat_with_seq_inner(
     let id = resolve_chat_query_id(db, requested, native, sessions, sync)?;
     let mut rows = db.conversation_chat_with_seq(id, limit, before)?;
     redact_chat_events_with_seq(&mut rows);
+    crate::lead::mark(db, id, &mut rows);
+    Ok(rows)
+}
+
+/// Every event of a conversation as the chat shows it, from its first message to its last.
+pub(crate) fn whole_conversation(
+    db: &Database,
+    requested: &str,
+) -> Result<Vec<noyce_core::ChatEvent>, noyce_store::Error> {
+    let hosted = noyce_pty::list_active_sessions();
+    let sessions = binding_sessions(db, &[requested], &hosted).unwrap_or_default();
+    let native = conversation_session_id(requested, &sessions, &hosted);
+    let id = resolve_chat_query_id(db, requested, &native, &[], false)?;
+    let mut rows = db.conversation_chat_forward(id, None, None)?;
+    redact_chat_events_with_seq(&mut rows);
+    Ok(noyce_adapters::codex::clean_stored_conversation(
+        noyce_adapters::antigravity::clean_stored_conversation(
+            rows.into_iter().map(|(_, event)| event).collect(),
+        ),
+    ))
+}
+
+/// The `limit` events from the event `from` on, that one included, after up to `lead` earlier ones.
+pub(crate) fn conversation_chat_around(
+    db: &Database,
+    requested: &str,
+    from: &str,
+    lead: usize,
+    limit: usize,
+) -> Result<Vec<(i64, noyce_core::ChatEvent)>, noyce_store::Error> {
+    let hosted = noyce_pty::list_active_sessions();
+    let sessions = binding_sessions(db, &[requested], &hosted).unwrap_or_default();
+    let native = conversation_session_id(requested, &sessions, &hosted);
+    let id = resolve_chat_query_id(db, requested, &native, &[], false)?;
+    let after = db.conversation_chat_forward(id, Some(from), Some(limit))?;
+    let mut rows = if lead == 0 || after.is_empty() {
+        Vec::new()
+    } else {
+        db.conversation_chat_with_seq(id, Some(lead), Some(from))?
+    };
+    rows.extend(after);
+    redact_chat_events_with_seq(&mut rows);
     Ok(rows)
 }
 
@@ -3503,6 +3704,7 @@ fn conversation_chat_after_seq_inner(
     let id = resolve_chat_query_id(db, requested, native, sessions, sync)?;
     let mut rows = db.conversation_chat_after_seq(id, after_seq, limit)?;
     redact_chat_events_with_seq(&mut rows);
+    crate::lead::mark(db, id, &mut rows);
     Ok(rows)
 }
 
@@ -3525,7 +3727,7 @@ fn serialize_events_with_seq(
         .collect()
 }
 
-fn clean_and_serialize_chat_events(
+pub(crate) fn clean_and_serialize_chat_events(
     rows: Vec<(i64, noyce_core::ChatEvent)>,
     floor_seq: Option<i64>,
 ) -> (Vec<Value>, Option<i64>) {
@@ -3662,6 +3864,9 @@ pub(crate) fn nest_subagents(rows: &mut [Value]) {
     }
 }
 
+/// Most chats started in Noyce that a list adds after its first page when asked for `own`.
+pub(crate) const OWN_CHATS: usize = 100;
+
 pub(crate) fn conversation_page(mut rows: Vec<Value>, query: &Value) -> Value {
     let search = query["search"].as_str().unwrap_or("").trim().to_lowercase();
     let include_subagents = query["include_subagents"].as_bool().unwrap_or(false);
@@ -3737,11 +3942,21 @@ pub(crate) fn conversation_page(mut rows: Vec<Value>, query: &Value) -> Value {
     let limit = query["limit"].as_u64().unwrap_or(50).clamp(1, 100) as usize;
     let pages = total.div_ceil(limit).max(1);
     let page = (query["page"].as_u64().unwrap_or(1) as usize).clamp(1, pages);
-    let rows: Vec<_> = rows
-        .into_iter()
-        .skip((page - 1) * limit)
-        .take(limit)
-        .collect();
+    let mut rows = rows.into_iter().skip((page - 1) * limit);
+    let mut listed: Vec<_> = rows.by_ref().take(limit).collect();
+    // As the desktop list does: sessions run elsewhere never push the person's own chats out,
+    // and a pinned chat is always there.
+    if page == 1 && query["own"] == true {
+        let mut own = 0;
+        listed.extend(rows.filter(|row| {
+            row["pinned"] == true
+                || row["source"] == "managed" && {
+                    own += 1;
+                    own <= OWN_CHATS
+                }
+        }));
+    }
+    let rows = listed;
     json!({"sessions":rows,"page":page,"total_pages":pages,"total_count":total})
 }
 
@@ -3750,10 +3965,7 @@ fn remote_sessions(sessions: &[Session], hosted: &[noyce_pty::SessionRecord]) ->
         json!({"id":session.id,"title":noyce_core::chat_title::clean_title(session.title.as_deref()),"agent":session.agent,"model":session.model,"state":session.state,"started_at":session.started_at,"last_event_at":session.last_event_at,"parent_session_id":session.parent_session_id,"project_id":session.project_id})
     }).collect::<Vec<_>>();
     for record in hosted {
-        if !matches!(
-            record.agent.as_str(),
-            "claude" | "claude-code" | "codex" | "antigravity" | "agy"
-        ) {
+        if !crate::chat_agent(&record.agent) {
             continue;
         }
         if !visible
@@ -4308,8 +4520,7 @@ fn conversation_sessions_inner(
         {
             row["project_name"] = json!(name);
         }
-        let (_, archived) = db.chat_presentation(&root)?;
-        row["archived"] = json!(archived);
+        crate::tidy::describe(db, &root, &mut row);
         row["remote_exposed"] = json!(remote_exposed.contains(&root));
         if let Some(title) = crate::conversation_title(db, &root) {
             row["title"] = json!(title);
@@ -4473,6 +4684,26 @@ pub(crate) fn live_hosted_native_ids(db: &Database) -> Vec<String> {
     native_ids
 }
 
+type Repository = (Option<PathBuf>, Option<String>);
+
+/// The repository and remote of a host's folder. Most callers hold the shared database lock and
+/// ask again and again, and the folder's disk can take seconds to answer: an answer is kept for
+/// half a minute, and [`sync_bindings`] asks before it takes the lock.
+fn repository_of(folder: &Path) -> Repository {
+    const KEPT: std::time::Duration = std::time::Duration::from_secs(30);
+    static ANSWERS: LazyLock<StdMutex<HashMap<PathBuf, (Instant, Repository)>>> =
+        LazyLock::new(StdMutex::default);
+    let answers = || ANSWERS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, known)) = answers().get(folder).filter(|(at, _)| at.elapsed() < KEPT) {
+        return known.clone();
+    }
+    let found = noyce_platform::resolve_git_repo_and_remote(folder);
+    let mut answers = answers();
+    answers.retain(|_, (at, _)| at.elapsed() < KEPT);
+    answers.insert(folder.to_owned(), (Instant::now(), found.clone()));
+    found
+}
+
 /// Resolves unique native/hosted pairs with repository discovery once per host.
 pub(crate) fn session_bindings<'s, 'h>(
     sessions: &'s [Session],
@@ -4505,7 +4736,7 @@ pub(crate) fn session_bindings<'s, 'h>(
                 other => other,
             };
             let path = Path::new(&record.repo_path);
-            let (root, remote) = noyce_platform::resolve_git_repo_and_remote(path);
+            let (root, remote) = repository_of(path);
             let root = root.as_deref().unwrap_or(path);
             let project = Project::from_origin(remote.as_deref(), &root.to_string_lossy(), None);
             let workspace_project = Project::from_origin(None, &record.repo_path, None);
@@ -4520,17 +4751,6 @@ pub(crate) fn session_bindings<'s, 'h>(
                 None,
             );
             let started = chrono::DateTime::parse_from_rfc3339(&record.started_at).ok()?;
-            // Agents start their transcript at the first message, which can come long after the
-            // launch (a trust prompt, a person who waits): measure from that too.
-            let first_input = record
-                .first_input_at
-                .as_deref()
-                .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok());
-            let near = |anchor: chrono::DateTime<chrono::FixedOffset>,
-                        at: chrono::DateTime<chrono::Utc>| {
-                let delta = at.signed_duration_since(anchor);
-                delta >= chrono::Duration::seconds(-5) && delta <= chrono::Duration::minutes(5)
-            };
             let matching: Vec<&'s Session> = sessions
                 .iter()
                 .filter(|candidate| {
@@ -4549,9 +4769,7 @@ pub(crate) fn session_bindings<'s, 'h>(
                         && (attachments_project.id == candidate.project_id
                             || ((project.id == candidate.project_id
                                 || workspace_project.id == candidate.project_id)
-                                && (near(started, candidate.started_at)
-                                    || first_input
-                                        .is_some_and(|first| near(first, candidate.started_at)))))
+                                && started_with(record, candidate.started_at)))
                 })
                 .collect();
             pick_unique_binding_candidate(&matching, &started).map(|candidate| (candidate, record))
@@ -4804,6 +5022,7 @@ mod tests {
             at: "2026-12-02T10:00:00Z".into(),
             resumed: false,
             resume_error: None,
+            at_start: false,
         };
         let mut asked = None;
         let exit = agent_exit_info(&db, "exit-chat", &[], |host| {
@@ -6389,6 +6608,21 @@ mod tests {
     }
 
     #[test]
+    fn a_hosts_repository_is_not_looked_up_on_the_disk_every_time() {
+        let repo = tempfile::tempdir().expect("repo");
+        std::fs::create_dir(repo.path().join(".git")).expect("git folder");
+        std::fs::write(
+            repo.path().join(".git").join("config"),
+            "[remote \"origin\"]\n\turl = https://example.com/shop.git\n",
+        )
+        .expect("config");
+        let first = super::repository_of(repo.path());
+        assert!(first.1.as_deref().is_some_and(|url| url.contains("shop")));
+        std::fs::remove_dir_all(repo.path().join(".git")).expect("removed");
+        assert_eq!(super::repository_of(repo.path()), first);
+    }
+
+    #[test]
     fn session_bindings_ignores_prior_session_in_same_repo() {
         let now = chrono::Utc::now();
         let repo = std::env::temp_dir().join("noyce-session-binding-test");
@@ -6526,6 +6760,211 @@ mod tests {
             let typed_into = late_host(host_agent, "host", &folder, launched, Some(typed));
             let matched = session_bindings(&sessions, std::slice::from_ref(&typed_into));
             assert_eq!(matched.len(), 1, "{host_agent}");
+        }
+    }
+
+    /// Two workers that start together, each in its own worktree of one repository, are the same
+    /// project at the same time. Each chat stays one row, and hidden like its worker.
+    #[test]
+    fn workers_started_together_in_worktrees_of_one_repository_are_tied_by_folder() {
+        for (host_agent, agent) in [
+            ("claude-code", noyce_core::AgentId::ClaudeCode),
+            ("codex", noyce_core::AgentId::Codex),
+            ("agy", noyce_core::AgentId::Antigravity),
+        ] {
+            let home = tempfile::tempdir().expect("home");
+            let mut db = Database::open_in_memory().expect("database");
+            let origin = "https://github.com/acme/shop.git";
+            let now = chrono::Utc::now();
+            let (mut hosted, mut sessions, mut folders) = (Vec::new(), Vec::new(), Vec::new());
+            for at in 0..2 {
+                let folder = home.path().join(format!("host-{at}")).join("shop");
+                std::fs::create_dir_all(folder.join(".git")).expect("git");
+                let config = format!("[remote \"origin\"]\n\turl = {origin}\n");
+                std::fs::write(folder.join(".git/config"), config).expect("config");
+                let folder = folder.to_string_lossy().into_owned();
+                let started = now + chrono::Duration::seconds(4 * at);
+                // As a launch on Windows into WSL writes it, with a separator at the end.
+                let launched = format!("{folder}{}", std::path::MAIN_SEPARATOR);
+                hosted.push(late_host(
+                    host_agent,
+                    &format!("host-{at}"),
+                    &launched,
+                    started,
+                    Some(started + chrono::Duration::seconds(2)),
+                ));
+                let mut session = late_session(
+                    agent,
+                    &format!("{}:native-{at}", agent.as_str()),
+                    &folder,
+                    started + chrono::Duration::seconds(4),
+                );
+                session.project_id = Project::from_origin(Some(origin), &folder, None).id;
+                sessions.push(session);
+                folders.push(folder);
+            }
+            let project = Project::from_origin(Some(origin), &folders[0], None);
+            let checkpoint = noyce_store::SourceCheckpoint {
+                file_path: "test".into(),
+                last_read_offset: 0,
+                file_size: 0,
+                fingerprint: String::new(),
+                last_ingested_at: now,
+            };
+            db.commit_batch(&[project], &sessions, &[], &[], &[], &checkpoint)
+                .expect("commit");
+            assert!(session_bindings(&sessions, &hosted).is_empty(), "alike");
+            // Until a transcript names its folder nothing is guessed.
+            sync_conversation_bindings(&db, &sessions, &hosted).expect("sync");
+            assert!(!needs_conversation_binding_sync(&db, &sessions, &hosted));
+            for (session, folder) in sessions.iter().zip(&folders) {
+                db.record_session_cwd(&session.id, folder).expect("folder");
+            }
+            assert!(needs_conversation_binding_sync(&db, &sessions, &hosted));
+            let worker = |at: usize| {
+                json!({ "id": format!("w{at}"), "label": format!("Part {at}"), "agent": host_agent,
+                    "prompt": "Work", "session_id": format!("host-{at}"), "status": "running" })
+            };
+            let plan = json!([{ "id": "p", "title": "Fixes", "state": "running",
+                "repo_path": folders[0], "max_concurrency": 2,
+                "workers": [worker(0), worker(1)] }]);
+            db.conn_execute_pref(crate::orchestration::PLANS_KEY, &plan.to_string())
+                .expect("plan");
+            sync_conversation_bindings(&db, &sessions, &hosted).expect("sync");
+            assert!(!needs_conversation_binding_sync(&db, &sessions, &hosted));
+            for (at, session) in sessions.iter().enumerate() {
+                let native = &session.id;
+                assert_eq!(db.conversation_id(native).unwrap(), format!("host-{at}"));
+                assert!(crate::workers::lookup_session_state(&db, &format!("host-{at}")).is_some());
+            }
+            let rows = conversation_sessions(&db, &sessions, &hosted).expect("rows");
+            assert_eq!(rows.len(), 2, "{host_agent}: {rows:?}");
+            assert!(rows.iter().all(|row| row["is_worker"] == true), "{rows:?}");
+            let live: Vec<String> = sessions.iter().map(|it| it.id.clone()).collect();
+            let tray = crate::workers::tray_session_counts_with_hosts(&db, &live, &hosted);
+            assert_eq!(tray.expect("tray").ongoing_count, 0, "{host_agent}");
+        }
+    }
+
+    /// Two workers an older version left untied hours ago, their agents still running: opening a
+    /// worker's own chat ties it, and it shows the messages of its transcript.
+    #[test]
+    fn a_pair_left_untied_for_hours_is_tied_when_a_chat_is_opened() {
+        for (host_agent, agent) in [
+            ("claude-code", noyce_core::AgentId::ClaudeCode),
+            ("codex", noyce_core::AgentId::Codex),
+            ("agy", noyce_core::AgentId::Antigravity),
+        ] {
+            let mut db = Database::open_in_memory().expect("database");
+            let long_ago = chrono::Utc::now() - chrono::Duration::hours(9);
+            let project =
+                Project::from_origin(Some("https://github.com/acme/shop.git"), "/x", None);
+            let (mut hosted, mut sessions) = (Vec::new(), Vec::new());
+            for at in 0..2 {
+                let started = long_ago + chrono::Duration::seconds(4 * at);
+                let folder = format!("/worktrees/host-{at}/shop");
+                hosted.push(late_host(
+                    host_agent,
+                    &format!("host-{at}"),
+                    &folder,
+                    started,
+                    None,
+                ));
+                let id = format!("{}:native-{at}", agent.as_str());
+                let mut session = late_session(agent, &id, &folder, started);
+                session.project_id.clone_from(&project.id);
+                session.last_event_at = chrono::Utc::now();
+                sessions.push(session);
+            }
+            let checkpoint = noyce_store::SourceCheckpoint {
+                file_path: "test".into(),
+                last_read_offset: 0,
+                file_size: 0,
+                fingerprint: String::new(),
+                last_ingested_at: long_ago,
+            };
+            db.commit_batch(&[project], &sessions, &[], &[], &[], &checkpoint)
+                .expect("commit");
+            for (at, session) in sessions.iter().enumerate() {
+                db.record_session_cwd(&session.id, &hosted[at].repo_path)
+                    .expect("folder");
+                // What the older version stored: the host alone.
+                let host = &hosted[at];
+                db.save_conversation_launch(&host.session_id, &host.agent, &host.repo_path, None)
+                    .expect("launch");
+                db.insert_chat_event(&noyce_core::ChatEvent {
+                    event_id: format!("event-{at}"),
+                    session_id: session.id.clone(),
+                    turn_index: 1,
+                    role: noyce_core::ChatRole::User,
+                    content: format!("Task {at}"),
+                    tool_name: None,
+                    status: None,
+                    created_at: session.started_at,
+                })
+                .expect("event");
+            }
+            for (at, session) in sessions.iter().enumerate() {
+                let host = format!("host-{at}");
+                let known = binding_sessions(&db, &[&host], &hosted).expect("sessions");
+                let native = conversation_session_id(&host, &known, &hosted);
+                // Opening the first ties both.
+                let ties = conversation_chat_needs_sync(&db, &host, &native, &known, &hosted);
+                assert_eq!(ties, at == 0, "{host_agent}");
+                let bound = active_conversation_id(&db, &host, &known, &hosted).expect("bound");
+                assert_eq!(bound, session.id);
+                let shown = conversation_chat_readonly(&db, &host, &bound, None, None);
+                let shown: Vec<_> = shown
+                    .expect("chat")
+                    .into_iter()
+                    .map(|it| it.content)
+                    .collect();
+                assert_eq!(shown, [format!("Task {at}")], "{host_agent}");
+            }
+        }
+    }
+
+    /// A daemon on Windows writes a WSL folder as a share path, for the host and the transcript
+    /// alike; only the separators and the end differ.
+    #[test]
+    fn a_folder_is_the_same_however_it_is_written() {
+        for (launched, told) in [
+            (
+                "\\\\wsl.localhost\\Ubuntu\\home\\me\\shop\\",
+                "\\\\wsl.localhost\\Ubuntu\\home\\me\\shop",
+            ),
+            ("C:\\Users\\me\\shop", "c:/Users/me/shop"),
+            ("/home/me/shop/", "/home/me/shop"),
+        ] {
+            let mut db = Database::open_in_memory().expect("database");
+            let now = chrono::Utc::now();
+            let hosted = [late_host("claude-code", "host", launched, now, None)];
+            // Another project by its id, so that only the folder can say it.
+            let mut session =
+                late_session(noyce_core::AgentId::ClaudeCode, "claude-code:n", "/x", now);
+            let project = Project::from_origin(None, "/x", None);
+            session.project_id.clone_from(&project.id);
+            let checkpoint = noyce_store::SourceCheckpoint {
+                file_path: "test".into(),
+                last_read_offset: 0,
+                file_size: 0,
+                fingerprint: String::new(),
+                last_ingested_at: now,
+            };
+            let sessions = [session];
+            db.commit_batch(&[project], &sessions, &[], &[], &[], &checkpoint)
+                .expect("commit");
+            db.record_session_cwd("claude-code:n", told).expect("cwd");
+            // Two hosts in the folder would be a guess.
+            let twins = [
+                hosted[0].clone(),
+                late_host("claude-code", "twin", told, now, None),
+            ];
+            sync_conversation_bindings(&db, &sessions, &twins).expect("sync");
+            let bound = |db: &Database| db.conversation_id("claude-code:n").expect("id");
+            assert_eq!(bound(&db), "claude-code:n", "{told}");
+            sync_conversation_bindings(&db, &sessions, &hosted).expect("sync");
+            assert_eq!(bound(&db), "host", "{told}");
         }
     }
 
@@ -7046,6 +7485,7 @@ mod tests {
 
     #[tokio::test]
     async fn delta_sync_sessions_and_chat_accept_since_cursor_and_return_deletions() {
+        let _changes = crate::changes::tests::alone().await;
         let mut db_raw = Database::open_in_memory().expect("db");
         let now = chrono::Utc::now();
         let project = Project::from_origin(None, "/tmp/proj", None);
@@ -7112,32 +7552,38 @@ mod tests {
         let full = dispatch(&db, json!({"type":"sessions","page":1,"limit":50})).await;
         assert_eq!(full["delta"], false);
         let cursor1 = full["cursor"].as_str().expect("cursor").to_owned();
-        assert_eq!(full["sessions"].as_array().unwrap().len(), 2);
+        // Other tests of this process save hosted chats and announce changes of their own: only
+        // this test's chats are looked at.
+        let own = |reply: &Value, list: &str| -> Vec<String> {
+            let rows = reply[list].as_array().expect("list").iter();
+            let ids = rows.filter_map(|row| row["id"].as_str().or(row.as_str()));
+            let mut ids: Vec<String> = ids
+                .filter(|id| id.starts_with("s-delta-"))
+                .map(str::to_owned)
+                .collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(own(&full, "sessions"), ["s-delta-1", "s-delta-2"]);
 
         // No changes since cursor1 -> empty delta
         let empty = dispatch(&db, json!({"type":"sessions","since":cursor1})).await;
         assert_eq!(empty["delta"], true);
-        assert_eq!(empty["sessions"], json!([]));
-        assert_eq!(empty["deleted"], json!([]));
+        assert_eq!(own(&empty, "sessions"), [""; 0]);
+        assert_eq!(own(&empty, "deleted"), [""; 0]);
 
         // Stale/other-boot cursor -> full list fallback
         let stale = dispatch(&db, json!({"type":"sessions","since":"9999999999999:1"})).await;
         assert_eq!(stale["delta"], false);
-        assert_eq!(stale["sessions"].as_array().unwrap().len(), 2);
+        assert_eq!(own(&stale, "sessions"), ["s-delta-1", "s-delta-2"]);
 
         // Announce a message update on s-delta-1 and deletion of s-delta-2 (non-list topic)
         crate::changes::notify_messages(vec!["s-delta-1".into()]);
         crate::changes::notify(&["graph"], vec!["s-delta-2".into()]);
         let delta = dispatch(&db, json!({"type":"sessions","since":cursor1})).await;
         assert_eq!(delta["delta"], true);
-        assert_eq!(delta["deleted"], json!(["s-delta-2"]));
-        let changed_ids: Vec<_> = delta["sessions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|r| r["id"].as_str())
-            .collect();
-        assert_eq!(changed_ids, vec!["s-delta-1"]);
+        assert_eq!(own(&delta, "deleted"), ["s-delta-2"]);
+        assert_eq!(own(&delta, "sessions"), ["s-delta-1"]);
 
         // Chat delta: unchanged cursor returns empty, older cursor with after_turn filters
         let chat_full = dispatch(
@@ -7176,6 +7622,7 @@ mod tests {
 
     #[tokio::test]
     async fn sessions_delta_includes_parent_when_subagent_changes() {
+        let _changes = crate::changes::tests::alone().await;
         let mut db_raw = Database::open_in_memory().expect("db");
         let now = chrono::Utc::now();
         let project = Project::from_origin(None, "/tmp/proj-sub", None);
@@ -7234,6 +7681,7 @@ mod tests {
 
     #[tokio::test]
     async fn chat_delta_exceeding_limit_returns_full_read_signal() {
+        let _changes = crate::changes::tests::alone().await;
         let mut db_raw = Database::open_in_memory().expect("db");
         let now = chrono::Utc::now();
         let project = Project::from_origin(None, "/tmp/proj-cap", None);
@@ -7288,6 +7736,7 @@ mod tests {
 
     #[tokio::test]
     async fn chat_delta_forces_full_read_when_older_turn_edited() {
+        let _changes = crate::changes::tests::alone().await;
         let mut db_raw = Database::open_in_memory().expect("db");
         let now = chrono::Utc::now();
         let project = Project::from_origin(None, "/tmp/proj-edit", None);
@@ -7759,7 +8208,14 @@ mod stable_identity_tests {
             CommandOrigin::Local,
         )
         .await;
-        assert_eq!(local_list["sessions"].as_array().unwrap().len(), 2);
+        // Other tests of this process save hosted chats of their own, which are listed too.
+        let own = |reply: &Value| -> Vec<Value> {
+            let rows = reply["sessions"].as_array().expect("sessions").iter();
+            rows.filter(|row| row["id"] == "codex:local-only" || row["id"] == "codex:exposed")
+                .cloned()
+                .collect()
+        };
+        assert_eq!(own(&local_list).len(), 2, "{local_list}");
 
         let remote_empty = dispatch_with_origin(
             &db,
@@ -7767,7 +8223,7 @@ mod stable_identity_tests {
             CommandOrigin::Remote,
         )
         .await;
-        assert_eq!(remote_empty["sessions"].as_array().unwrap().len(), 0);
+        assert_eq!(own(&remote_empty), Vec::<Value>::new());
 
         let ack = dispatch(
             &db,
@@ -7783,8 +8239,8 @@ mod stable_identity_tests {
             CommandOrigin::Remote,
         )
         .await;
-        let scoped_rows = remote_scoped["sessions"].as_array().unwrap();
-        assert_eq!(scoped_rows.len(), 1);
+        let scoped_rows = own(&remote_scoped);
+        assert_eq!(scoped_rows.len(), 1, "{remote_scoped}");
         assert_eq!(scoped_rows[0]["id"], "codex:exposed");
         assert_eq!(scoped_rows[0]["remote_exposed"], true);
 
@@ -7941,6 +8397,9 @@ mod remote_sharing_tests {
         let queued = if id == "codex:private" { "q-1" } else { "q-0" };
         vec![
             json!({"type":"chat","session_id":id,"limit":10}),
+            json!({"type":"chat","session_id":id,"from":format!("ev-{id}")}),
+            json!({"type":"chat_find","session_id":id,"query":"deploy"}),
+            json!({"type":"message_being_written","session_id":id}),
             json!({"type":"prompt","session_id":id,"text":"hello"}),
             json!({"type":"repo_files","session_id":id}),
             json!({"type":"repo_file","session_id":id,"path":"README.md"}),
@@ -7973,6 +8432,7 @@ mod remote_sharing_tests {
         for request in families("codex:private") {
             let reply = remote(&db, request.clone()).await;
             assert!(refused(&reply, NOT_SHARED), "{request} -> {reply}");
+            assert_eq!(reply["code"], "not_shared", "{reply}");
         }
         // The queued message of the private chat is untouched.
         let queue = db
@@ -7988,7 +8448,13 @@ mod remote_sharing_tests {
             matches!(
                 request["type"].as_str(),
                 Some(
-                    "chat" | "repo_files" | "changes" | "schedules" | "chat_queue_list" | "running"
+                    "chat"
+                        | "chat_find"
+                        | "repo_files"
+                        | "changes"
+                        | "schedules"
+                        | "chat_queue_list"
+                        | "running"
                 )
             )
         }) {
@@ -7999,6 +8465,12 @@ mod remote_sharing_tests {
             let reply = remote(&db, request.clone()).await;
             assert!(!refused(&reply, NOT_SHARED), "{request} -> {reply}");
         }
+        let found = remote(
+            &db,
+            json!({"type":"chat_find","session_id":"codex:shared","query":"DEPLOY notes"}),
+        )
+        .await;
+        assert_eq!(found["total"], 1, "{found}");
         // A subagent of a shared chat is shared with it.
         let helper = remote(
             &db,
@@ -8257,7 +8729,24 @@ mod remote_sharing_tests {
         registry.cancel(&shared.id);
 
         let list = remote(&db, json!({"type":"sessions","limit":50})).await;
-        assert_eq!(list["unshared_count"], 1, "{list}");
+        assert!(list["unshared_count"].as_u64() >= Some(1), "{list}");
+        {
+            // Without the hosted chats other tests of this process save: exactly the private one.
+            let db = db.lock().await;
+            let sessions = db.list_active_sessions(usize::MAX).expect("sessions");
+            let ask = json!({"limit":50});
+            let list = super::build_sessions_page(
+                &db,
+                &sessions,
+                &[],
+                &ask,
+                None,
+                "",
+                CommandOrigin::Remote,
+            )
+            .expect("page");
+            assert_eq!(list["unshared_count"], 1, "{list}");
+        }
         let local_list = dispatch(&db, json!({"type":"sessions","limit":50})).await;
         assert!(local_list.get("unshared_count").is_none(), "{local_list}");
     }
@@ -8267,6 +8756,7 @@ mod remote_sharing_tests {
     /// old rows for good.
     #[tokio::test]
     async fn every_chat_notice_sends_the_whole_list() {
+        let _changes = crate::changes::tests::alone().await;
         let db = fixture();
         let req = json!({"type":"sessions","page":1,"limit":200,"include_subagents":true});
         let full = remote(&db, req.clone()).await;

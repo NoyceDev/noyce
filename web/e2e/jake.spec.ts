@@ -74,6 +74,9 @@ test.afterAll(async () => { await daemon.stop(); });
 const askJake = (op: string, more: Record<string, unknown>) => fetch(`${daemon.base}/api/v1/command`, { method: 'POST', headers: { Authorization: `Bearer ${daemon.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'jake', op, ...more }) });
 
 const open = async (page: Page) => {
+  // The console of this checkout, also when the binary was built before its last change.
+  await page.route('**/app/app.js', (route) => route.fulfill({ path: path.resolve(__dirname, '../../crates/daemon/src/app-ui.js'), contentType: 'text/javascript' }));
+  await page.route('**/app/app.css', (route) => route.fulfill({ path: path.resolve(__dirname, '../app-ui/app.css'), contentType: 'text/css' }));
   await page.goto(`${daemon.consoleUrl}#jake`);
   await expect(page.getByRole('log', { name: 'Messages' })).toBeVisible();
 };
@@ -101,6 +104,42 @@ test.describe('after a day with him', () => {
     await expect(bubbles.locator('time')).toHaveCount(await bubbles.count());
     db.exec('DELETE FROM jake_brief_item WHERE id = 77; DELETE FROM jake_event WHERE id = 77');
     db.close();
+  });
+
+  test('what is over is not something he works on', async ({ page }) => {
+    const db = day(daemon.home);
+    const at = new Date().toISOString();
+    const over = ['cancelled', 'failed', 'discarded', 'published'];
+    const task = db.prepare("INSERT INTO jake_task(id, source, external_id, project_id, ticket_key, title, body_redacted, template, status, created_at, updated_at) VALUES (?, 'linear', ?, 'demo', ?, ?, '', 'fix', ?, ?, ?)");
+    for (const status of over) task.run(status, status, `OVER-${status}`, 'Checks fail on main', status, at, at);
+    try {
+      await open(page);
+      await page.locator('.jake-who').click();
+      const works = page.locator('.jake-part').filter({ has: page.getByRole('heading', { name: 'Working on' }) });
+      await expect(works.getByText('SHOP-41')).toBeVisible();
+      await expect(works.getByText('OVER-')).toHaveCount(0);
+    } finally {
+      db.exec("DELETE FROM jake_task WHERE ticket_key LIKE 'OVER-%'");
+      db.close();
+    }
+  });
+
+  test('writing to him while reading further up moves nothing', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 560 });
+    await open(page);
+    const thread = page.getByRole('log', { name: 'Messages' });
+    await expect.poll(() => thread.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(500);
+    await thread.evaluate((el) => { el.scrollTop = 250; });
+    await page.waitForTimeout(300);
+    await page.locator('#jake-text').fill('written from further up');
+    await page.locator('#jake-text').press('Enter');
+    await expect(thread.getByText('written from further up')).toHaveCount(1);
+    await page.waitForTimeout(500);
+    expect(await thread.evaluate((el) => el.scrollTop)).toBe(250);
+    if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/latest-390.png` });
+    await page.getByRole('button', { name: 'Go to the latest message' }).click();
+    await expect.poll(() => thread.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(60);
+    await expect(page.getByRole('button', { name: 'Go to the latest message' })).toHaveCount(0);
   });
 
   test('it reads as one conversation', async ({ page }) => {
@@ -154,7 +193,7 @@ test.describe('after a day with him', () => {
     await expect(page.getByText('Checked by a second agent')).toBeVisible();
     await page.getByRole('button', { name: 'Send it' }).click();
     await expect.poll(() => asked).toMatchObject({ op: 'approve', task: 't1', seen: { o1: PR } });
-    await expect(page.getByRole('alert')).toContainText('Have another look');
+    await expect(page.getByRole('alert').filter({ hasText: 'Have another look' })).toBeVisible();
   });
 
   test('behind his name are reminders, lists and what he knows', async ({ page }) => {

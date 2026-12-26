@@ -2,8 +2,60 @@
 
 use super::*;
 
+/// The number of the newest migration below. Every change of tables, columns or stored rows that
+/// is not repeated at each start takes the next number, and this constant moves with it: it is
+/// how Noyce knows to keep a copy of the database first (see `copies`).
+pub const SCHEMA_VERSION: i64 = 34;
+
 impl Database {
     pub(crate) fn migrate(&mut self) -> Result<(), Error> {
+        self.migrate_after(|| Ok(()))?;
+        self.load_price_list()
+    }
+
+    /// Runs all migrations as one transaction, so that a stop at any point leaves the database as
+    /// it was. `keep` runs before they count, if they changed the layout of an existing database.
+    ///
+    /// A step below must not begin a transaction of its own; it can use a savepoint.
+    pub(crate) fn migrate_after(
+        &mut self,
+        keep: impl FnOnce() -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        let done = self.migrate_and_keep(keep).and_then(|first_antigravity| {
+            self.conn.execute_batch("COMMIT")?;
+            Ok(first_antigravity)
+        });
+        if done.is_err() {
+            // SQLite may have rolled back already, such as on a full drive.
+            let _ = self.conn.execute_batch("ROLLBACK");
+        }
+        let first_antigravity = done?;
+        if first_antigravity {
+            let _ = self.reconcile_antigravity_projects();
+        }
+        Ok(())
+    }
+
+    fn migrate_and_keep(
+        &mut self,
+        keep: impl FnOnce() -> Result<(), Error>,
+    ) -> Result<bool, Error> {
+        let new = crate::copies::is_empty(&self.conn)?;
+        let layout = |conn: &Connection| -> Result<i64, Error> {
+            Ok(conn.query_row("PRAGMA schema_version", [], |row| row.get(0))?)
+        };
+        let before = layout(&self.conn)?;
+        let first_antigravity = self.run_migrations()?;
+        self.forget_logins()?;
+        if !new && layout(&self.conn)? != before {
+            keep()?;
+        }
+        Ok(first_antigravity)
+    }
+
+    /// Returns whether v6 ran, after which Antigravity's projects are read again.
+    fn run_migrations(&mut self) -> Result<bool, Error> {
         self.conn.execute_batch(
             r#"
             CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -174,7 +226,6 @@ impl Database {
                 INSERT INTO schema_migrations (version, applied_at) VALUES (6, datetime('now'));
                 "#,
             )?;
-            let _ = self.reconcile_antigravity_projects();
         }
 
         self.conn.execute_batch(
@@ -306,7 +357,7 @@ impl Database {
             |row| row.get(0),
         )?;
         if !push_column_exists {
-            self.conn.execute_batch("BEGIN; ALTER TABLE automation_notice ADD COLUMN pushed INTEGER NOT NULL DEFAULT 0; INSERT INTO schema_migrations(version,applied_at) VALUES (14,datetime('now')); COMMIT;")?;
+            self.conn.execute_batch("ALTER TABLE automation_notice ADD COLUMN pushed INTEGER NOT NULL DEFAULT 0; INSERT INTO schema_migrations(version,applied_at) VALUES (14,datetime('now'));")?;
         }
         let v15_exists: bool = self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=15)",
@@ -315,8 +366,7 @@ impl Database {
         )?;
         if !v15_exists {
             self.conn.execute_batch(
-                r#"BEGIN;
-                CREATE TABLE IF NOT EXISTS notification_settings (
+                r#"CREATE TABLE IF NOT EXISTS notification_settings (
                     id INTEGER PRIMARY KEY CHECK (id = 1),
                     approval_waiting INTEGER NOT NULL DEFAULT 1,
                     turn_finished INTEGER NOT NULL DEFAULT 1,
@@ -326,8 +376,7 @@ impl Database {
                     updated_at TEXT NOT NULL
                 );
                 ALTER TABLE automation_notice ADD COLUMN push_payload TEXT;
-                INSERT INTO schema_migrations(version,applied_at) VALUES (15,datetime('now'));
-                COMMIT;"#,
+                INSERT INTO schema_migrations(version,applied_at) VALUES (15,datetime('now'));"#,
             )?;
         }
         let v16_exists: bool = self.conn.query_row(
@@ -338,8 +387,7 @@ impl Database {
         if !v16_exists {
             // Antigravity titles drifted to the latest prompt; restore the first user prompt.
             self.conn.execute_batch(
-                r#"BEGIN;
-                UPDATE session SET title = (
+                r#"UPDATE session SET title = (
                     SELECT substr(trim(CASE WHEN instr(t.c, char(10)) > 0
                         THEN substr(t.c, 1, instr(t.c, char(10)) - 1) ELSE t.c END), 1, 80)
                     FROM (SELECT ltrim(content, char(9,10,13,32)) AS c FROM chat_event
@@ -349,8 +397,7 @@ impl Database {
                 WHERE agent = 'antigravity' AND parent_session_id IS NULL
                   AND EXISTS (SELECT 1 FROM chat_event e WHERE e.session_id = session.id
                       AND e.role = 'user' AND trim(e.content) <> '' AND e.content NOT LIKE '<%');
-                INSERT INTO schema_migrations(version,applied_at) VALUES (16,datetime('now'));
-                COMMIT;"#,
+                INSERT INTO schema_migrations(version,applied_at) VALUES (16,datetime('now'));"#,
             )?;
         }
         let v17_exists: bool = self.conn.query_row(
@@ -371,7 +418,7 @@ impl Database {
                 "ALTER TABLE quota_snapshot ADD COLUMN origin TEXT NOT NULL DEFAULT '';"
             };
             self.conn.execute_batch(&format!(
-                "BEGIN; {alter} INSERT INTO schema_migrations(version,applied_at) VALUES (17,datetime('now')); COMMIT;"
+                "{alter} INSERT INTO schema_migrations(version,applied_at) VALUES (17,datetime('now'));"
             ))?;
         }
         self.conn.execute_batch("CREATE TABLE IF NOT EXISTS desktop_preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL);")?;
@@ -450,7 +497,6 @@ impl Database {
         if !v18_exists {
             self.conn.execute_batch(
                 r#"
-                BEGIN;
                 CREATE VIRTUAL TABLE IF NOT EXISTS chat_event_fts USING fts5(
                     content,
                     tokenize='unicode61'
@@ -476,7 +522,6 @@ impl Database {
                     INSERT INTO chat_event_fts(rowid, content) VALUES (new.rowid, new.content);
                 END;
                 INSERT INTO schema_migrations(version, applied_at) VALUES (18, datetime('now'));
-                COMMIT;
                 "#,
             )?;
         }
@@ -508,7 +553,9 @@ impl Database {
         self.conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_session_parent ON session(parent_session_id);
              CREATE INDEX IF NOT EXISTS idx_chat_event_role ON chat_event(session_id, role, turn_index, created_at);
-             CREATE INDEX IF NOT EXISTS idx_activity_latest ON activity_event(session_id, julianday(timestamp), id);",
+             CREATE INDEX IF NOT EXISTS idx_activity_latest ON activity_event(session_id, julianday(timestamp), id);
+             -- Every number the chat list adds up for a chat, so it reads no usage row.
+             CREATE INDEX IF NOT EXISTS idx_usage_session_totals ON usage_record(session_id, input_tokens, output_tokens, cost_usd, cost_basis, cache_read_tokens, cache_write_5m_tokens, cache_write_1h_tokens, context_window);",
         )?;
         crate::profiles::migrate_v19(&mut self.conn)?;
         crate::profiles::migrate_v20(&mut self.conn)?;
@@ -522,7 +569,10 @@ impl Database {
         crate::jake::migrate_v28(&mut self.conn)?;
         crate::automation::migrate_v29(&mut self.conn)?;
         crate::jake::migrate_v30(&mut self.conn)?;
-        self.load_price_list()?;
+        crate::tidy::migrate_v31(&mut self.conn)?;
+        crate::receipt::migrate_v32(&mut self.conn)?;
+        crate::turn_files::migrate_v33(&mut self.conn)?;
+        crate::jake_move::migrate_v34(&self.conn)?;
         // Chats Noyce hosted before their Codex threads were read as terminal sessions were
         // stored as IDE chats and asked to be resumed: put back every one Noyce owns.
         self.conn.execute_batch(
@@ -531,7 +581,7 @@ impl Database {
                 UNION SELECT native_id FROM conversation_native_alias
             );",
         )?;
-        Ok(())
+        Ok(!has_v6)
     }
 }
 
@@ -548,7 +598,7 @@ pub(crate) fn migrate_v23(conn: &mut Connection) -> Result<(), Error> {
     };
     let picked = has("conversation_member", "requested_at")?;
     let changed = has("session", "model_changed_at")?;
-    let tx = conn.transaction()?;
+    let tx = conn.savepoint()?;
     if !picked {
         tx.execute_batch("ALTER TABLE conversation_member ADD COLUMN requested_at TEXT;")?;
     }
@@ -584,7 +634,7 @@ pub(crate) fn migrate_v22(conn: &mut Connection) -> Result<(), Error> {
         [],
         |row| row.get(0),
     )?;
-    let tx = conn.transaction()?;
+    let tx = conn.savepoint()?;
     if !has_visit_profile {
         tx.execute_batch(
             "ALTER TABLE browser_visit ADD COLUMN profile_id TEXT NOT NULL DEFAULT 'default';",
@@ -642,7 +692,7 @@ pub(crate) fn migrate_v21(conn: &mut Connection) -> Result<(), Error> {
         [],
         |row| row.get(0),
     )?;
-    let tx = conn.transaction()?;
+    let tx = conn.savepoint()?;
     if !has_remote_exposed {
         tx.execute_batch(
             "ALTER TABLE conversation_presentation ADD COLUMN remote_exposed INTEGER NOT NULL DEFAULT 0;",

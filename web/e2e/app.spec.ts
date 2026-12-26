@@ -371,6 +371,35 @@ test('on a phone the chat list and overview open as full-width sheets', async ({
   expect(box?.width).toBe(390);
 });
 
+test('in a low computer window the chats keep their rows and Settings is reached by scrolling', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 960, height: 460 });
+  await openApp();
+  const bar = page.getByRole('navigation', { name: 'Projects and chats' });
+  expect((await bar.locator('.sidebar-tree-wrap').boundingBox())!.height).toBeGreaterThanOrEqual(160);
+  const settings = bar.getByRole('button', { name: 'Settings', exact: true });
+  expect((await settings.boundingBox())!.height).toBe(40);
+  await bar.locator('.chat-row').first().click();
+  await expect(page).toHaveURL(/#\/chat\//);
+  await settings.click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+});
+
+test('on a short phone the chats keep a good part of the drawer, and what the tabs have is not there twice', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 360, height: 560 });
+  await openApp();
+  const tabs = page.getByRole('navigation', { name: 'Main' });
+  await tabs.getByRole('button', { name: 'Chats' }).click();
+  const drawer = page.getByRole('navigation', { name: 'Projects and chats' });
+  await expect(drawer.getByRole('button', { name: 'Pull requests', exact: true })).toBeVisible();
+  for (const name of ['Jake', 'Tasks', 'Settings']) {
+    await expect(tabs.getByRole('button', { name })).toBeVisible();
+    await expect(drawer.getByRole('button', { name, exact: true })).toHaveCount(0);
+  }
+  const list = (await drawer.locator('.sidebar-tree-wrap').boundingBox())!;
+  expect(list.height).toBeGreaterThan(160);
+  expect(list.y + list.height).toBeLessThanOrEqual(560 - 64);
+});
+
 test('on a short phone screen the opened file list keeps its height and the overview scrolls instead', async ({ page, openApp }) => {
   await page.setViewportSize({ width: 390, height: 560 });
   await openApp();
@@ -381,7 +410,7 @@ test('on a short phone screen the opened file list keeps its height and the over
   await overview.getByRole('button', { name: 'Files' }).click();
   // The Files list is the first tree: a missing folder also shows an Artifacts load error in its own tree below it.
   const tree = overview.locator('.ov-tree').first();
-  await expect(tree.locator('.ov-file, .ov-empty, .load-error').first()).toBeAttached();
+  await expect(tree.locator('.ov-file, .empty-state, .load-error').first()).toBeAttached();
   // A scrolling flex child may shrink to nothing when the panel runs out of room.
   const height = await tree.evaluate((el) => el.getBoundingClientRect().height);
   expect(height).toBeGreaterThan(20);
@@ -399,7 +428,7 @@ test('the overview browses files, previews one and lists the actions', async ({ 
   await overview.getByRole('button', { name: 'Files' }).click();
   // The fixture folders may not exist on this machine: a listing or a plain reason, never a spinner.
   await expect(overview.locator('.ov-tree').first()).not.toContainText('Loading...');
-  await expect(overview.locator('.ov-tree').first().locator('.ov-file, .ov-empty, .load-error').first()).toBeVisible();
+  await expect(overview.locator('.ov-tree').first().locator('.ov-file, .empty-state, .load-error').first()).toBeVisible();
   await expect(overview.getByText('Actions')).toBeVisible();
   await overview.getByRole('button', { name: 'Agent terminal' }).click();
   await expect(page.getByRole('region', { name: 'Agent terminal' })).toBeVisible();
@@ -505,6 +534,33 @@ test.describe('the queue on a phone', () => {
     await expect(sent).toHaveCount(1);
     expect((await sent.boundingBox())!.y).toBeLessThan((await queue.boundingBox())!.y);
   });
+});
+
+test('a message that went out while the phone was away takes its place, also over a slow link', async ({ page, openApp }) => {
+  let status = 'pending';
+  const row = (event_id: string, role: string, content: string, ago: number) => ({ event_id, role, content, tool_name: null, created_at: new Date(Date.now() - ago * 60_000).toISOString() });
+  const before = [row('u-1', 'user', 'try it with two tabs', 30), row('a-1', 'assistant', 'Two tabs work.', 29)];
+  const after = [...before, row('u-2', 'user', 'try it with two tabs', 10), row('a-2', 'assistant', 'They still do.', 9)];
+  await page.route('**/api/v1/sessions/*/chat?*', (route) => route.fulfill({ json: status === 'pending' ? before : after }));
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON?.() ?? {};
+    if (body.type !== 'schedules') return route.continue();
+    const messages = [{ id: 'q-1', text: 'try it with two tabs', due_at: 0, status }];
+    // Slower than the queue is asked for: each answer has to count all the same.
+    if (status === 'delivered') await new Promise((done) => setTimeout(done, 6500));
+    return route.fulfill({ json: { type: 'schedules', session_id: body.session_id, messages } });
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const queue = page.getByRole('group', { name: 'Queued messages' });
+  await expect(queue.locator('.queued')).toContainText('try it with two tabs');
+  status = 'delivered';
+  await expect(queue).toHaveCount(0, { timeout: 25_000 });
+  // Without opening the chat again: once, above the agent's answer to it.
+  const sent = page.locator('.chat-scroll .bubble-wrap', { hasText: 'try it with two tabs' });
+  await expect(page.getByText('They still do.')).toBeVisible();
+  await expect(sent).toHaveCount(2);
+  expect((await sent.last().boundingBox())!.y).toBeLessThan((await page.getByText('They still do.').boundingBox())!.y);
 });
 
 test('the composer Send now button and Alt+Enter prioritize the current draft', async ({ page, openApp }) => {
@@ -1563,7 +1619,7 @@ test('an open chat stays on screen while the list refreshes, its state changes o
   }
   expect(await page.evaluate(() => (window as unknown as { skeletons: number }).skeletons)).toBe(0);
   await expect(page.locator('.chat-scroll')).toBeVisible();
-  await expect(page.getByText('This chat is not on this computer.')).toHaveCount(0);
+  await expect(page.getByText('This chat is not on this computer')).toHaveCount(0);
 });
 
 test('changes still list when the whole diff was too big, and a file loads its own diff when opened', async ({ page, openApp }) => {
@@ -1607,6 +1663,73 @@ test('only the newest messages load first, and earlier ones load as you scroll u
   await page.locator('.chat-scroll').evaluate((el) => { el.scrollTop = 0; });
   await expect.poll(() => urls.some((u) => u.includes('before=e151'))).toBe(true);
   await expect(page.locator('.chat-column').getByText('message number 100', { exact: true })).toHaveCount(1);
+});
+
+test('a chat that hit no limit says nothing about resuming when the check for it fails', async ({ page, openApp }) => {
+  await page.route('**/app/app.js', (route) => route.fulfill({ path: path.resolve(__dirname, '../../crates/daemon/src/app-ui.js'), contentType: 'text/javascript' }));
+  await page.route(/\/api\/v1\/sessions\?page=1/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const it of body.sessions || []) it.managed = true;
+    return route.fulfill({ response, json: body });
+  });
+  let failed = 0;
+  await page.route('**/api/v1/command', (route) => {
+    if (route.request().postDataJSON()?.type !== 'schedules') return route.fallback();
+    failed += 1;
+    return route.abort();
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  await expect.poll(() => failed).toBeGreaterThan(1);
+  await page.waitForTimeout(500);
+  await expect(page.locator('[aria-label="Resume on reset"]')).toHaveCount(0);
+});
+
+test('sending does not move a reader who scrolled up, and one press goes back to the newest message', async ({ page, openApp }) => {
+  await page.route('**/app/app.js', (route) => route.fulfill({ path: path.resolve(__dirname, '../../crates/daemon/src/app-ui.js'), contentType: 'text/javascript' }));
+  await page.route('**/app/app.css', (route) => route.fulfill({ path: path.resolve(__dirname, '../app-ui/app.css'), contentType: 'text/css' }));
+  const event = (n: number, text = `message number ${n}`) => ({ event_id: `e${n}`, session_id: 's', turn_index: n, role: n % 2 ? 'assistant' : 'user', content: text, tool_name: null, status: null, created_at: new Date(Date.UTC(2026, 10, 1, 0, 0, n)).toISOString() });
+  const all = Array.from({ length: 100 }, (_, i) => event(i + 1));
+  await page.route(/\/api\/v1\/sessions\/[^/]+\/chat(\?.*)?$/, (route) => route.fulfill({ json: all }));
+  await page.route(/\/api\/v1\/sessions\?page=1/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const it of body.sessions || []) it.managed = true;
+    return route.fulfill({ response, json: body });
+  });
+  let sent = 0;
+  await page.route(/\/api\/v1\/sessions\/[^/]+\/prompt$/, (route) => {
+    sent += 1;
+    all.push(event(100 + 2 * sent, (route.request().postDataJSON() as { text: string }).text));
+    return route.fulfill({ json: { status: 'sent' } });
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const chat = page.locator('.chat-scroll');
+  await expect(chat.getByText('message number 100', { exact: true })).toBeVisible();
+  const latest = page.getByRole('button', { name: 'Go to the latest message' });
+  await expect(latest).toHaveCount(0);
+
+  await chat.evaluate((el) => { el.scrollTop = 600; });
+  const box = page.locator('#composer-input');
+  await box.fill('one more thing');
+  await box.press('Enter');
+  await expect(chat.getByText('one more thing')).toHaveCount(1);
+  await expect.poll(() => sent).toBe(1);
+  await page.waitForTimeout(500);
+  expect(await chat.evaluate((el) => el.scrollTop)).toBe(600);
+  await expect(latest).toBeVisible();
+
+  if (process.env.CHAT_SHOTS) await page.screenshot({ path: `${process.env.CHAT_SHOTS}/latest-chat.png` });
+  await latest.click();
+  await expect(chat.getByText('one more thing')).toBeInViewport();
+  await expect(latest).toHaveCount(0);
+  // At the end, a message that is sent stays in view as before.
+  await box.fill('and this');
+  await box.press('Enter');
+  await expect(chat.getByText('and this')).toBeInViewport();
+  await expect(latest).toHaveCount(0);
 });
 
 test('the chat shows what the agent thought, groups its tool steps, and lists tool screenshots', async ({ page, openApp }) => {
@@ -1743,6 +1866,8 @@ test.describe('with two agents installed', () => {
 
 test('on a phone, usage comes before limits and the period control stays in view', async ({ page, openApp }) => {
   await page.route('**/api/v1/auth/session', (route) => route.fulfill({ json: { paired: true, email: 'dev@example.com' } }));
+  // The fixture chats are older than 30 days.
+  await page.addInitScript(() => localStorage.setItem('noyce-app-range', 'all'));
   await page.setViewportSize({ width: 320, height: 800 });
   await openApp('#/insights');
   await expect(page.locator('.summary')).toBeVisible();

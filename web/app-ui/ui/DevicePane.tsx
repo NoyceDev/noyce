@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode, type WheelEvent } from 'react';
 import type { Chat, Source } from '../data/source';
 import { Icon } from './Icon';
+import { EmptyState } from './Primitives';
+import { SkRows } from './Skeleton';
 import { Select, SelectOption } from './Select';
 import { SectionHelp } from './SectionHelp';
 import { createVideoChunker, mapSurfacePointer, streamFallbackNote, streamFallbackReason, selectStreamMode, summarizeReadiness } from './device-pane.mjs';
@@ -120,6 +122,7 @@ export function DevicePane({
 
   // Only the newest read lands: an older answer (a slow refresh) is dropped.
   const deviceRead = useRef(0);
+  const [looked, setLooked] = useState(false);
   const refreshDevices = useCallback(async () => {
     const mine = ++deviceRead.current;
     setLoading(true);
@@ -156,7 +159,7 @@ export function DevicePane({
         }
       }
     } finally {
-      if (mine === deviceRead.current) setLoading(false);
+      if (mine === deviceRead.current) { setLoading(false); setLooked(true); }
     }
   }, [source, deviceId]);
 
@@ -757,11 +760,9 @@ export function DevicePane({
       <div className="device-body">
         <div className="device-stage">
           {!deviceId ? (
-            <div className="device-empty">
-              <p className="device-empty-title">{kind === 'ios' && !iosSupported ? 'iOS Simulator requires macOS' : 'No device connected'}</p>
-              <p className="device-empty-sub">{kind === 'ios' && !iosSupported ? iosMessage : isRemote ? 'Connect a phone, emulator or simulator to the computer running Noyce.' : 'Plug in an Android phone over USB, pair over Wi-Fi, or boot an emulator / simulator.'}</p>
-              {!isRemote && <button type="button" className="btn sm outline" onClick={() => { setDrawer('none'); setShowSetup(true); }}>Open setup guide</button>}
-            </div>
+            !looked ? <SkRows n={2} /> : <EmptyState size="fill" icon={<Icon name="phone" size={28} />} title={kind === 'ios' && !iosSupported ? 'iOS Simulator requires macOS' : 'No device connected'}
+              reason={kind === 'ios' && !iosSupported ? iosMessage : isRemote ? 'Connect a phone, emulator or simulator to the computer running Noyce.' : 'Plug in an Android phone over USB, pair over Wi-Fi, or boot an emulator / simulator.'}
+              action={!isRemote && <button type="button" className="btn outline" onClick={() => { setDrawer('none'); setShowSetup(true); }}>Open setup guide</button>} />
           ) : (
             <div className={`device-mockup ${landscape ? 'landscape' : 'portrait'}`} data-platform={kind}>
               <div className="device-bezel" style={{ '--device-ratio': aspectRatio } as CSSProperties}>

@@ -31,6 +31,15 @@ test('what a push says without the key names the agent and never the chat',()=>{
  assert.equal(ctx.exports.parsePushNotificationRequest({event_id:'bad',kind:'agent_event',event:'unknown_event'}),null);
  assert.equal(ctx.exports.parsePushNotificationRequest({event_id:'bad id!',kind:'agent_event'}),null);
 });
+test('the link says which computer sent it, after what an older console reads',()=>{
+ const ctx={exports:{},URL};vm.runInNewContext(code(),ctx);
+ const url=more=>ctx.exports.parsePushNotificationRequest({event_id:'e',kind:'agent_event',event:'turn_finished',...more})?.data.url;
+ const desk='b'.repeat(32);
+ assert.equal(url({conversation_id:'codex:1',desktop_id:desk}),`/console#/chat/codex%3A1/${desk}`);
+ assert.equal(url({desktop_id:desk}),`/console#/home//${desk}`);
+ assert.equal(url({conversation_id:'jake',desktop_id:desk}),'/console#/jake');
+ for(const odd of ['../x',7,'b'.repeat(33),undefined])assert.equal(url({conversation_id:'c',desktop_id:odd}),'/console#/chat/c');
+});
 test('push notification request supports budget events and safe conversation deep-link',()=>{
  const ctx={exports:{},URL};vm.runInNewContext(code(),ctx);
  const budget=ctx.exports.parsePushNotificationRequest({
@@ -83,4 +92,16 @@ test('sealed words are passed on as they are, and only when they fit',()=>{
  assert.equal(ask({[kid]:box}).sealed[kid],box);
  for(const bad of ['x',null,{short:box},{[kid]:'not base64!'},{[kid]:'A'.repeat(3000)},{[kid]:7}])assert.equal(ask(bad),null);
  assert.equal(ask(Object.fromEntries(Array.from({length:9},(_,i)=>[String(i).repeat(32),box]))),null);
+});
+
+test('a chat has one notification, and a reminder is never replaced',()=>{
+ const ctx={exports:{},URL};vm.runInNewContext(code(),ctx);const policy=ctx.exports;
+ const tag=(event_id,conversation_id,event)=>policy.parsePushNotificationRequest({event_id,kind:'agent_event',conversation_id,event}).tag;
+ assert.equal(tag('turn-1','codex:a','turn_finished'),tag('approval-2','codex:a','approval_waiting'));
+ assert.equal(tag('turn-1','codex:a'),tag('turn-2','codex:a'),'also from an older computer');
+ assert.notEqual(tag('turn-1','codex:a'),tag('turn-1','codex:b'));
+ assert.equal(tag('jake-1','jake','jake'),tag('jake-2','jake','jake'));
+ assert.notEqual(tag('reminder-1','jake','jake'),tag('jake-2','jake','jake'));
+ assert.notEqual(tag('reminder-1','jake','jake'),tag('reminder-2','jake','jake'));
+ assert.notEqual(tag('limit-1','','limit_low'),tag('limit-2','','limit_low'));
 });

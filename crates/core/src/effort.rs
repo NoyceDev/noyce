@@ -53,7 +53,7 @@ pub fn agent_name(agent: &str) -> &str {
         return name;
     }
     match agent {
-        "" => "This agent",
+        "" | "acp" => "This agent",
         other => other.strip_prefix("cli:").unwrap_or(other),
     }
 }

@@ -10,10 +10,14 @@
 //! starts. Attaching fails open: when the program path or a config file is unavailable the agent
 //! starts without the tools.
 
+use noyce_core::agent_cli::CliScan;
 use noyce_core::integration::MCP_KEY;
 use serde_json::{Value, json};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 
 const UNKNOWN: u8 = 0;
 const ON: u8 = 1;
@@ -29,6 +33,62 @@ pub fn set_enabled(on: bool) {
 
 fn enabled() -> bool {
     SETTING.load(Ordering::Relaxed) == ON
+}
+
+static SUGGESTIONS: AtomicU8 = AtomicU8::new(UNKNOWN);
+
+/// Records the "Suggested messages" setting for launches from this process, like [`set_enabled`]:
+/// until it is known the agent starts as the person set it up.
+pub fn set_suggestions(on: bool) {
+    SUGGESTIONS.store(if on { ON } else { OFF }, Ordering::Relaxed);
+}
+
+/// Claude Code's own switch for the next message it suggests. A version that does not know the
+/// variable ignores it.
+pub const SUGGESTIONS_ENV: &str = "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION";
+
+/// Whether to turn the agent's suggested messages on or off for this launch; `None` leaves the
+/// agent as the person set it up. They cost a request each, so they are turned on only where
+/// somebody reads them, and never when the person turned them off in the agent.
+pub(crate) fn suggestions_for(agent: &str, repo: &Path, env: &[(String, String)]) -> Option<bool> {
+    if !noyce_core::capabilities::capabilities(agent, false).suggestions {
+        return None;
+    }
+    match SUGGESTIONS.load(Ordering::Relaxed) {
+        OFF => return Some(false),
+        ON => {}
+        _ => return None,
+    }
+    if only_noyce(env) || env.iter().any(|(key, _)| key == crate::UNATTENDED_ENV) {
+        return None;
+    }
+    let given = |name: &str| {
+        env.iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.clone())
+    };
+    let user_dir = match given("CLAUDE_CONFIG_DIR") {
+        Some(dir) if crate::wsl::target(repo).is_none() => PathBuf::from(dir),
+        _ => claude_user_dir(repo)?,
+    };
+    let own = given(SUGGESTIONS_ENV).or_else(|| std::env::var(SUGGESTIONS_ENV).ok());
+    (!suggestions_turned_off(own.as_deref(), &claude_settings(repo, &user_dir)?)).then_some(true)
+}
+
+/// Whether the person turned suggested messages off in Claude Code: with its variable (`own`, or
+/// the `env` block of a settings file) or its setting.
+fn suggestions_turned_off(own: Option<&str>, settings: &[Value]) -> bool {
+    let off = |value: &str| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "no" | "off"
+        )
+    };
+    own.is_some_and(off)
+        || settings.iter().any(|it| {
+            it["promptSuggestionEnabled"] == false
+                || it["env"][SUGGESTIONS_ENV].as_str().is_some_and(off)
+        })
 }
 
 /// Variable naming the Noyce chat host an attached server belongs to; `noyce mcp-server` uses it
@@ -990,11 +1050,129 @@ pub fn hook_settings_path(home: &Path, session_id: &str) -> std::path::PathBuf {
     home.join("agent-hooks").join(format!("{session_id}.json"))
 }
 
-/// Claude settings holding Noyce's `PermissionRequest` hook running `command`, plus its limits
-/// `status_line` when there is one. Passed with `--settings` for one launch; the person's own
-/// Claude settings are never written.
+/// The empty file that is there while a screen reads what the chat's agent in WSL is writing.
+/// Without it nobody has the chat open, and the hook that hears the reply does nothing.
 #[must_use]
-pub fn hook_settings(command: &str, status_line: Option<&str>) -> Value {
+pub fn reading_marker(home: &Path, session_id: &str) -> std::path::PathBuf {
+    hook_settings_path(home, session_id).with_extension("read")
+}
+
+/// Variable with the token of the hook that hears the reply. It opens nothing else of the host:
+/// every program the agent runs sees it.
+pub const REPLY_TOKEN_ENV: &str = "NOYCE_REPLY_TOKEN";
+
+/// Path on the host that takes what the hook heard.
+pub(crate) const REPLY_HOOK_PATH: &str = "/reply-hook";
+
+/// The first Claude Code with a hook for the reply. One before it stops at its start, until the
+/// person presses Enter, to say that it does not know this hook.
+const TELLS_REPLY: [u32; 3] = [2, 1, 152];
+
+/// How long a launch waits to hear Claude Code's version.
+const VERSION_WAIT: Duration = Duration::from_secs(2);
+
+/// Whether the Claude Code that `version` (`2.1.358 (Claude Code)`) names has the hook.
+fn version_tells_reply(version: &str) -> bool {
+    let mut parts = version
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .split('.')
+        .map(str::parse::<u32>);
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(Ok(major)), Some(Ok(minor)), Some(Ok(patch))) => [major, minor, patch] >= TELLS_REPLY,
+        _ => false,
+    }
+}
+
+/// Environment key of a session host whose Claude Code is new enough, so the host does not ask.
+pub(crate) const TELLS_REPLY_ENV: &str = "NOYCE_INTERNAL_TELLS_REPLY";
+
+/// The programs that said they are new enough, and when. They only get newer by themselves, so a
+/// "yes" holds for a day; anything else is asked again at the next launch.
+static TELLING: Mutex<Vec<(Vec<OsString>, SystemTime)>> = Mutex::new(Vec::new());
+const YES_HOLDS: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Whether the Claude Code a launch in `repo` starts tells the reply it is writing. `scan` is what
+/// the launch found in the WSL distro. One that does not say its version in time counts as too
+/// old: its replies then show when they are finished.
+pub(crate) async fn tells_reply(repo: PathBuf, scan: Option<Arc<CliScan>>) -> bool {
+    let command = tokio::task::spawn_blocking(move || version_command(&repo, scan.as_deref()));
+    match command.await {
+        Ok(Some(command)) => says_it_tells_reply(command).await,
+        _ => false,
+    }
+}
+
+fn version_command(repo: &Path, scan: Option<&CliScan>) -> Option<std::process::Command> {
+    let Some((distro, _)) = crate::wsl::target(repo) else {
+        let mut command = noyce_platform::executables::background_agent_command("claude");
+        command.arg("--version");
+        return Some(command);
+    };
+    let asked = crate::LaunchCommand {
+        executable: "claude".to_owned(),
+        arguments: vec!["--version".to_owned()],
+    };
+    let asked = crate::wsl::wrap_resolved(&distro, "/", &asked, &[], scan).ok()?;
+    let mut command = noyce_platform::executables::background_command(asked.executable);
+    command.args(asked.arguments);
+    Some(command)
+}
+
+async fn says_it_tells_reply(command: std::process::Command) -> bool {
+    let program: Vec<OsString> = std::iter::once(command.get_program())
+        .chain(command.get_args())
+        .map(ToOwned::to_owned)
+        .collect();
+    let lately = |at: &SystemTime| at.elapsed().is_ok_and(|age| age < YES_HOLDS);
+    if TELLING
+        .lock()
+        .is_ok_and(|known| known.iter().any(|(it, at)| *it == program && lately(at)))
+    {
+        return true;
+    }
+    let answer = tokio::process::Command::from(command)
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let yes = matches!(
+        tokio::time::timeout(VERSION_WAIT, answer).await,
+        Ok(Ok(output)) if version_tells_reply(&String::from_utf8_lossy(&output.stdout))
+    );
+    if yes && let Ok(mut known) = TELLING.lock() {
+        known.retain(|(it, _)| *it != program);
+        known.push((program, SystemTime::now()));
+    }
+    yes
+}
+
+/// How the reply gets from Claude Code to the host of its chat.
+#[derive(Debug, Clone)]
+pub enum ReplyHook {
+    /// Claude Code sends it to the host's port itself; no program is started.
+    Http(u16),
+    /// From WSL the port of a host on Windows is out of reach: a shell starts Noyce, only while
+    /// the marker at this path is there.
+    Shell(String),
+}
+
+/// Runs the program in `$2` as the hook only while the marker in `$1` is there. Claude calls it for
+/// every few words of a reply, and a shell costs a small part of what starting Noyce does.
+const WHILE_READ: &str = r#"[ -e "$1" ] || exit 0; exec "$2" hook "$3""#;
+
+/// Claude settings holding Noyce's `PermissionRequest` hook running `command`, plus its limits
+/// `status_line` when there is one and, with `suggestions`, the hook that hears the message Claude
+/// suggests next. `reply` adds the one that hears the reply while Claude writes it: Claude waits at
+/// most 50 ms for a host that does not answer, and never for a shell (`async`). Passed with
+/// `--settings` for one launch; the person's own Claude settings are never written.
+#[must_use]
+pub fn hook_settings(
+    command: &str,
+    status_line: Option<&str>,
+    suggestions: bool,
+    reply: Option<&ReplyHook>,
+) -> Value {
     let mut settings = json!({"hooks": {"PermissionRequest": [{"hooks": [{
         "type": "command",
         "command": command,
@@ -1002,6 +1180,36 @@ pub fn hook_settings(command: &str, status_line: Option<&str>) -> Value {
         "timeout": noyce_core::approval::HOOK_TIMEOUT_SECS,
         "onFailure": "continue",
     }]}]}});
+    if let Some(reply) = reply {
+        let hook = match reply {
+            ReplyHook::Http(port) => json!({
+                "type": "http",
+                "url": format!("http://127.0.0.1:{port}{REPLY_HOOK_PATH}"),
+                "headers": {"Authorization": format!("Bearer ${REPLY_TOKEN_ENV}")},
+                "allowedEnvVars": [REPLY_TOKEN_ENV],
+                "timeout": 0.05,
+                "onFailure": "continue",
+            }),
+            ReplyHook::Shell(marker) => json!({
+                "type": "command",
+                "command": "/bin/sh",
+                "args": ["-c", WHILE_READ, "noyce", marker, command, LAUNCH_HOOK_ARG],
+                "timeout": 5,
+                "async": true,
+                "onFailure": "continue",
+            }),
+        };
+        settings["hooks"]["MessageDisplay"] = json!([{"hooks": [hook]}]);
+    }
+    if suggestions {
+        settings["hooks"]["SubagentStop"] = json!([{"hooks": [{
+            "type": "command",
+            "command": command,
+            "args": ["hook", LAUNCH_HOOK_ARG],
+            "timeout": 5,
+            "onFailure": "continue",
+        }]}]);
+    }
     if let Some(line) = status_line {
         settings["statusLine"] = json!({"type": "command", "command": line});
     }
@@ -1020,6 +1228,12 @@ fn status_line_for(
     if noyce_core::integration::is_transient_program(command) {
         return None;
     }
+    noyce_core::integration::launch_status_line(&claude_settings(repo, user_dir)?, command, origin)
+}
+
+/// The Claude settings files that count for a launch in `repo`: the user's in `user_dir`, then the
+/// project's. `None` when one of them cannot be read.
+fn claude_settings(repo: &Path, user_dir: &Path) -> Option<Vec<Value>> {
     let project = repo.join(".claude");
     let mut settings = Vec::new();
     for path in [
@@ -1033,61 +1247,79 @@ fn status_line_for(
             Err(_) => return None,
         }
     }
-    noyce_core::integration::launch_status_line(&settings, command, origin)
+    Some(settings)
 }
 
-/// [`status_line_for`] with the Claude settings of the place `repo` is in: this computer's
-/// (`CLAUDE_CONFIG_DIR`, else `~/.claude`) or a WSL distro's, whose readings are tagged with it.
-fn launch_status_line(repo: &Path, command: &str) -> Option<String> {
-    match crate::wsl::target(repo) {
-        Some((distro, _)) => {
-            let origin = format!("wsl:{distro}");
-            noyce_core::wsl::valid_origin(&origin).then_some(())?;
-            let user_dir = launch_home(repo)?.join(".claude");
-            status_line_for(repo, &user_dir, command, Some(&origin))
-        }
-        None => {
-            let user_dir = noyce_core::env::user_dir("CLAUDE_CONFIG_DIR")
-                .unwrap_or_else(|| noyce_platform::user_home_dir().join(".claude"));
-            status_line_for(repo, &user_dir, command, None)
-        }
+/// The Claude folder of the place `repo` is in: this computer's (`CLAUDE_CONFIG_DIR`, else
+/// `~/.claude`) or a WSL distro's.
+fn claude_user_dir(repo: &Path) -> Option<PathBuf> {
+    if crate::wsl::target(repo).is_some() {
+        return Some(launch_home(repo)?.join(".claude"));
     }
+    Some(
+        noyce_core::env::user_dir("CLAUDE_CONFIG_DIR")
+            .unwrap_or_else(|| noyce_platform::user_home_dir().join(".claude")),
+    )
+}
+
+/// [`status_line_for`] with the Claude settings of the place `repo` is in; a WSL distro's readings
+/// are tagged with it.
+fn launch_status_line(repo: &Path, command: &str) -> Option<String> {
+    let user_dir = claude_user_dir(repo)?;
+    let Some((distro, _)) = crate::wsl::target(repo) else {
+        return status_line_for(repo, &user_dir, command, None);
+    };
+    let origin = format!("wsl:{distro}");
+    noyce_core::wsl::valid_origin(&origin).then_some(())?;
+    status_line_for(repo, &user_dir, command, Some(&origin))
 }
 
 /// Variable set on a Claude process whose launch carries Noyce's approval hook. An
 /// integrated hook (from `noyce integrate claude`) seeing it leaves prompts to the launch hook.
 pub const LAUNCH_HOOK_ENV: &str = "NOYCE_LAUNCH_HOOK";
 
-/// Sets [`LAUNCH_HOOK_ENV`] in `env` and lists it in `WSLENV`, so it crosses into WSL too.
+/// Sets [`LAUNCH_HOOK_ENV`] in `env`, for WSL too.
 pub fn mark_launch_hook(env: &mut Vec<(String, String)>) {
-    if !env.iter().any(|(key, _)| key == LAUNCH_HOOK_ENV) {
-        env.push((LAUNCH_HOOK_ENV.to_owned(), "1".to_owned()));
-    }
+    set_across_wsl(env, LAUNCH_HOOK_ENV, "1");
+}
+
+/// Sets `name` in `env` and lists it in `WSLENV`, so it crosses into WSL too.
+pub(crate) fn set_across_wsl(env: &mut Vec<(String, String)>, name: &str, value: &str) {
+    env.retain(|(key, _)| key != name);
+    env.push((name.to_owned(), value.to_owned()));
     let listed = |list: &str| {
         list.split(':')
-            .any(|item| item.split('/').next() == Some(LAUNCH_HOOK_ENV))
+            .any(|item| item.split('/').next() == Some(name))
     };
     if let Some((_, list)) = env.iter_mut().find(|(key, _)| key == "WSLENV") {
         if !listed(list) {
             if !list.is_empty() {
                 list.push(':');
             }
-            list.push_str(LAUNCH_HOOK_ENV);
+            list.push_str(name);
         }
         return;
     }
     let list = match std::env::var("WSLENV").ok().filter(|list| !list.is_empty()) {
         Some(list) if listed(&list) => list,
-        Some(list) => format!("{list}:{LAUNCH_HOOK_ENV}"),
-        None => LAUNCH_HOOK_ENV.to_owned(),
+        Some(list) => format!("{list}:{name}"),
+        None => name.to_owned(),
     };
     env.push(("WSLENV".to_owned(), list));
 }
 
-/// Writes the per-launch Claude settings holding Noyce's approval hook for `session_id`.
+/// Writes the per-launch Claude settings holding Noyce's approval hook for `session_id`, and the
+/// one for suggested messages with `suggestions`. `reply_port` is the host's port when this Claude
+/// Code [tells its reply](tells_reply).
 /// Returns whether the launch carries the hook: false (fail open, Claude asks in its terminal)
 /// for other agents or when the program path or the file cannot be had.
-pub(crate) fn prepare_approval_hook(session_id: &str, repo: &Path, agent: &str) -> bool {
+pub(crate) fn prepare_approval_hook(
+    session_id: &str,
+    repo: &Path,
+    agent: &str,
+    suggestions: bool,
+    reply_port: Option<u16>,
+) -> bool {
     let path = hook_settings_path(&noyce_platform::noyce_home(), session_id);
     let _ = std::fs::remove_file(&path);
     if !matches!(agent, "claude" | "claude-code") {
@@ -1102,6 +1334,16 @@ pub(crate) fn prepare_approval_hook(session_id: &str, repo: &Path, agent: &str) 
     ) {
         prune(dir, cutoff);
     }
+    let marker = reading_marker(&noyce_platform::noyce_home(), session_id);
+    let _ = std::fs::remove_file(&marker);
+    let reply = reply_port.and_then(|port| {
+        if server.wsl {
+            noyce_platform::wsl::windows_to_wsl_path(&marker.to_string_lossy())
+                .map(ReplyHook::Shell)
+        } else {
+            Some(ReplyHook::Http(port))
+        }
+    });
     let written = path
         .parent()
         .is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
@@ -1110,6 +1352,8 @@ pub(crate) fn prepare_approval_hook(session_id: &str, repo: &Path, agent: &str) 
             hook_settings(
                 &server.command,
                 launch_status_line(repo, &server.command).as_deref(),
+                suggestions,
+                reply.as_ref(),
             )
             .to_string()
             .as_bytes(),
@@ -1600,12 +1844,118 @@ mod tests {
         assert!(antigravity_config_for(Path::new(r"\\wsl.localhost\Ubuntu\srv\proj")).is_none());
     }
 
+    /// Nobody reads the chat: the shell ends at once and Noyce is never started.
+    #[cfg(unix)]
     #[test]
-    fn launch_hook_settings_hold_only_the_marked_permission_hook() {
-        let settings = hook_settings(r"C:\N\noyce-hook.exe", None);
+    fn the_hook_for_the_reply_starts_noyce_only_while_someone_reads() {
+        use std::io::Write as _;
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().expect("dir");
+        let marker = reading_marker(dir.path(), "chat it's");
+        std::fs::create_dir_all(marker.parent().expect("parent")).expect("folder");
+        let (program, heard) = (dir.path().join("my noyce"), dir.path().join("heard"));
+        let script = format!(
+            "#!/bin/sh\n{{ echo \"$@\"; cat; }} > '{}'\n",
+            heard.display()
+        );
+        std::fs::write(&program, script).expect("program");
+        let runnable = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(&program, runnable).expect("runnable");
+        let program = program.to_string_lossy();
+        let reply = ReplyHook::Shell(marker.to_string_lossy().into_owned());
+        let settings = hook_settings(&program, None, false, Some(&reply));
+        let hook = &settings["hooks"]["MessageDisplay"][0]["hooks"][0];
+        assert_eq!(hook["async"], true);
+        let args: Vec<&str> = hook["args"]
+            .as_array()
+            .expect("args")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        let run = || {
+            let mut child = std::process::Command::new(hook["command"].as_str().expect("command"))
+                .args(&args)
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .expect("spawn");
+            // The shell may be gone before it is written to.
+            let _ = child.stdin.take().expect("stdin").write_all(b"piece");
+            assert!(child.wait().expect("wait").success());
+        };
+        run();
+        assert!(!heard.exists());
+        std::fs::write(&marker, "").expect("marker");
+        run();
+        let heard = std::fs::read_to_string(&heard).expect("heard");
+        assert_eq!(heard, format!("hook {LAUNCH_HOOK_ARG}\npiece"));
+    }
+
+    #[test]
+    fn only_a_claude_that_knows_the_hook_for_the_reply_gets_it() {
+        for (version, tells) in [
+            ("2.1.358 (Claude Code)\n", true),
+            ("2.1.152 (Claude Code)", true),
+            ("2.1.150 (Claude Code)", false),
+            ("1.9.999", false),
+            ("3.0.0", true),
+            ("", false),
+            ("claude: not found", false),
+        ] {
+            assert_eq!(version_tells_reply(version), tells, "{version}");
+        }
+    }
+
+    /// Asking takes a third of a second in WSL, so a chat start does it once a day.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_a_yes_about_the_hook_for_the_reply_is_remembered() {
+        let dir = tempfile::tempdir().expect("dir");
+        let ask = async |name: &str, version: &str| {
+            let (script, log) = (
+                dir.path().join(name),
+                dir.path().join(format!("{name}.log")),
+            );
+            let text = format!("echo asked >> '{}'; echo '{version}'", log.display());
+            std::fs::write(&script, text).expect("script");
+            let mut command = std::process::Command::new("/bin/sh");
+            command.arg(&script);
+            let yes = says_it_tells_reply(command).await;
+            let asked = std::fs::read_to_string(&log).map_or(0, |log| log.lines().count());
+            (yes, asked)
+        };
+        assert_eq!(ask("new", "2.1.358 (Claude Code)").await, (true, 1));
+        assert_eq!(ask("new", "2.1.358 (Claude Code)").await, (true, 1));
+        // Another program (or distro) is asked for itself, and a "no" every time.
+        assert_eq!(ask("old", "2.1.139 (Claude Code)").await, (false, 1));
+        assert_eq!(ask("old", "2.1.139 (Claude Code)").await, (false, 2));
+        assert_eq!(ask("old", "2.1.152 (Claude Code)").await, (true, 3));
+        // A day later the "yes" is asked for again.
+        for (_, at) in TELLING.lock().expect("known").iter_mut() {
+            *at -= YES_HOLDS;
+        }
+        assert_eq!(ask("new", "2.1.139 (Claude Code)").await, (false, 2));
+    }
+
+    #[test]
+    fn launch_hook_settings_hold_only_the_marked_hooks() {
+        let settings = hook_settings(r"C:\N\noyce-hook.exe", None, false, None);
+        assert_eq!(settings["hooks"].as_object().expect("hooks").len(), 1);
+        let reply = ReplyHook::Http(41738);
+        let settings = hook_settings(r"C:\N\noyce-hook.exe", None, false, Some(&reply));
         assert!(settings.get("statusLine").is_none());
         let hooks = settings["hooks"].as_object().expect("hooks");
-        assert_eq!(hooks.len(), 1);
+        assert_eq!(hooks.len(), 2);
+        // Claude waits for the one that hears the reply before it draws: 50 ms at the most. The
+        // file names the variable, never the token.
+        let writing = &settings["hooks"]["MessageDisplay"][0]["hooks"][0];
+        assert_eq!(writing["type"], "http");
+        assert_eq!(writing["url"], "http://127.0.0.1:41738/reply-hook");
+        assert_eq!(writing["timeout"], 0.05);
+        assert_eq!(
+            writing["headers"]["Authorization"],
+            "Bearer $NOYCE_REPLY_TOKEN"
+        );
+        assert_eq!(writing["allowedEnvVars"], json!([REPLY_TOKEN_ENV]));
         let handler = &settings["hooks"]["PermissionRequest"][0]["hooks"][0];
         assert_eq!(handler["command"], r"C:\N\noyce-hook.exe");
         assert_eq!(handler["args"], json!(["hook", LAUNCH_HOOK_ARG]));
@@ -1616,6 +1966,73 @@ mod tests {
             hook_settings_path(home, "host-1"),
             home.join("agent-hooks").join("host-1.json")
         );
+    }
+
+    #[test]
+    fn suggested_messages_have_their_own_launch_hook() {
+        let settings = hook_settings("/opt/noyce/noyce-hook", None, true, None);
+        assert_eq!(settings["hooks"].as_object().expect("hooks").len(), 2);
+        let handler = &settings["hooks"]["SubagentStop"][0]["hooks"][0];
+        assert_eq!(handler["command"], "/opt/noyce/noyce-hook");
+        assert_eq!(handler["args"], json!(["hook", LAUNCH_HOOK_ARG]));
+        assert_eq!(handler["onFailure"], "continue");
+    }
+
+    /// One test for the setting: it is shared by the process, so its states are tried in turn.
+    #[test]
+    fn suggested_messages_follow_the_setting_and_the_persons_own_choice() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (user, repo) = (dir.path().join("user"), dir.path().join("repo"));
+        std::fs::create_dir_all(&user).expect("user");
+        std::fs::create_dir_all(repo.join(".claude")).expect("repo");
+        let profile = ("CLAUDE_CONFIG_DIR".to_owned(), user.display().to_string());
+        let with = |extra: &[(&str, &str)]| {
+            let mut env = vec![profile.clone()];
+            env.extend(
+                extra
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned())),
+            );
+            suggestions_for("claude", &repo, &env)
+        };
+        assert_eq!(with(&[]), None, "an unknown setting changes nothing");
+        set_suggestions(true);
+        assert_eq!(with(&[]), Some(true));
+        assert_eq!(with(&[(SUGGESTIONS_ENV, "true")]), Some(true));
+        assert_eq!(with(&[(SUGGESTIONS_ENV, "false")]), None);
+        // Nobody reads the box of a run nobody watches, or of Jake's agent.
+        assert_eq!(with(&[(crate::UNATTENDED_ENV, "edits")]), None);
+        assert_eq!(with(&[(ONLY_NOYCE_TOOLS_ENV, "1")]), None);
+        for agent in ["codex", "agy", "antigravity", "opencode", "generic-cli"] {
+            assert_eq!(suggestions_for(agent, &repo, &[]), None, "{agent}");
+        }
+        // Turned off in Claude Code: by the person, in the project, or in a settings `env` block.
+        let off = r#"{"promptSuggestionEnabled":false}"#;
+        let by_env = format!(r#"{{"env":{{"{SUGGESTIONS_ENV}":"false"}}}}"#);
+        for (file, text) in [
+            (user.join("settings.json"), off),
+            (repo.join(".claude").join("settings.json"), off),
+            (
+                repo.join(".claude").join("settings.local.json"),
+                by_env.as_str(),
+            ),
+            (user.join("settings.json"), "{unreadable"),
+        ] {
+            std::fs::write(&file, text).expect("write");
+            assert_eq!(with(&[]), None, "{} {text}", file.display());
+            std::fs::remove_file(&file).expect("remove");
+        }
+        std::fs::write(
+            user.join("settings.json"),
+            r#"{"promptSuggestionEnabled":true}"#,
+        )
+        .expect("write");
+        assert_eq!(with(&[]), Some(true));
+        // Off in Noyce: no request is spent on a message nobody sees.
+        set_suggestions(false);
+        assert_eq!(with(&[]), Some(false));
+        assert_eq!(suggestions_for("codex", &repo, &[]), None);
+        SUGGESTIONS.store(UNKNOWN, Ordering::Relaxed);
     }
 
     #[test]
@@ -1631,7 +2048,7 @@ mod tests {
         );
         let line = status_line_for(&repo, &user, program, None);
         assert_eq!(line.as_deref(), Some("\"/opt/noyce/bin/noyce\" statusline"));
-        let settings = hook_settings(program, line.as_deref());
+        let settings = hook_settings(program, line.as_deref(), false, None);
         assert_eq!(
             settings["statusLine"]["command"],
             line.as_deref().unwrap_or("")

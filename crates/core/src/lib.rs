@@ -2,6 +2,7 @@
 //!
 //! See `docs/SPEC.md` §3.6–§3.9 for the data model and invariants.
 
+pub mod acp;
 pub mod agent_cli;
 pub mod agent_habits;
 pub mod always_on;
@@ -21,6 +22,7 @@ pub mod effort;
 pub mod env;
 pub mod file_formats;
 pub mod file_preview;
+pub mod find;
 pub mod gitchanges;
 pub mod handoff;
 pub mod handoff_eval;
@@ -31,6 +33,7 @@ pub mod ledger;
 pub mod media;
 pub mod model_display;
 pub mod notifications;
+pub mod origin;
 pub mod place;
 pub mod presence;
 pub mod pricing;
@@ -43,12 +46,16 @@ pub mod remote_crypto;
 pub mod routing;
 pub mod rules;
 pub mod running;
+pub mod screen_reply;
 pub mod slash_commands;
 pub mod spotify;
 pub mod subagent;
+pub mod suggestion;
+pub mod tidy;
 pub mod update;
 pub mod worker_lifecycle;
 pub mod worktree_recipe;
+pub mod writing;
 pub mod wsl;
 
 use chrono::{DateTime, Utc};
@@ -100,6 +107,8 @@ pub enum AgentId {
     OpenCode,
     /// Generic argv-based CLI session.
     GenericCli,
+    /// Any agent that speaks the Agent Client Protocol, run through it (see [`acp`]).
+    Acp,
 }
 
 impl AgentId {
@@ -112,6 +121,7 @@ impl AgentId {
             Self::Antigravity => "antigravity",
             Self::OpenCode => "opencode",
             Self::GenericCli => "generic-cli",
+            Self::Acp => "acp",
         }
     }
 
@@ -124,6 +134,7 @@ impl AgentId {
             "antigravity" => Some(Self::Antigravity),
             "opencode" => Some(Self::OpenCode),
             "generic-cli" => Some(Self::GenericCli),
+            "acp" => Some(Self::Acp),
             _ => None,
         }
     }
@@ -205,9 +216,10 @@ impl SessionState {
 /// Logical project grouping sessions across clones and git worktrees (SPEC §3.6).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Project {
-    /// Deterministic SHA-256 hex prefix (16 chars) of `canonical_key`.
+    /// Deterministic SHA-256 hex prefix (16 chars) of the normalized Git remote or folder path.
     pub id: String,
-    /// Normalized Git remote (`host/owner/repo`) or normalized folder path.
+    /// Normalized Git remote (`host/owner/repo`) or normalized folder path. A login in the remote
+    /// is left out, and the id follows (`host/owner/repo#id`): see [`Self::address`].
     pub canonical_key: String,
     /// Most recently observed working directory path on disk.
     pub repo_root: String,
@@ -231,22 +243,21 @@ impl Project {
         git_branch: Option<&str>,
     ) -> Self {
         let path = project_path::from_path(repo_root);
-        let (canonical_key, name) = match git_remote
-            .map(normalize_git_remote)
-            .filter(|s| !s.is_empty())
+        let (id, canonical_key, name) = match git_remote
+            .map(origin::id_and_key)
+            .filter(|(_, key)| !key.is_empty())
         {
-            Some(key) => {
-                let name = key
+            Some((id, key)) => {
+                let name = origin::parts(&key)
+                    .0
                     .rsplit('/')
                     .find(|seg| !seg.is_empty())
                     .unwrap_or("unknown")
                     .to_owned();
-                (key, name)
+                (id, key, name)
             }
-            None => (path.key, path.name),
+            None => (short_sha256_hex(&path.key), path.key, path.name),
         };
-
-        let id = short_sha256_hex(&canonical_key);
 
         Self {
             id,
@@ -254,6 +265,15 @@ impl Project {
             repo_root: path.repo_root,
             name,
             git_branch: git_branch.map(str::to_owned),
+        }
+    }
+
+    /// The key as an address (`host/owner/repo`), the same for every clone of a repository.
+    #[must_use]
+    pub fn address(&self) -> &str {
+        match origin::parts(&self.canonical_key) {
+            (address, Some(id)) if id == self.id => address,
+            _ => &self.canonical_key,
         }
     }
 
@@ -566,6 +586,12 @@ pub struct FeatureToggles {
     /// Let agents tap, type, install and launch on the device in their own chat (on by default;
     /// ADR 0068). Listing, screenshots, UI tree and logs stay available when this is off.
     pub agent_device_control_enabled: bool,
+    /// Show the next message an agent suggests in Noyce's empty message box (on by default). Off
+    /// also keeps the agent from writing one in chats Noyce starts.
+    pub suggested_messages_enabled: bool,
+    /// Keep the files of a Git project before and after each turn, in the project's own
+    /// repository (on by default). Off also removes what was kept.
+    pub turn_pictures_enabled: bool,
 }
 
 impl Default for FeatureToggles {
@@ -579,6 +605,8 @@ impl Default for FeatureToggles {
             agent_web_enabled: true,
             agent_browser_control_enabled: true,
             agent_device_control_enabled: true,
+            suggested_messages_enabled: true,
+            turn_pictures_enabled: true,
         }
     }
 }

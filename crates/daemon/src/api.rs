@@ -32,6 +32,7 @@ mod approvals;
 mod automation;
 mod bots;
 mod conversation;
+mod copies;
 mod device;
 mod doctor;
 mod files;
@@ -56,6 +57,9 @@ pub use approvals::*;
 pub(crate) use automation::*;
 use bots::*;
 pub use conversation::*;
+pub use copies::stop_asked;
+use copies::*;
+pub(crate) use copies::{chat_copies, copies_holding};
 use device::*;
 use doctor::*;
 pub use files::*;
@@ -165,6 +169,37 @@ pub fn build_router(state: AppState) -> Router {
                 )
             }),
         )
+        .route(
+            "/vendor/katex.min.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../../../web/public/vendor/katex.min.js"),
+                )
+            }),
+        )
+        .route(
+            "/vendor/katex.min.css",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../../../web/public/vendor/katex.min.css"),
+                )
+            }),
+        )
+        .route(
+            "/vendor/mermaid-worker.js",
+            get(|| async {
+                (
+                    [
+                        (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+                        // It draws what an agent wrote: it may reach nothing at all.
+                        (header::CONTENT_SECURITY_POLICY, "default-src 'none'"),
+                    ],
+                    include_str!("../../../web/public/vendor/mermaid-worker.js"),
+                )
+            }),
+        )
         .route("/api/v1/limits", get(limits_view_handler))
         .route("/api/v1/limits/{provider}", post(limits_toggle_handler))
         .route("/api/v1/limits/changed", post(limits_changed_handler))
@@ -192,6 +227,10 @@ pub fn build_router(state: AppState) -> Router {
             get(support_diagnostics_handler),
         )
         .route("/api/v1/support/report", post(support_report_handler))
+        .route(
+            "/api/v1/support/screen-error",
+            post(support_screen_error_handler),
+        )
         .route("/api/v1/onboarding/status", get(onboarding_status_handler))
         .route(
             "/api/v1/onboarding/state",
@@ -400,6 +439,22 @@ pub fn build_router(state: AppState) -> Router {
                 .post(crate::hibernation::settings_post_handler),
         )
         .route(
+            "/api/v1/settings/tidy",
+            get(crate::tidy::settings_get_handler).post(crate::tidy::settings_post_handler),
+        )
+        .route(
+            "/api/v1/tidy/worktrees",
+            get(crate::tidy::worktrees_get_handler).post(crate::tidy::worktrees_post_handler),
+        )
+        .route(
+            "/api/v1/tidy/worktrees/all",
+            get(crate::tidy_review::list_handler),
+        )
+        .route(
+            "/api/v1/tidy/worktrees/{id}/size",
+            get(crate::tidy_review::size_handler),
+        )
+        .route(
             "/api/v1/settings/slack",
             get(slack_settings_get_handler)
                 .post(slack_settings_post_handler)
@@ -487,6 +542,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/update/status", get(update_status_handler))
         .route("/api/v1/update/check", post(update_check_handler))
         .route("/api/v1/update/back", post(update_back_handler))
+        .route("/api/v1/update/copies", get(copies_handler))
+        .route("/api/v1/update/copies/use", post(copy_use_handler))
+        .route("/api/v1/update/copies/delete", post(copy_delete_handler))
         .route("/api/v1/update/allow", post(update_allow_handler))
         .route("/api/v1/update/run", post(update_run_handler))
         .route(
@@ -717,6 +775,10 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/remote/devices",
             get(remote_devices_handler).post(remote_device_action_handler),
         )
+        .route(
+            "/api/v1/remote/lost",
+            get(lost_device_get_handler).post(lost_device_post_handler),
+        )
         .route("/api/v1/remote/status", get(remote_status_handler))
         .route("/api/v1/remote/revoke", post(remote_revoke_handler))
         .route(
@@ -919,6 +981,17 @@ mod tests {
                 "/vendor/pdf.worker.min.mjs",
                 "text/javascript",
                 "WorkerMessageHandler",
+            ),
+            ("/vendor/katex.min.js", "text/javascript", "renderToString"),
+            (
+                "/vendor/katex.min.css",
+                "text/css",
+                "data:font/woff2;base64,",
+            ),
+            (
+                "/vendor/mermaid-worker.js",
+                "text/javascript",
+                "securityLevel",
             ),
         ] {
             let response = app

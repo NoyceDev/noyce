@@ -1,7 +1,7 @@
 //! GitLab, on gitlab.com or the person's own server: their open issues, merge requests that wait
 //! for their review, and pipelines of their merge requests and projects' default branches.
 
-use super::github::{default_branch, names, nodes};
+use super::github::{default_branch, is_all, names, nodes};
 use super::talks::{self, Talk};
 use super::watch::{Polled, WatchError, event, graphql, projects_on, time};
 use crate::connections::split_oauth;
@@ -18,7 +18,7 @@ use tokio::sync::Mutex;
 const MINE: &str = "query NoyceJake { currentUser { username
   reviewRequestedMergeRequests(state: opened, first: 50, sort: UPDATED_DESC) @include(if: TICKETS) { nodes { iid title webUrl updatedAt
     reviewers { nodes { username mergeRequestInteraction { reviewState } } } } }
-  authoredMergeRequests(state: opened, first: 50, sort: UPDATED_DESC) @include(if: CHECKS) { nodes { iid title webUrl updatedAt headPipeline { status } } }
+  authoredMergeRequests(state: opened, first: 50, sort: UPDATED_DESC) @include(if: CHECKS) { pageInfo { hasNextPage } nodes { iid title webUrl updatedAt headPipeline { status } } }
 } }";
 
 pub(super) async fn poll(
@@ -113,6 +113,9 @@ pub(super) async fn ask(
         })
     });
     polled.states.extend(pipelines);
+    if checks && whole && is_all(&me["authoredMergeRequests"]) {
+        polled.listed.push("checks:".to_owned());
+    }
 
     let mut query = String::from("query NoyceJakeMore {");
     if tickets {

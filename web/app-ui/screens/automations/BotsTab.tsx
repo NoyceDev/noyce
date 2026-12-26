@@ -8,12 +8,15 @@ import type { DesktopApi, Model, Source } from '../../data/source';
 import { useDataChanged } from '../../data/changes';
 import { useBusy } from '../../ui/busy';
 import { LoadError } from '../../ui/Skeleton';
+import { EmptyState } from '../../ui/Primitives';
 import { PasswordInput } from '../../ui/PasswordInput';
 import { BrandIcon } from '../../ui/BrandIcon';
 import { Switch } from '../Settings';
 import { REMOTE_AGENTS } from '../../data/machines';
 import { effortLabel } from '../../shell/Composer';
 import { reason } from '../../ui/format';
+import { useTransientNotice } from '../../ui/live';
+import { Toast } from '../../ui/Toast';
 
 type Kind = 'slack' | 'discord' | 'github' | 'linear';
 type Choice = { agent: string; model?: string; effort?: string };
@@ -147,10 +150,8 @@ export function BotsTab({ source, onShowRuns }: { source: Source; onShowRuns: ()
       {!failed && bots !== null && shown.length > 0 && <AllBotsDefault source={source} defaults={defaults} onSaved={load} />}
       {failed && <LoadError what="your bots" onRetry={load} />}
       {!failed && bots !== null && shown.length === 0 && (
-        <div className="automation-empty bots-empty">
-          <p>Let people ask an agent for work from Slack, Discord, GitHub or Linear. Only people you list can ask, and you choose whether each request waits for your approval.</p>
-          {api && <button type="button" className="btn primary" onClick={() => setEditing('new')}>Add a bot</button>}
-        </div>
+        <EmptyState title="No bots yet" reason="Let people ask an agent for work from Slack, Discord, GitHub or Linear. Only people you list can ask, and you choose whether each request waits for your approval."
+          action={api && <button type="button" className="btn primary" onClick={() => setEditing('new')}>Add a bot</button>} />
       )}
       {shown.map((bot) => {
         const words = statusWords(bot, status[bot.kind]);
@@ -228,7 +229,8 @@ function AllBotsDefault({ source, defaults, onSaved }: { source: Source; default
   const [value, setValue] = useState<AllBots>(defaults.all);
   const [models, setModels] = useState<Model[]>([]);
   const [saving, setSaving] = useState(false);
-  const [note, setNote] = useState('');
+  const toast = useTransientNotice();
+  const [, setNote] = toast;
   const [error, setError] = useState('');
   useEffect(() => { setValue(defaults.all); }, [defaults.all.agent, defaults.all.model, defaults.all.effort]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { source.models().then(setModels).catch(() => setModels([])); }, [source]);
@@ -267,9 +269,9 @@ function AllBotsDefault({ source, defaults, onSaved }: { source: Source; default
       {value.agent !== '' && levels.length === 0 && <p className="faint small">{AGENTS.find(([id]) => id === value.agent)?.[1]} has no effort setting here, so it uses its own.</p>}
       <div className="bots-defaults-actions">
         <button type="button" className="btn primary" disabled={!changed || saving} onClick={save}>{saving ? 'Saving...' : 'Save default'}</button>
-        {note && <span className="faint small" role="status">{note}</span>}
       </div>
       {error && <p className="error" role="alert">{error}</p>}
+      <Toast of={toast} />
     </section>
   );
 }
@@ -331,6 +333,8 @@ function BotForm({ api, source, setup, existing, others, onDone }: { api: Deskto
   const [confirm, setConfirm] = useState<'clear' | 'delete' | 'remove' | null>(null);
   const [exported, setExported] = useState('');
   const [test, setTest] = useState<TestResult | null>(null);
+  const toast = useTransientNotice();
+  const [, say] = toast;
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   // Memory and remove actions run once at a time: a second press does nothing.
@@ -387,7 +391,8 @@ function BotForm({ api, source, setup, existing, others, onDone }: { api: Deskto
     setTesting(true); setTest(null);
     try {
       await saveSecret();
-      setTest(await api.post<TestResult>('bots/test', { kind, places: isChat(kind) ? [] : list(places) }));
+      const result = await api.post<TestResult>('bots/test', { kind, places: isChat(kind) ? [] : list(places) });
+      if (result.ok) say(result.message || 'Connected.'); else setTest(result);
     } catch (e) {
       setTest({ ok: false, message: (e as Error).message || 'The test did not finish.', recovery: 'Check that Noyce is running, then try again.' });
     } finally { setTesting(false); }
@@ -506,7 +511,8 @@ function BotForm({ api, source, setup, existing, others, onDone }: { api: Deskto
         )}
         <div className="auto-inline">
           <button type="button" className="btn" disabled={testing || (!connected && !secret.trim())} onClick={() => void runTest()}>{testing ? 'Testing...' : 'Test connection'}</button>
-          {test && <p className={test.ok ? 'bots-status bots-status-ok' : 'error'} role="status">{test.ok ? test.message : `${test.message} ${test.recovery ?? ''}`}</p>}
+          {test && <p className="error" role="alert">{`${test.message} ${test.recovery ?? ''}`}</p>}
+          <Toast of={toast} />
         </div>
       </fieldset>
 

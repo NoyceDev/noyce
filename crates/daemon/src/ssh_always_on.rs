@@ -237,7 +237,7 @@ async fn run_powershell(
     }
 }
 
-async fn run_for_platform(
+pub(crate) async fn run_for_platform(
     target: &SshTarget,
     platform: RemotePlatform,
     script: &str,
@@ -785,6 +785,8 @@ async fn cmd_finish_signin(db: &Db, request: &Value) -> Value {
     };
     record.sign_in_url = None;
     save_record(&*db.lock().await, &target.id, &record);
+    // The person set Noyce up there and signed it in: it reads Jake as this computer does.
+    crate::jake::devices::after_ssh_setup(db, &target.id);
     json!({
         "type": "ssh_always_on_finish_signin",
         "target_id": target.id,

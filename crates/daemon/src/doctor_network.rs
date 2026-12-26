@@ -98,6 +98,8 @@ pub struct Setup {
     pub usage_backup: bool,
     /// Sign-in sync is on, or still withdrawing this computer's key after it was turned off.
     pub sign_in_sync: bool,
+    /// This computer has Jake's key or asked for it, so he is kept in the account.
+    pub jake_devices: bool,
     /// Exact Claude limits are enabled.
     pub claude_limits: bool,
     /// Exact Codex limits are enabled.
@@ -157,6 +159,7 @@ pub fn read_setup(home: &Path, db: Option<&Database>) -> Setup {
         desktop_summary: signed_in && toggles.account_sync_enabled,
         usage_backup: signed_in && toggles.usage_history_sync_enabled,
         sign_in_sync: signed_in && crate::credential_sync::enabled_in(home),
+        jake_devices: signed_in && crate::jake::devices::used_in(home),
         claude_limits: crate::vendor_limits::enabled_in(&home.join("vendor-limits.json"), "claude"),
         codex_limits: crate::vendor_limits::enabled_in(&home.join("vendor-limits.json"), "codex"),
         gitlab: home.join("gitlab-forge.json").exists() || signed_in_to(db, Provider::Gitlab),
@@ -311,9 +314,21 @@ pub fn destinations(endpoints: &Endpoints, setup: &Setup) -> Vec<Destination> {
             Use::from(setup.sign_in_sync),
         ),
         entry(
+            "Jake in your account",
+            &[&supabase],
+            "Jake's conversation, memory, lists, reminders, tasks, settings, calendar and mail accounts and service sign-ins, sealed on this computer so only your devices can read them. With each change goes a proof that this computer has his key; your account keeps a hash of it. The account sees your devices and their names, which one runs him, and when and how much is written. Changes go within seconds; a second computer asks every 3 seconds, one computer alone only when something changes. Off unless this computer has Jake's key or asked for it.",
+            Use::from(setup.jake_devices),
+        ),
+        entry(
+            "Jake's projects",
+            &["the Git hosts of your recent projects"],
+            "The computer Jake lives on, and the next one, clone and fetch your most recent projects into Noyce's own folder so he can go on there. Nothing of a project goes to your account but its address. Turn it off in Settings, Jake.",
+            Use::from(setup.jake_devices),
+        ),
+        entry(
             "Remote relay",
             &[&host(&endpoints.relay)],
-            "End-to-end encrypted traffic with your phone or browser, and between the computers Jake may run on. For those it also knows which one has him, by a name made up for that.",
+            "End-to-end encrypted traffic with your phone or browser, and between your computers: Jake's steps, files and unfinished work.",
             Use::from(setup.remote),
         ),
         entry(
@@ -365,19 +380,19 @@ pub fn destinations(endpoints: &Endpoints, setup: &Setup) -> Vec<Destination> {
         entry(
             "GitHub",
             &["github.com", "api.github.com"],
-            "Pull requests and tasks through your sign-in or gh, listing and cloning repositories when you start a chat from one, and the comments and new, closed or reopened issues your agents' GitHub tool makes (each one asks first unless you allow it).",
+            "Pull requests and tasks through your sign-in or gh (the open pull requests of your projects while the Pull requests page is open, at most once a minute), listing and cloning repositories when you start a chat from one, and the comments and new, closed or reopened issues your agents' GitHub tool makes (each one asks first unless you allow it).",
             Use::OnRequest,
         ),
         entry(
             "GitLab",
             &["gitlab.com or your GitLab host"],
-            "Merge requests and pipelines, listing and cloning repositories for a new chat, and the comments and new, closed or reopened issues your agents' GitLab tool makes (each one asks first unless you allow it), with your sign-in or saved token.",
+            "Merge requests and pipelines (the open ones of your projects while the Pull requests page is open, at most once a minute), listing and cloning repositories for a new chat, and the comments and new, closed or reopened issues your agents' GitLab tool makes (each one asks first unless you allow it), with your sign-in or saved token.",
             Use::from(setup.gitlab),
         ),
         entry(
             "Bitbucket",
             &["api.bitbucket.org", "bitbucket.org"],
-            "Pull requests and pipelines, and listing and cloning repositories for a new chat, with your sign-in or saved token.",
+            "Pull requests and pipelines (the open ones of your projects while the Pull requests page is open, at most once a minute), and listing and cloning repositories for a new chat, with your sign-in or saved token.",
             Use::from(setup.bitbucket),
         ),
         entry(
@@ -584,6 +599,17 @@ mod tests {
         }
         assert_eq!(state(&on, "Usage history backup"), Use::Off);
         assert_eq!(state(&on, "Sign-in sync"), Use::Off);
+        // Jake reaches the account, and his projects their Git hosts, only where this computer
+        // takes part in him.
+        let with_jake = Setup {
+            jake_devices: true,
+            ..Setup::default()
+        };
+        let with_jake = destinations(&endpoints(), &with_jake);
+        for name in ["Jake in your account", "Jake's projects"] {
+            assert_eq!(state(&on, name), Use::Off, "{name}");
+            assert_eq!(state(&with_jake, name), Use::On, "{name}");
+        }
     }
 
     #[test]

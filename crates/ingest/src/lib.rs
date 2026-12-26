@@ -193,7 +193,7 @@ fn is_agent_log_file(agent: AgentId, path: &Path) -> bool {
                     .and_then(|s| s.to_str())
                     .is_some_and(|n| n == "transcript.jsonl")
         }
-        AgentId::OpenCode => ext.eq_ignore_ascii_case("jsonl"),
+        AgentId::OpenCode | AgentId::Acp => ext.eq_ignore_ascii_case("jsonl"),
         AgentId::GenericCli => false,
     }
 }
@@ -327,8 +327,18 @@ pub fn resolve_project(project: &Project) -> Project {
     let Some(root) = root else {
         return project.clone();
     };
-    // A project already keyed by its remote keeps that key even when the folder has none.
-    let remote = if project.has_remote_key() {
+    // A project already keyed by its remote keeps that key even when the folder has none. One with
+    // a login in its address follows the folder: a new token would otherwise split its chats. Not
+    // to another repository, as the one around a folder that was deleted.
+    let remote = if project.address() != project.canonical_key {
+        let same = |remote: &String| {
+            Project::from_origin(Some(remote), &project.repo_root, None).address()
+                == project.address()
+        };
+        remote
+            .filter(same)
+            .or_else(|| Some(project.canonical_key.clone()))
+    } else if project.has_remote_key() {
         Some(project.canonical_key.clone())
     } else {
         remote
@@ -894,6 +904,7 @@ fn ingest_file_list(
                 agy.usage_from_trajectory(db, extract_conversation_id(&path_str)),
             )),
             AgentId::OpenCode => Box::new(OpenCodeAdapter::new()),
+            AgentId::Acp => Box::new(noyce_adapters::acp::AcpAdapter::new()),
             AgentId::GenericCli => continue,
         };
 

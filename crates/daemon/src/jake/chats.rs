@@ -158,6 +158,7 @@ async fn list(db: &Arc<Mutex<Database>>, args: &Value) -> Result<String, String>
     if chats.is_empty() {
         return Ok("There is no such chat.".to_owned());
     }
+    let zone = store(db, Database::zone).await?;
     let mut out = String::new();
     for it in chats.iter().take(MOST) {
         let part = |key: &str| it[key].as_str().unwrap_or("unknown").to_owned();
@@ -165,7 +166,7 @@ async fn list(db: &Arc<Mutex<Database>>, args: &Value) -> Result<String, String>
         let at = DateTime::parse_from_rfc3339(at).map_or_else(
             |_| String::new(),
             |at| {
-                let at = at.with_timezone(&chrono::Local);
+                let at = at.with_timezone(&zone);
                 at.format(", %a %-d %b %H:%M").to_string()
             },
         );
@@ -333,13 +334,14 @@ pub(super) async fn act(
 
 /// What the app's chat screen may ask about a chat that is on another computer: to read it, write
 /// in it and stop it.
-const ASKED: [&str; 14] = [
+const ASKED: [&str; 15] = [
     "sessions",
     "chat",
     "chat_image",
     "chat_sources",
     "chat_state",
     "agent_activity",
+    "message_being_written",
     "session_changes",
     "prompt",
     "interrupt",

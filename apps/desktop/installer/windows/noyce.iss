@@ -83,6 +83,8 @@ SolidCompression=yes
 CloseApplications=force
 RestartApplications=no
 ChangesEnvironment=yes
+; Tells Windows to read icons again, so an update that changes the icon does not leave the old one on the shortcuts.
+ChangesAssociations=yes
 SetupLogging=yes
 
 [Languages]

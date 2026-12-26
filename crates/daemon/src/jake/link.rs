@@ -48,11 +48,6 @@ pub(super) fn client() -> Result<reqwest::Client, String> {
         .map_err(|_| "Noyce could not reach your account.".to_owned())
 }
 
-/// What the machines of one person share.
-pub(super) fn new_secret() -> Result<String, String> {
-    Ok(hex(&random::<32>()?))
-}
-
 /// A proof of `secret` for `what`.
 pub(super) fn proof(secret: &str, what: &str) -> String {
     let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(secret.as_bytes()) else {
@@ -136,27 +131,18 @@ impl Link {
     }
 
     /// Forgets what the other machine knows this one by.
-    pub(super) fn forget(&self) {
+    fn forget(&self) {
         let _ = std::fs::remove_file(self.pass_file());
     }
 
     /// Asks the other machine something, after both proved that they know `secret`.
     pub(super) async fn ask(&self, secret: &str, request: Value) -> Result<Value, String> {
-        self.asks(secret, request, true).await
-    }
-
-    /// Asks a machine that may not know `secret` yet.
-    pub(super) async fn invite(&self, secret: &str, request: Value) -> Result<Value, String> {
-        self.asks(secret, request, false).await
-    }
-
-    async fn asks(&self, secret: &str, request: Value, member: bool) -> Result<Value, String> {
         let mut line = self.line.lock().await;
         let mut open = match line.take().filter(|it| it.used.elapsed() < FRESH) {
             Some(open) => open,
             None => self.open().await?,
         };
-        if member && !open.met {
+        if !open.met {
             self.meet(&mut open, secret).await?;
         }
         let reply = tokio::time::timeout(ANSWER, open.ask(secret, request)).await;
@@ -221,6 +207,9 @@ impl Link {
         let until = Instant::now() + ADMIT;
         let kept = std::fs::read(self.pass_file()).ok();
         let mut pass: Option<Pass> = kept.and_then(|it| serde_json::from_slice(&it).ok());
+        // What the person has to compare at the other machine, once a device was lost.
+        let mut code = None;
+        let mut asked = false;
         loop {
             if let Some(known) = &pass {
                 let query = format!(
@@ -232,6 +221,10 @@ impl Link {
                     Some(row) if row["revoked"] == true => pass = None,
                     Some(row) if row["state"] == "approved" && row["offer"].is_object() => {
                         return Ok((known.clone(), row["offer"].clone()));
+                    }
+                    Some(_) if !asked => {
+                        asked = true;
+                        code = self.vouch(client, auth, known).await;
                     }
                     Some(_) => {}
                     None => pass = None,
@@ -246,12 +239,53 @@ impl Link {
                 self.request(client, auth, &new).await?;
                 self.keep(&new)?;
                 pass = Some(new);
+                asked = false;
             }
             if Instant::now() > until {
-                return Err(self.away());
+                return Err(code.map_or_else(
+                    || self.away(),
+                    |code| {
+                        format!(
+                            "{} has not let this computer in yet. Say yes there, in Settings > Devices. The code to compare is {code}.",
+                            self.name
+                        )
+                    },
+                ));
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
+    }
+
+    /// After a device was lost the other machine waits for a yes. This one says it itself when it
+    /// is one of Jake's devices. Answers the code the person compares there when that does not
+    /// count.
+    async fn vouch(
+        &self,
+        client: &reqwest::Client,
+        auth: &CloudAuth,
+        pass: &Pass,
+    ) -> Option<String> {
+        use crate::account_devices::lost::{Entry, entry};
+        let key = RemoteKeyPair::from_private(pass.private).public_key_hex();
+        let entry = entry(client, auth, &self.desktop, &pass.request, &key).await;
+        let Entry::Asks { own, code } = entry else {
+            return None;
+        };
+        if let Some(own) = own {
+            let sent = client
+                .patch(format!(
+                    "{}/rest/v1/spawnt_device_requests?user_id=eq.{}&desktop_id=eq.{}&id=eq.{}",
+                    auth.base_url, auth.user_id, self.desktop, pass.request
+                ))
+                .header("apikey", &auth.public_key)
+                .bearer_auth(&auth.access_token)
+                .json(&json!({"vouch": own}))
+                .timeout(Duration::from_secs(10))
+                .send()
+                .await;
+            drop(sent);
+        }
+        Some(code)
     }
 
     async fn request(

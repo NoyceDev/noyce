@@ -6,6 +6,7 @@ import type { Cost, Insights as Data, ProviderLimits, Range, Source } from '../d
 import { compact, costTotal, money, unpricedNote, usedTone, when } from '../ui/format';
 import { Segmented } from './Settings';
 import { LoadingState, SkInsights, SkLimits } from '../ui/Skeleton';
+import { EmptyState } from '../ui/Primitives';
 import { SpendingRules } from './automations/SpendingRules';
 import { useDataChanged } from '../data/changes';
 
@@ -58,7 +59,7 @@ function Limits({ limits, error, onRetry, onOpenLimitsSettings, children }: { li
           ))}
         </section>
       ))}
-      {limits?.length === 0 && <p className="faint small">No limit readings are available.</p>}
+      {limits?.length === 0 && <EmptyState size="inline" title="No limit readings are available." />}
       {limits && limits.length > 0 && <p className="faint small">Run-out times are estimates at your current pace.</p>}
       {children}
     </aside>
@@ -83,6 +84,8 @@ export function Insights({ source, limits, limitsError, onRetryLimits, onOpenLim
   const [reload, setReload] = useState(0);
 
   const [span, setSpan] = useState<Span>('6m');
+  const used = data ? data.tokens > 0 || data.agents.length > 0 : false;
+  const ever = data?.days.some((d) => d.tokens > 0) ?? false;
   const shown = useMemo(() => (data ? heatSlice(data.days, span) : []), [data, span]);
 
   useEffect(() => {
@@ -115,15 +118,17 @@ export function Insights({ source, limits, limitsError, onRetryLimits, onOpenLim
           onRetry={() => setReload((n) => n + 1)}
           skeleton={<SkInsights />}
         />
-        {data && (
+        {data && !used && <EmptyState title={ever ? 'No usage in this period' : 'No usage yet'} reason={ever ? 'Choose a longer period to see earlier work.' : 'Tokens, cost and activity show here after an agent answers in a chat.'}
+          action={ever ? undefined : <a className="btn primary" href="#/home">New chat</a>} />}
+        {data && (used || ever) && (
           <>
-            <p className="summary">
+            {used && <p className="summary">
               {RANGE_TEXT[range]} your agents used <b>{compact(data.tokens)} tokens</b>
               {data.costUsd == null
                 ? <>. Their cost is not known, because none of it has a known price</>
                 : <>, worth <b><Spend cost={data} /></b> at API prices</>}
               {data.cacheSavedUsd > 0 && <>. Caching saved another <b>{money(data.cacheSavedUsd, 'estimated')}</b></>}.
-            </p>
+            </p>}
 
             {data.days.length > 0 && (
               <section aria-label="Activity" className="heat-wrap">
@@ -143,13 +148,12 @@ export function Insights({ source, limits, limitsError, onRetryLimits, onOpenLim
               </section>
             )}
 
-            <section aria-label="By agent">
+            {used && <section aria-label="By agent">
               <h2>By agent</h2>
               <div className="table-scroll" tabIndex={0}>
               <table className="table">
                 <thead><tr><th scope="col">Agent</th><th scope="col">Spend at API prices</th><th scope="col">Your plan</th><th scope="col">Value</th></tr></thead>
                 <tbody>
-                  {data.agents.length === 0 && <tr><td colSpan={4} className="faint">No agent usage in this period.</td></tr>}
                   {data.agents.map((a) => (
                     <tr key={a.name}><td>{a.name}</td><td><Spend cost={a} /></td><td>{a.planUsd ? `$${Math.round(a.planUsd)}/mo` : 'Not set'}</td><td>{a.multiplier ? `${a.multiplier < 10 ? a.multiplier.toFixed(1) : Math.round(a.multiplier)}x your plan` : '-'}</td></tr>
                   ))}
@@ -157,7 +161,7 @@ export function Insights({ source, limits, limitsError, onRetryLimits, onOpenLim
               </table>
               </div>
               <p className="faint small">Plan is the monthly price you set, whatever period is shown. Value compares API prices with the share of your plan for that period. Set your plan prices in Settings, Advanced.</p>
-            </section>
+            </section>}
 
             {data.projects.length > 0 && (
               <section aria-label="Projects">

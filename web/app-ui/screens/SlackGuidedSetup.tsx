@@ -14,6 +14,8 @@ import {
   validateSlackBotToken,
   type SlackSettingsState,
 } from '../ui/slack-helpers';
+import { useTransientNotice } from '../ui/live';
+import { Toast } from '../ui/Toast';
 
 type Setup = {
   slack: {
@@ -50,6 +52,8 @@ export function SlackGuidedSetup({
   const [busy, setBusy] = useState<'' | 'bot' | 'app' | 'test'>('');
   const [botNote, setBotNote] = useState<Note | null>(null);
   const [appNote, setAppNote] = useState<Note | null>(null);
+  const toast = useTransientNotice();
+  const [, say] = toast;
   const [copyNote, setCopyNote] = useState<Note | null>(null);
   const [checks, setChecks] = useState<Note[] | null>(null);
 
@@ -85,7 +89,7 @@ export function SlackGuidedSetup({
       const saved = await api.post<SlackSettingsState>('settings/slack', { ...settings, mode: 'bot_token', enabled: true, secret: botToken.trim() });
       onSaved(saved);
       setBotToken('');
-      setBotNote({ ok: true, text: 'Bot token saved in this computer\'s credential store.' });
+      say('Bot token saved in this computer\'s credential store.');
       void refresh();
     } catch (err) {
       setBotNote({ ok: false, text: explainServiceError(err, 'Slack', 'Noyce could not save the bot token. Try again.').text });
@@ -101,7 +105,7 @@ export function SlackGuidedSetup({
     try {
       await api.post('bots/secret', { name: 'slack_app', value: appToken.trim() });
       setAppToken('');
-      setAppNote({ ok: true, text: 'App-level token saved in this computer\'s credential store.' });
+      say('App-level token saved in this computer\'s credential store.');
       void refresh();
     } catch (err) {
       setAppNote({ ok: false, text: explainServiceError(err, 'Slack', 'Noyce could not save the app-level token. Try again.').text });
@@ -143,6 +147,7 @@ export function SlackGuidedSetup({
             Noyce uses a Slack app that you own, so messages go straight between Slack and this computer. Four steps, about two minutes.
           </p>
           {setupError && <p className="error" role="alert">{setupError}</p>}
+          <Toast of={toast} />
           <ol className="guide-steps">
             <Step n={1} title="Create the app from a manifest" done={botSaved && appSaved}>
               <p className="set-desc">Open Slack, pick your workspace, check what Noyce filled in, and choose Create.</p>

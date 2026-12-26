@@ -190,7 +190,7 @@ pub struct BriefItemRow {
 
 /// Applies schema v25: Jake's events, tasks, steps and outbox.
 pub(crate) fn migrate_v25(conn: &mut Connection) -> Result<(), Error> {
-    let tx = conn.transaction()?;
+    let tx = conn.savepoint()?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS jake_event (
             id INTEGER PRIMARY KEY,
@@ -293,7 +293,7 @@ pub(crate) fn migrate_v28(conn: &mut Connection) -> Result<(), Error> {
         [],
         |row| row.get(0),
     )?;
-    let tx = conn.transaction()?;
+    let tx = conn.savepoint()?;
     if !has {
         tx.execute_batch("ALTER TABLE jake_task ADD COLUMN wanted_json TEXT;")?;
     }
@@ -313,7 +313,7 @@ pub(crate) fn migrate_v30(conn: &mut Connection) -> Result<(), Error> {
         [],
         |row| row.get(0),
     )?;
-    let tx = conn.transaction()?;
+    let tx = conn.savepoint()?;
     if !has {
         tx.execute_batch(
             "ALTER TABLE jake_step ADD COLUMN place INTEGER;
@@ -1095,7 +1095,7 @@ mod tests {
                 r.get(0)
             })
             .unwrap();
-        assert_eq!(version, 30);
+        assert_eq!(version, 34);
         drop(db);
         // What he works on is still there after a restart.
         let again = Database::open(&path).unwrap();

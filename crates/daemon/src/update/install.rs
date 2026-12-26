@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use noyce_core::update::{HeldUpdate, UpdateMethod, verify_sha256_hex};
 use noyce_platform::app_update::{DebAnswer, Install, InstallKind, Swapped, Unpacked, install_deb};
+use noyce_store::{Copies, DatabaseCopy, DatabaseNow};
 
 use super::{current_method, fetch_release, plain, remember, updates_dir};
 
@@ -89,21 +90,51 @@ pub async fn run(job: Job) -> bool {
             return false;
         }
     };
-    if started(&install, &job).await {
-        if let Some(swapped) = swapped {
-            swapped.finish();
+    let copies = Copies::of(&noyce_platform::default_db_path());
+    copies.forget_now();
+    // Now, because the older version may not know about copies.
+    let had = if going_back {
+        let (copies, version) = (copies.clone(), job.version.clone());
+        with_database(move || copies.go_back_if_asked(&version)).await
+    } else {
+        None
+    };
+    let why = match started(&install, &job, &copies).await {
+        Ok(()) => {
+            if let Some(swapped) = swapped {
+                swapped.finish();
+            }
+            return true;
         }
-        return true;
-    }
-    tracing::error!(version = %job.version, "the new version did not start; putting the old one back");
+        Err(why) => why,
+    };
+    tracing::error!(version = %job.version, %why, "the new version did not start; putting the old one back");
     let stopping = install.clone();
     let _ = tokio::task::spawn_blocking(move || stopping.stop()).await;
-    hold(&job.version, Some("it did not start".into())).await;
+    if let Some(had) = had {
+        with_database(move || copies.go_back(&had).map(Some)).await;
+    }
+    hold(&job.version, Some(why)).await;
     if let Err(error) = put_back(&install, &job, swapped).await {
         tracing::error!(%error, "could not put the old version back");
     }
     reopen();
     false
+}
+
+/// Goes back to a copy of the chats, and answers what holds the ones until then. When it does not
+/// work the chats stay as they are, and Noyce says so in Settings.
+async fn with_database(
+    work: impl FnOnce() -> Result<Option<String>, noyce_store::Error> + Send + 'static,
+) -> Option<String> {
+    match tokio::task::spawn_blocking(work).await {
+        Ok(Ok(had)) => had,
+        Ok(Err(error)) => {
+            tracing::error!(%error, "could not go back to the copy of the database");
+            None
+        }
+        Err(_) => None,
+    }
 }
 
 fn say(line: &str) {
@@ -240,22 +271,37 @@ fn has_started(version: &str) -> bool {
         .is_some_and(|it| it["version"] == version)
 }
 
-async fn started(install: &Install, job: &Job) -> bool {
-    let Ok(mut child) = install.open(job.quitting) else {
-        return false;
-    };
-    let deadline = tokio::time::Instant::now() + START_LIMIT;
+/// Waits until the new version says that it started, or answers why it did not.
+async fn started(install: &Install, job: &Job, copies: &Copies) -> Result<(), String> {
+    const SILENT: &str = "it did not start";
+    let mut child = install.open(job.quitting).map_err(|_| SILENT)?;
+    let mut deadline = tokio::time::Instant::now() + START_LIMIT;
     while tokio::time::Instant::now() < deadline {
         if has_started(&job.version) {
-            return true;
+            return Ok(());
+        }
+        match copies.now() {
+            // It copies the chats or changes how they are stored. That takes longer the more
+            // there are, and must not be mistaken for a version that does not start.
+            Some(DatabaseNow::Working(pid))
+                if noyce_platform::process_start_time(pid).is_some() =>
+            {
+                deadline = tokio::time::Instant::now() + START_LIMIT;
+            }
+            Some(DatabaseNow::Stopped(why)) => return Err(why),
+            _ => {}
         }
         if child.try_wait().ok().flatten().is_some() {
             // It may have said so just before it closed.
-            return has_started(&job.version);
+            return if has_started(&job.version) {
+                Ok(())
+            } else {
+                Err(SILENT.into())
+            };
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
-    false
+    Err(SILENT.into())
 }
 
 async fn put_back(install: &Install, job: &Job, swapped: Option<Swapped>) -> Result<(), String> {
@@ -323,11 +369,15 @@ pub(crate) async fn run_manager() -> Result<String, String> {
     })
 }
 
-/// `noyce update`: replaces the command itself. With `back` the version before returns.
+/// `noyce update`: replaces the command itself. With `back` the version before returns, and
+/// `with_copy` answers whether the chats go back to the copy that fits it as well.
 ///
 /// # Errors
 /// Returns what went wrong, in words for the person; the installed version is then unchanged.
-pub async fn update_command(back: bool) -> Result<String, String> {
+pub async fn update_command(
+    back: bool,
+    with_copy: impl FnOnce(&DatabaseCopy) -> bool,
+) -> Result<String, String> {
     let current = env!("CARGO_PKG_VERSION");
     let method = current_method();
     match method {
@@ -350,11 +400,19 @@ pub async fn update_command(back: bool) -> Result<String, String> {
         ));
     }
     let memory = remember(|memory| memory.runs(current)).await;
+    let copies = Copies::of(&noyce_platform::default_db_path());
+    let mut chosen = None;
     let (version, package) = if back {
         let version = memory
             .back_from(current)
             .ok_or("There is no earlier version to go back to.")?
             .to_owned();
+        if let Some(copy) = copies.fitting(&version).filter(with_copy) {
+            // Held until the end: Noyce must not start in the middle.
+            let alone = crate::DaemonLock::hold(0)
+                .map_err(|_| "Noyce is running. Quit it, then run this again.")?;
+            chosen = Some((copy, alone));
+        }
         let (package, _) = fetch_release(&version, install.kind).await?;
         (version, package)
     } else {
@@ -391,7 +449,20 @@ pub async fn update_command(back: bool) -> Result<String, String> {
         .finish();
     super::remove_old_downloads(&updates_dir(), &[]).await;
     remember(|memory| memory.runs(&version)).await;
+    let chats = match &chosen {
+        None => "",
+        Some((copy, _)) => match copies.go_back(&copy.name) {
+            Ok(_) => {
+                " Your chats are back at the copy from before the update; what you had until now is kept beside it."
+            }
+            Err(error) => {
+                return Err(format!(
+                    "Noyce is now {version}, but your chats stayed as they are. {error}"
+                ));
+            }
+        },
+    };
     Ok(format!(
-        "Noyce is now {version} (was {current}). If Noyce is running, stop it and start it again. To return: noyce update --back"
+        "Noyce is now {version} (was {current}).{chats} If Noyce is running, stop it and start it again. To return: noyce update --back"
     ))
 }

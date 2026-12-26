@@ -11,7 +11,7 @@ use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse as _, Response};
 use chrono::{Duration, Local, NaiveDate};
 use noyce_core::jake::{OutboxState, TaskStatus, TrustedAction, event_line};
-use noyce_store::{Database, OutboxRow};
+use noyce_store::{Database, OutboxRow, Zone};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -330,7 +330,13 @@ fn a_calendar_is_read_with_its_repeats_and_changes() {
         BEGIN:VEVENT\r\nUID:e\r\nDTSTART:20261224T160000\r\nSTATUS:CANCELLED\r\nSUMMARY:Off\r\nEND:VEVENT\r\n\
         END:VCALENDAR\r\n";
     let from = midnight(day("2026-12-24"));
-    let mut all = read_events(text, "kim@acme.dev", from, from + Duration::days(2));
+    let mut all = read_events(
+        text,
+        "kim@acme.dev",
+        from,
+        from + Duration::days(2),
+        Zone::Here,
+    );
     all.sort_by_key(|it| (it.start, it.title.clone()));
     let lines: Vec<String> = all.iter().map(event_line).collect();
     assert_eq!(
@@ -342,18 +348,21 @@ fn a_calendar_is_read_with_its_repeats_and_changes() {
         ]
     );
     assert!(!all[0].busy && all[1].busy);
-    assert!(read_events("no calendar", "", from, from).is_empty());
+    assert!(read_events("no calendar", "", from, from, Zone::Here).is_empty());
 }
 
 #[test]
 fn a_time_with_a_zone_is_said_in_the_persons_own() {
     let text = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:z\r\nDTSTART;TZID=America/New_York:20261224T090000\r\nDTEND;TZID=America/New_York:20261224T100000\r\nSUMMARY:Call\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
     let from = midnight(day("2026-12-23"));
-    let all = read_events(text, "", from, from + Duration::days(3));
+    let start = |zone: Zone| read_events(text, "", from, from + Duration::days(3), zone)[0].start;
     let utc = "2026-12-24T14:00:00Z"
         .parse::<chrono::DateTime<chrono::Utc>>()
         .unwrap();
-    assert_eq!(all[0].start, utc.with_timezone(&Local).naive_local());
+    assert_eq!(start(Zone::Here), utc.with_timezone(&Local).naive_local());
+    // The person's, not the one of the computer Jake runs on.
+    let karachi = Zone::named("Asia/Karachi").unwrap();
+    assert_eq!(start(karachi), "2026-12-24T19:00:00".parse().unwrap());
 }
 
 #[test]
@@ -365,12 +374,12 @@ fn what_repeats_every_hour_and_what_lasts_over_a_clock_change() {
     };
     let from = midnight(day("2026-12-24"));
     let hourly = one("DTSTART:20250106T000000\r\nDURATION:PT5M\r\nRRULE:FREQ=HOURLY");
-    let all = read_events(&hourly, "", from, from + Duration::days(1));
+    let all = read_events(&hourly, "", from, from + Duration::days(1), Zone::Here);
     assert_eq!(all.len(), 24);
     // Two hours of a night in which New York loses one.
     let night = one("DTSTART;TZID=America/New_York:20270314T013000\r\nDURATION:PT2H");
     let from = midnight(day("2027-03-13"));
-    let all = read_events(&night, "", from, from + Duration::days(3));
+    let all = read_events(&night, "", from, from + Duration::days(3), Zone::Here);
     let utc = "2027-03-14T08:30:00Z".parse::<chrono::DateTime<chrono::Utc>>();
     assert_eq!(all[0].end, utc.unwrap().with_timezone(&Local).naive_local());
     let zone = "America/New_York"
@@ -708,6 +717,56 @@ async fn mail_is_read_without_a_trace_and_answered_after_a_yes() {
     copy.await.expect("a copy is in Sent");
     let task = it.db.lock().await.jake_task(&task).unwrap().unwrap();
     assert_eq!(task.status, TaskStatus::Published);
+}
+
+#[test]
+fn mail_sent_by_a_machine_is_known_by_how_it_was_sent() {
+    let personal = |headers: &str| {
+        let text = format!("{headers}\r\nSubject: Hi\r\n\r\n");
+        let mail = mail_parser::MessageParser::default().parse(text.as_bytes());
+        super::mail::is_personal(&mail.unwrap())
+    };
+    let sam = "From: Sam Lee <sam@acme.dev>";
+    let shop = "From: Shop <support@shop.example>";
+    assert!(personal(sam));
+    assert!(personal(shop), "somebody there may have written");
+    for own in [
+        "Return-Path: <sam@acme.dev>",
+        "Return-Path: <SRS0=x1=ab=acme.dev=sam@forward.example>",
+        "Reply-To: Sam <sam@home.example>",
+        "Auto-Submitted: no",
+    ] {
+        assert!(personal(&format!("{own}\r\n{sam}")), "{own}");
+    }
+    for machine in [
+        "Feedback-ID: 1.eu-west-1.x:Sender",
+        "Return-Path: <bounces+12-ab=kim=acme.dev@mail.shop.example>",
+        "Return-Path: <>",
+        "Reply-To: no-reply@shop.example",
+        "List-Post: <mailto:all@shop.example>",
+        "X-Auto-Response-Suppress: All",
+        "Precedence: bulk",
+        "Auto-Submitted: auto-generated",
+    ] {
+        assert!(!personal(&format!("{machine}\r\n{shop}")), "{machine}");
+    }
+}
+
+/// Whole sets of headers in the forms that common senders use. Names, addresses and ids are made up.
+#[test]
+fn whole_mails_of_machines_and_of_people_are_told_apart() {
+    let mails = include_str!("../../../../fixtures/jake/mail-headers.txt");
+    let mut told = (0, 0);
+    for mail in mails.split("\n=== ").skip(1) {
+        let (title, headers) = mail.split_once('\n').unwrap();
+        let (who, about) = title.split_once(": ").unwrap();
+        let text = format!("{}\r\n\r\n", headers.trim().replace('\n', "\r\n"));
+        let mail = mail_parser::MessageParser::default().parse(text.as_bytes());
+        let personal = super::mail::is_personal(&mail.unwrap());
+        assert_eq!(personal, who == "person", "{about}");
+        if personal { told.0 += 1 } else { told.1 += 1 }
+    }
+    assert_eq!(told, (5, 11));
 }
 
 #[tokio::test]

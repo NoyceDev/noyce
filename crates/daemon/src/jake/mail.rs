@@ -166,7 +166,7 @@ fn query(it: &Search) -> String {
     }
 }
 
-const HEADS: &str = "(UID INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE LIST-ID LIST-UNSUBSCRIBE PRECEDENCE AUTO-SUBMITTED)])";
+const HEADS: &str = "(UID INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM REPLY-TO SUBJECT DATE RETURN-PATH LIST-ID LIST-UNSUBSCRIBE LIST-POST PRECEDENCE AUTO-SUBMITTED X-AUTO-RESPONSE-SUPPRESS FEEDBACK-ID)])";
 
 /// Mails that fit, newest first.
 pub(super) async fn list(
@@ -269,14 +269,6 @@ fn head(it: &Fetch, archived: bool, numbering: u32) -> Option<Head> {
     let mail = MessageParser::default().parse(bytes)?;
     let sender = mail.from().and_then(Address::first);
     let address = sender.and_then(|it| it.address()).unwrap_or_default();
-    let has = |name: &str| {
-        mail.header_raw(name.to_owned())
-            .map(|it| it.trim().to_lowercase())
-    };
-    let bulk = has("List-Id").is_some()
-        || has("List-Unsubscribe").is_some()
-        || has("Precedence").is_some_and(|it| ["bulk", "list", "junk"].contains(&it.as_str()))
-        || has("Auto-Submitted").is_some_and(|it| it != "no");
     Some(Head {
         uid: it.uid?,
         numbering,
@@ -287,8 +279,42 @@ fn head(it: &Fetch, archived: bool, numbering: u32) -> Option<Head> {
         address: address.to_owned(),
         subject: mail.subject().unwrap_or("(no subject)").to_owned(),
         at: it.internal_date().map(|it| it.to_utc()),
-        person: from_a_person(address, bulk),
+        person: is_personal(&mail),
     })
+}
+
+/// Whether a person wrote it, by what its headers say about how it was sent.
+pub(super) fn is_personal(mail: &mail_parser::Message<'_>) -> bool {
+    let has = |name: &str| {
+        mail.header_raw(name.to_owned())
+            .map(|it| it.trim().to_lowercase())
+    };
+    let named = [
+        "List-Id",
+        "List-Unsubscribe",
+        "List-Post",
+        // Senders of bulk mail are told about complaints by it.
+        "Feedback-ID",
+        "X-Auto-Response-Suppress",
+    ];
+    let bulk = named.iter().any(|it| has(it).is_some())
+        || has("Precedence").is_some_and(|it| ["bulk", "list", "junk"].contains(&it.as_str()))
+        || has("Auto-Submitted").is_some_and(|it| it != "no");
+    let first = |it: Option<&Address<'_>>| {
+        let address = it.and_then(Address::first)?.address()?;
+        Some(address.to_owned())
+    };
+    let from = first(mail.from()).unwrap_or_default();
+    // Mail that cannot be delivered goes back to a machine, or to nobody, when a machine sent it.
+    let back = has("Return-Path").map(|it| it.trim_matches(['<', '>']).to_owned());
+    // Some name the machine in the address, others only in its domain.
+    let bounces = back.as_deref().is_some_and(|it| {
+        let mut words = it.split(|it: char| !it.is_alphanumeric());
+        words.any(|it| it == "bounce" || it == "bounces")
+    });
+    let others = [first(mail.reply_to()), back];
+    from_a_person(&from, bulk || bounces)
+        && others.iter().flatten().all(|it| from_a_person(it, false))
 }
 
 fn one(name: Option<&str>, address: Option<&str>) -> String {

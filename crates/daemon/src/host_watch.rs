@@ -94,7 +94,8 @@ pub(crate) async fn poll(db: &Arc<Mutex<Database>>) {
         }
         // Claude Code asking about Noyce's own attachments folder (never any other folder).
         if blocker == Some(SetupBlocker::Setup)
-            && crate::session_setup::answer_attachment_folder(record).await
+            && (crate::session_setup::answer_attachment_folder(record).await
+                || crate::session_setup::skip_hooks_for_jake(record).await)
         {
             continue;
         }

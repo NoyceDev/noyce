@@ -1,8 +1,13 @@
 import { useEffect, useId, useState, type ReactNode } from 'react';
 import type { Source } from '../data/source';
 import { Confirm } from './Confirm';
+import { Icon } from './Icon';
+import { EmptyState } from './Primitives';
+import { LoadError } from './Skeleton';
 import { formatElapsedSeconds } from './live-activity';
 import { agentName } from './format';
+import { useTransientNotice } from './live';
+import { Toast } from './Toast';
 
 type Task = { id: string; label: string; state: string; elapsed_seconds: number | null; trust: string };
 type RunningChat = { session_id: string; agent: string; title?: string | null; busy?: boolean; place?: string; place_name?: string;
@@ -187,6 +192,8 @@ export function Running({ source, onOpenChat }: { source: Source; onOpenChat?: (
   const [refresh, setRefresh] = useState(0);
   const [stopping, setStopping] = useState<{ list: Container[]; name: string } | null>(null);
   const [notice, setNotice] = useState('');
+  const toast = useTransientNotice();
+  const [, say] = toast;
   useEffect(() => {
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
@@ -222,7 +229,7 @@ export function Running({ source, onOpenChat }: { source: Source; onOpenChat?: (
         const reply = await source.command({ type: 'running_container_stop', id: container.id, engine: container.engine ?? '' }, 'running_container_stop', 30000);
         if (reply.type === 'error') throw new Error(typeof reply.message === 'string' ? reply.message : 'Docker did not stop the container.');
       }
-      setNotice(`Stopped ${name}.`);
+      say(`Stopped ${name}.`);
     } catch (cause) {
       setNotice(cause instanceof Error ? cause.message : 'Docker did not stop the container.');
     }
@@ -242,8 +249,9 @@ export function Running({ source, onOpenChat }: { source: Source; onOpenChat?: (
             <p className="set-desc">Chats at work, containers and pods, wherever they run.</p></div>
           <button type="button" className="btn outline" onClick={() => setRefresh(n => n + 1)}>Refresh</button>
         </div>
-        {notice && <p role="status" className="small">{notice}</p>}
-        {error && <p role="status">{error}{(chats || places) && ' Showing the last snapshot.'}</p>}
+        {notice && <p role="alert" className="error small">{notice}</p>}
+        <Toast of={toast} />
+        {error && (chats || places ? <p role="status">{error} Showing the last snapshot.</p> : <LoadError what="what is running" reason={error} onRetry={() => setRefresh(n => n + 1)} />)}
         {shown.map(place => <section key={place.key} className="run-place" aria-labelledby={`run-${place.key}`}>
           <h2 id={`run-${place.key}`}>{place.name}{place.checkedAt && <span className="faint small-inline"> last read <time dateTime={place.checkedAt}>{checkedAt(place.checkedAt)}</time></span>}</h2>
           <ul className="run-items">
@@ -257,7 +265,8 @@ export function Running({ source, onOpenChat }: { source: Source; onOpenChat?: (
         </section>)}
         {chats === null && !error && <p role="status" className="faint">Checking what is running...</p>}
         {chats !== null && places === null && !error && <p role="status" className="faint small">Checking containers...</p>}
-        {loaded && shown.length === 0 && <p className="faint">{source.kind === 'account' ? 'No running chats. A chat you do not show on your phone is not listed.' : 'Nothing is running.'}</p>}
+        {loaded && shown.length === 0 && <EmptyState size="fill" icon={<Icon name="running" size={28} />} title="Nothing is running"
+          reason={source.kind === 'account' ? 'A chat you do not show on your phone is not listed.' : 'Chats show here while an agent works, and so do your containers and pods.'} action={<a className="btn primary" href="#/home">New chat</a>} />}
         {unchecked.length > 0 && <details className="run-unchecked">
           <summary className="faint small">Not checked</summary>
           {unchecked.map(text => <p key={text} className="faint small">{text}</p>)}

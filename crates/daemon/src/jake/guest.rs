@@ -12,7 +12,7 @@ use crate::worktree_session::{self as worktrees, WorktreeRecord};
 use crate::wsl_launch::Refusal;
 use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
-use noyce_core::jake::{PickPolicy, WaitReason, may_start_step};
+use noyce_core::jake::{LoadSnapshot, PickPolicy, WaitReason, may_start_step};
 use noyce_core::quota::workspace_origin;
 use noyce_core::redact::strip_bypass_flags;
 use noyce_pty::mcp_servers::main_checkout;
@@ -210,7 +210,7 @@ pub(super) async fn answer(
     match ask {
         Ask::Check(who) => {
             let repo = repo(db, &who.project, &who.project_name).await?;
-            check(db, host, &who, &repo).await
+            check(db, host, None, &who, &repo).await
         }
         Ask::Start(order) => start(db, on, *order).await,
         Ask::Look { id } => match find(db, &id).await? {
@@ -286,15 +286,26 @@ pub(super) fn told_of(name: &str, why: &str) -> String {
     }
 }
 
-/// Who of `who` can do it here now.
+/// Who of `who` can do it now on this computer, or on the SSH machine `on`.
 pub(super) async fn check(
     db: &Arc<Mutex<Database>>,
     host: &Host,
+    on: Option<&str>,
     who: &Who,
     repo: &Path,
 ) -> Result<Said, String> {
-    let (settings, quotas) = store(db, |db| {
-        Ok((db.jake_settings()?, db.get_latest_quota_snapshots()?))
+    let machine = on.map(str::to_owned);
+    let (settings, quotas, running) = store(db, move |db| {
+        let all = runs::load(db).unwrap_or_default();
+        // Every machine has its own room.
+        let there = |it: &&AutomationRun| it.request.machine_id == machine;
+        let guests = all.iter().filter(|it| is_guest(it) && it.status.active());
+        let running = guests.filter(there);
+        Ok((
+            db.jake_settings()?,
+            db.get_latest_quota_snapshots()?,
+            u8::try_from(running.count()).unwrap_or(u8::MAX),
+        ))
     })
     .await?;
     let (mut able, mut missing) = (Vec::new(), None);
@@ -310,7 +321,10 @@ pub(super) async fn check(
     }
     let look = Arc::clone(&host.look);
     let load = tokio::task::spawn_blocking(move || look().load);
-    let load = load.await.map_err(|error| error.to_string())?;
+    let load = LoadSnapshot {
+        running_steps: running,
+        ..load.await.map_err(|error| error.to_string())?
+    };
     // Somebody asked for it, so the person at this computer is the one who waits for it.
     if let Err(reason) = may_start_step(&load, &settings, true) {
         return Ok(Said::Wait { reason });

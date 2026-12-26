@@ -589,7 +589,10 @@ async fn start_agent(
         })
         .await
         .map_err(|_| "Could not prepare the plugin agent.".to_owned())??;
-        let record = noyce_pty::launch_generic_session(&run.session_id, cwd, &launch)
+        if launch.acp.is_some() {
+            return Err(crate::api::generic_cli::ACP_NEEDS_A_CHAT.to_owned());
+        }
+        let record = noyce_pty::launch_generic_session(&run.session_id, cwd, &launch, None)
             .await
             .map_err(|error| error.to_string())?;
         (record, "generic-cli".to_owned(), None)
@@ -2816,6 +2819,7 @@ mod tests {
                 at: chrono::Utc::now().to_rfc3339(),
                 resumed: false,
                 resume_error: None,
+                at_start: false,
             },
         );
         finish_unreadable_exit(&mut ok_run);

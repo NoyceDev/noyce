@@ -4,21 +4,28 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Connection } from '../data/source';
 
-/** Repeated notices restart their lifetime; reduced motion changes only the visual transition. */
-export function useTransientNotice(): [string, (text: string) => void, boolean] {
-  const [notice, setNotice] = useState<{ text: string } | null>(null);
+export type NoticeAction = { label: string; run: () => void };
+export type ShowNotice = (text: string, action?: NoticeAction) => void;
+
+/** A message that goes away by itself, drawn by `Toast`. Repeated notices restart their lifetime;
+    reduced motion changes only the visual transition. One with a button gives time to press it.
+    Where problems come in too, `isProblem` tells them apart: those stay until dismissed. */
+export function useTransientNotice(isProblem?: (text: string) => boolean): [string, ShowNotice, boolean, NoticeAction | undefined, boolean] {
+  const [notice, setNotice] = useState<{ text: string; action?: NoticeAction } | null>(null);
   const [fading, setFading] = useState(false);
-  const show = useCallback((text: string) => {
+  const show = useCallback((text: string, action?: NoticeAction) => {
     setFading(false);
-    setNotice(text ? { text } : null);
+    setNotice(text ? { text, action } : null);
   }, []);
+  const problem = Boolean(notice && isProblem?.(notice.text));
   useEffect(() => {
-    if (!notice) return;
-    const fade = window.setTimeout(() => setFading(true), 4500);
-    const clear = window.setTimeout(() => setNotice(null), 5000);
+    if (!notice || problem) return;
+    const stay = notice.action ? 15000 : 5000;
+    const fade = window.setTimeout(() => setFading(true), stay - 500);
+    const clear = window.setTimeout(() => setNotice(null), stay);
     return () => { window.clearTimeout(fade); window.clearTimeout(clear); };
-  }, [notice]);
-  return [notice?.text ?? '', show, fading];
+  }, [notice, problem]);
+  return [notice?.text ?? '', show, fading, notice?.action, problem];
 }
 
 /** Remote reconnects keep the same Source instance; one-shot loads must observe link changes too. */

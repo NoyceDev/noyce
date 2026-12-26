@@ -2,12 +2,15 @@
 
 use noyce_core::jake::{
     BriefKind, DUE, EventKind, EventSource, JakeAction, JakeEvent, JakeSettings, LOOK, ProjectRepo,
-    Seen, TOO_OLD, TaskStatus, Template, WAITS, branch_for, decide, map_project,
+    Seen, TOO_OLD, TaskStatus, Template, TrustedAction, WAITS, branch_for, decide, map_project,
 };
 use noyce_store::{Database, Error, JakeTask};
 use std::collections::HashSet;
 
 type Time = chrono::DateTime<chrono::Utc>;
+
+/// Longer than a source takes to answer.
+const OPENED: chrono::Duration = chrono::Duration::minutes(2);
 
 /// Stores new events and does what the rules say about each. True when anything was new.
 pub(super) fn apply(
@@ -44,8 +47,8 @@ fn act(
     event: &JakeEvent,
     now: Time,
 ) -> Result<(), Error> {
-    let used = db.jake_usage(None, today(now))?.input_tokens;
-    let state = db.jake_state(today(now), used)?;
+    let used = db.jake_usage(None, today(now, db.zone()?))?.input_tokens;
+    let state = db.jake_state(today(now, db.zone()?), used)?;
     let project = map_project(event, settings, repos);
     let mut task_id = None;
     for action in decide(event, project.as_deref(), settings, &state) {
@@ -172,17 +175,96 @@ pub(super) fn withdraw(
     Ok(())
 }
 
+/// Puts away what he said about failed checks once they pass or the pull request is closed, and
+/// about a merge conflict once it is solved or the pull request is closed, and all but the newest
+/// about one of them. True when anything was put away.
+pub(super) fn settle(
+    db: &Database,
+    seen: &Seen,
+    source: EventSource,
+    now: Time,
+) -> Result<bool, Error> {
+    let mut known = HashSet::new();
+    let mut settled = false;
+    for it in db.jake_brief_items(false)? {
+        let key = match it.kind {
+            BriefKind::CiRed if forge(&it.event) == source => {
+                format!("checks:{}", it.event.external_id)
+            }
+            BriefKind::MergeConflict => it.event.external_id.clone(),
+            _ => continue,
+        };
+        let over = seen.state(&key) == Some("passed")
+            || seen.gone(&key)
+            || it.kind == BriefKind::MergeConflict && closed(db, seen, source, &key, now)?;
+        if over || !known.insert(key) {
+            db.jake_dismiss_brief_item(it.id, now)?;
+            settled = true;
+        }
+    }
+    Ok(settled)
+}
+
+/// Whether `source` says that the pull request he opened from a branch is closed or merged.
+fn closed(
+    db: &Database,
+    seen: &Seen,
+    source: EventSource,
+    conflict: &str,
+    now: Time,
+) -> Result<bool, Error> {
+    if !source.has_repos() {
+        return Ok(false);
+    }
+    let branch = conflict.trim_start_matches("conflict:");
+    for task in db.jake_tasks(false)? {
+        if task.branch.as_deref() != Some(branch) {
+            continue;
+        }
+        let over = db.jake_outbox(&task.id)?.iter().any(|it| {
+            // One opened a moment ago may be newer than the source's answer.
+            let known = it.published_at.is_some_and(|at| now - at > OPENED);
+            let pull = it.external_ref.as_deref().and_then(super::tools::ticket);
+            let there = |(at, id): (Option<EventSource>, String)| {
+                at == Some(source) && seen.gone(&format!("checks:{id}"))
+            };
+            it.kind == TrustedAction::PrReady && known && pull.is_some_and(there)
+        });
+        if over {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Where the pull request is whose checks failed. All of them are news of [`EventSource::Ci`].
+fn forge(event: &JakeEvent) -> EventSource {
+    let repo = event.repo.as_deref().unwrap_or_default();
+    if event.external_id.contains('!') {
+        EventSource::Gitlab
+    } else if repo.starts_with("bitbucket.org/") {
+        EventSource::Bitbucket
+    } else {
+        EventSource::Github
+    }
+}
+
 /// The projects, with the repository each is of.
 pub(super) fn repos(db: &Database) -> Result<Vec<ProjectRepo>, Error> {
-    let repo = |project: noyce_core::Project| ProjectRepo {
-        slug: project
-            .canonical_key
-            .strip_prefix("github.com/")
-            .or(Some(project.canonical_key.as_str()))
-            .map(str::to_owned),
-        project_id: project.id,
+    let mut projects = db.list_projects()?;
+    // What happens in a repository goes to one project: the clone without a token in its address,
+    // when there is another one with it.
+    projects.sort_by_key(|it| it.address() != it.canonical_key);
+    let mut seen = HashSet::new();
+    let repo = |project: noyce_core::Project| {
+        let address = project.address();
+        let slug = address.strip_prefix("github.com/").unwrap_or(address);
+        ProjectRepo {
+            slug: seen.insert(slug.to_owned()).then(|| slug.to_owned()),
+            project_id: project.id,
+        }
     };
-    Ok(db.list_projects()?.into_iter().map(repo).collect())
+    Ok(projects.into_iter().map(repo).collect())
 }
 
 /// The ticket's task, offered: a new one, or the one it had before.
@@ -232,10 +314,10 @@ fn refresh(task: &mut JakeTask, event: &JakeEvent, now: Time) {
 }
 
 /// When the person's day began.
-pub(super) fn today(now: Time) -> Time {
-    now.with_timezone(&chrono::Local)
+pub(super) fn today(now: Time, zone: noyce_store::Zone) -> Time {
+    now.with_timezone(&zone)
         .date_naive()
         .and_hms_opt(0, 0, 0)
-        .and_then(|midnight| midnight.and_local_timezone(chrono::Local).earliest())
+        .and_then(|midnight| midnight.and_local_timezone(zone).earliest())
         .map_or(now, |midnight| midnight.to_utc())
 }

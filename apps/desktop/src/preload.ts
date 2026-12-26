@@ -35,6 +35,8 @@ export interface CliStatus { supported: boolean; installed: boolean; linkPath: s
 
 export interface DesktopApi {
   setAppearance(theme: 'light' | 'dark'): Promise<void>;
+  /** The keys that still reach Noyce while a page in the browser pane has the keyboard. */
+  setShortcuts(keys: { action: string; key: string; control: boolean; meta: boolean; alt: boolean; shift: boolean }[]): Promise<void>;
   getVersion(): Promise<string>;
   bringToFront(): Promise<void>;
   chooseWorkspace(): Promise<string | null>;
@@ -51,6 +53,7 @@ export interface DesktopApi {
 
 const desktop: DesktopApi = Object.freeze({
   setAppearance: (theme: 'light' | 'dark'): Promise<void> => ipcRenderer.invoke('desktop:set-appearance', theme),
+  setShortcuts: (keys: unknown): Promise<void> => ipcRenderer.invoke('desktop:set-shortcuts', keys),
   getVersion: (): Promise<string> => ipcRenderer.invoke('desktop:get-version'),
   bringToFront: (): Promise<void> => ipcRenderer.invoke('desktop:bring-to-front'),
   chooseWorkspace: (): Promise<string | null> => ipcRenderer.invoke('desktop:choose-workspace'),
@@ -94,6 +97,17 @@ const desktop: DesktopApi = Object.freeze({
   }),
 });
 contextBridge.exposeInMainWorld('noyceDesktop', desktop);
+
+// Two seconds after a sign of typing, and while it goes on every two seconds, so that unsent text is
+// on the disk even if the app is killed (typed-text.ts). A send by key or click counts too: the text
+// it cleared must not come back.
+let telling = false;
+const typed = (): void => {
+  if (telling) return;
+  telling = true;
+  setTimeout(() => { telling = false; ipcRenderer.send('desktop:typed'); }, 2000);
+};
+for (const sign of ['input', 'keyup', 'pointerup']) window.addEventListener(sign, typed, { capture: true, passive: true });
 
 window.addEventListener('DOMContentLoaded', () => {
   // The app's own title bar is the drag region; these classes let it make room for the

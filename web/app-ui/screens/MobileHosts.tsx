@@ -8,6 +8,7 @@ import { hostOfflineStatus } from '../ui/link-status';
 import { EmptyState } from '../ui/Primitives';
 import { Confirm } from '../ui/Confirm';
 import { reason } from '../ui/format';
+import { LostDevice } from './LostDevice';
 import { Row, Switch } from './Settings';
 
 export function MobileHosts({
@@ -72,10 +73,10 @@ export function MobileHosts({
 
         {hosts.length === 0 ? (
           <EmptyState
-            title="This computer"
+            title={source.kind === 'local' ? 'This computer' : 'No computers yet'}
             reason={source.kind === 'local'
               ? 'Manage whether this desktop accepts Remote connections when unattended or locked.'
-              : 'No Remote computers are paired to this account yet. Pair a laptop or BYOVM host from Desktop Settings.'}
+              : 'In Noyce on your computer, sign in with this account and turn on Remote in Settings > Devices and phone.'}
           />
         ) : (
           <div className="set-group">
@@ -88,7 +89,7 @@ export function MobileHosts({
                   ? (host.online ? `Remote is off. Turn it on in Noyce there: ${REMOTE_SWITCH_PLACE}.` : hostOfflineStatus(false))
                   : isCurrent
                     ? (linkState === 'ready' ? 'Connected' : 'Connecting...')
-                    : host.online
+                    : host.lost ? 'Reported lost' : host.online
                       ? 'Online'
                       : hostOfflineStatus(true);
                 return (
@@ -170,6 +171,7 @@ export function MobileHosts({
             </div>
           </div>
         )}
+        <LostDevice source={source} />
       </div>
     </main>
   );

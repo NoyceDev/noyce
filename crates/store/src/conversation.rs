@@ -1,4 +1,5 @@
 use super::*;
+use crate::chat_cut::SHOWN;
 
 /// The root conversation of the session id in `{id}`, as [`crate::Database::conversation_id`]
 /// finds it: a member or native alias resolves to its root.
@@ -50,6 +51,7 @@ impl SharedChats {
 }
 
 /// Saved launch metadata for a conversation's current official agent.
+#[derive(Debug, Clone)]
 pub struct ConversationLaunch {
     /// Official CLI identifier.
     pub agent: String,
@@ -135,16 +137,22 @@ impl Database {
         Ok(())
     }
 
-    /// Hides a chat in the default view while keeping its history.
+    /// Hides a chat in the default view while keeping its history. A chat put back counts as
+    /// used now, so automatic archiving leaves it alone for as long as a used one.
     ///
     /// # Errors
     /// Returns an error if the database cannot be updated.
     pub fn archive_chat(&self, id: &str, archived: bool) -> Result<(), Error> {
         let root = self.conversation_id(id)?;
         self.conn.execute(
-            "INSERT INTO conversation_presentation(id,archived) VALUES (?1,?2)
-             ON CONFLICT(id) DO UPDATE SET archived=excluded.archived",
-            params![root, archived],
+            "INSERT INTO conversation_presentation(id,archived,kept_at) VALUES (?1,?2,?3)
+             ON CONFLICT(id) DO UPDATE SET archived=excluded.archived, tidied_at=NULL,
+                kept_at=COALESCE(excluded.kept_at, kept_at)",
+            params![
+                root,
+                archived,
+                (!archived).then(|| chrono::Utc::now().to_rfc3339())
+            ],
         )?;
         Ok(())
     }
@@ -678,7 +686,7 @@ impl Database {
         before: Option<&str>,
     ) -> Result<Vec<(i64, ChatEvent)>, Error> {
         let root = self.conversation_id(id)?;
-        let mut stmt = self.conn.prepare(r#"
+        let mut stmt = self.conn.prepare(&format!(r#"
             WITH members AS (
                 SELECT native_id, host_id, position FROM conversation_member WHERE conversation_id=?1
                 UNION ALL SELECT ?1, ?1, 0 WHERE NOT EXISTS (SELECT 1 FROM conversation_member WHERE conversation_id=?1)
@@ -688,8 +696,9 @@ impl Database {
             )
             SELECT event_id,session_id,segment*1000000000+turn_index,role,content,tool_name,status,created_at,seq
             FROM events WHERE (?3 IS NULL OR (segment,turn_index,created_at,event_id) < (SELECT segment,turn_index,created_at,event_id FROM events WHERE event_id=?3))
+              AND {SHOWN}
             ORDER BY segment DESC,turn_index DESC,created_at DESC,event_id DESC LIMIT ?2
-        "#)?;
+        "#))?;
         let rows = stmt.query_map(
             params![root, limit.unwrap_or(1000).min(5000) as i64, before],
             crate::chat::chat_event_with_seq_from_row,
@@ -697,6 +706,39 @@ impl Database {
         let mut events = rows.collect::<Result<Vec<_>, _>>()?;
         events.reverse();
         Ok(events)
+    }
+
+    /// Reads a conversation forward, in the order the chat shows it: from the event `from` on
+    /// (that one included), or from its very first message. Without `limit` it reads to the end.
+    ///
+    /// # Errors
+    /// Returns an error if history cannot be read.
+    pub fn conversation_chat_forward(
+        &self,
+        id: &str,
+        from: Option<&str>,
+        limit: Option<usize>,
+    ) -> Result<Vec<(i64, ChatEvent)>, Error> {
+        let root = self.conversation_id(id)?;
+        let mut stmt = self.conn.prepare(&format!(r#"
+            WITH members AS (
+                SELECT native_id, host_id, position FROM conversation_member WHERE conversation_id=?1
+                UNION ALL SELECT ?1, ?1, 0 WHERE NOT EXISTS (SELECT 1 FROM conversation_member WHERE conversation_id=?1)
+                UNION ALL SELECT a.native_id, a.native_id, COALESCE((SELECT MAX(position) FROM conversation_member WHERE conversation_id=?1),0) FROM conversation_native_alias a WHERE a.conversation_id=?1
+            ), events AS (
+                SELECT e.rowid AS seq, e.*, m.position AS segment FROM chat_event e JOIN members m ON e.session_id=m.native_id OR e.session_id=m.host_id
+            )
+            SELECT event_id,session_id,segment*1000000000+turn_index,role,content,tool_name,status,created_at,seq
+            FROM events WHERE (?3 IS NULL OR (segment,turn_index,created_at,event_id) >= (SELECT segment,turn_index,created_at,event_id FROM events WHERE event_id=?3))
+              AND {SHOWN}
+            ORDER BY segment,turn_index,created_at,event_id LIMIT ?2
+        "#))?;
+        let limit = limit.map_or(-1, |limit| limit.min(5000) as i64);
+        let rows = stmt.query_map(
+            params![root, limit, from],
+            crate::chat::chat_event_with_seq_from_row,
+        )?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Error::from)
     }
 
     /// Sessions a conversation went on from: another agent or session has its place now.
@@ -745,19 +787,19 @@ impl Database {
         limit: usize,
     ) -> Result<Vec<(i64, ChatEvent)>, Error> {
         let root = self.conversation_id(id)?;
-        let mut stmt = self.conn.prepare(r#"
+        let mut stmt = self.conn.prepare(&format!(r#"
             WITH members AS (
-                SELECT native_id, host_id, position FROM conversation_member WHERE conversation_id=?1
+                SELECT native_id, host_id, position AS segment FROM conversation_member WHERE conversation_id=?1
                 UNION ALL SELECT ?1, ?1, 0 WHERE NOT EXISTS (SELECT 1 FROM conversation_member WHERE conversation_id=?1)
                 UNION ALL SELECT a.native_id, a.native_id, COALESCE((SELECT MAX(position) FROM conversation_member WHERE conversation_id=?1),0) FROM conversation_native_alias a WHERE a.conversation_id=?1
             )
-            SELECT e.event_id, e.session_id, m.position*1000000000+e.turn_index, e.role, e.content, e.tool_name, e.status, e.created_at, e.rowid
+            SELECT e.event_id, e.session_id, m.segment*1000000000+e.turn_index, e.role, e.content, e.tool_name, e.status, e.created_at, e.rowid
             FROM chat_event e
             JOIN members m ON e.session_id=m.native_id OR e.session_id=m.host_id
-            WHERE e.rowid > ?2
+            WHERE e.rowid > ?2 AND {SHOWN}
             ORDER BY e.rowid ASC
             LIMIT ?3
-        "#)?;
+        "#))?;
         let rows = stmt.query_map(
             params![root, after_seq, limit.min(5000) as i64],
             crate::chat::chat_event_with_seq_from_row,
@@ -833,7 +875,7 @@ impl Database {
     /// Returns an error if the conversation history cannot be read.
     pub fn conversation_first_user_event(&self, id: &str) -> Result<Option<ChatEvent>, Error> {
         let root = self.conversation_id(id)?;
-        let mut stmt = self.conn.prepare(r#"
+        let mut stmt = self.conn.prepare(&format!(r#"
             WITH members AS (
                 SELECT native_id, host_id, position FROM conversation_member WHERE conversation_id=?1
                 UNION ALL SELECT ?1, ?1, 0 WHERE NOT EXISTS (SELECT 1 FROM conversation_member WHERE conversation_id=?1)
@@ -842,9 +884,9 @@ impl Database {
                 SELECT e.*, m.position AS segment FROM chat_event e JOIN members m ON e.session_id=m.native_id OR e.session_id=m.host_id
             )
             SELECT event_id,session_id,segment*1000000000+turn_index,role,content,tool_name,status,created_at
-            FROM events WHERE role='user'
+            FROM events WHERE role='user' AND {SHOWN}
             ORDER BY segment ASC,turn_index ASC,created_at ASC,event_id ASC
-        "#)?;
+        "#))?;
         let rows = stmt.query_map([root], crate::chat::chat_event_from_row)?;
         for row in rows {
             let mut event = row?;
@@ -883,6 +925,8 @@ impl Database {
             [&root],
         )?;
         crate::ledger::delete(&tx, &root)?;
+        crate::turn_files::orphan(&tx, &root)?;
+        crate::chat_cut::delete(&tx, &root)?;
         tx.execute(
             "DELETE FROM conversation_native_alias WHERE conversation_id=?1",
             [&root],
@@ -910,6 +954,39 @@ mod tests {
             status: None,
         })
         .expect("message");
+    }
+
+    /// Finding text in a chat reads all of it, whichever agent wrote a part, in the order shown.
+    #[test]
+    fn a_conversation_reads_forward_through_every_part() {
+        let db = Database::open_in_memory().expect("database");
+        for turn in 0..3 {
+            insert_message(&db, "codex:one", &format!("one-{turn}"), turn);
+            insert_message(&db, "codex:two", &format!("two-{turn}"), turn);
+        }
+        db.save_conversation_launch("host-one", "codex", "/w", None)
+            .expect("launch");
+        db.bind_conversation_host("host-one", "codex:one")
+            .expect("bind");
+        db.continue_conversation("host-one", "host-two")
+            .expect("continue");
+        db.bind_conversation_host("host-two", "codex:two")
+            .expect("bind");
+        let read = |from, limit| -> Vec<String> {
+            db.conversation_chat_forward("host-two", from, limit)
+                .expect("read")
+                .into_iter()
+                .map(|(_, event)| event.event_id)
+                .collect()
+        };
+        let all = ["one-0", "one-1", "one-2", "two-0", "two-1", "two-2"];
+        assert_eq!(read(None, None), all);
+        assert_eq!(read(Some("one-2"), Some(3)), all[2..5]);
+        assert_eq!(read(Some("two-2"), Some(3)), all[5..]);
+        assert!(read(Some("gone"), None).is_empty());
+        // The same order the pages of the chat are read in.
+        let pages: Vec<_> = db.conversation_chat("host-two", None, None).expect("page");
+        assert!(pages.iter().map(|event| &event.event_id).eq(all.iter()));
     }
 
     fn transcript(db: &mut Database, id: &str, model: &str, at: &str) {

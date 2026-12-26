@@ -2,11 +2,10 @@
 
 use super::{chat, hop};
 use crate::automation::store;
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Utc};
 use noyce_core::jake::{BriefKind, MORNING, REMINDER, ThreadMessage};
 use noyce_core::notifications::{excerpt, sanitize_push_id};
 use noyce_store::{Database, JAKE};
-use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
@@ -44,31 +43,20 @@ async fn look(db: &Arc<Mutex<Database>>) -> Result<(), String> {
             db.jake_read(Utc::now())?;
         }
         let settings = db.get_notification_settings()?;
-        let may = settings.jake && !settings.is_quiet(Local::now().time());
+        let may = settings.jake && !settings.is_quiet(db.zone()?.now().time());
         Ok(read.filter(|_| may))
     });
     let Some(from) = from.await? else {
         return Ok(());
     };
-    let asked = json!({"type": "jake", "op": "thread", "since": from});
-    let (messages, typing) = match hop::elsewhere(db, &asked, false).await {
-        Some(reply) => {
-            let mut reply = reply?;
-            let messages = serde_json::from_value(reply["messages"].take());
-            let messages: Vec<ThreadMessage> = messages.map_err(|error| error.to_string())?;
-            (messages, reply["typing"] == true)
-        }
-        None => {
-            let read = store(db, move |db| {
-                Ok((chat::read_from(db, false, from)?.0, db.jake_chat()?))
-            });
-            let (messages, his) = read.await?;
-            // Most of the time there is nothing, and nobody has to be asked.
-            let typing = unread(&messages, from, Utc::now()).is_some()
-                && chat::is_busy(db, his.as_ref()).await;
-            (messages, typing)
-        }
-    };
+    // The same everywhere: what he writes on another computer is here within seconds.
+    let read = store(db, move |db| {
+        Ok((chat::read_from(db, false, from)?.0, db.jake_chat()?))
+    });
+    let (messages, his) = read.await?;
+    // Most of the time there is nothing, and nobody has to be asked.
+    let typing =
+        unread(&messages, from, Utc::now()).is_some() && chat::is_busy(db, his.as_ref()).await;
     // What he says on the way ("On it") is no news before he is done.
     let Some((id, text, at)) = unread(&messages, from, Utc::now()).filter(|_| !typing) else {
         return Ok(());
@@ -106,6 +94,8 @@ fn unread(
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     fn said(id: &str, text: &str, about: Option<&str>, at: DateTime<Utc>) -> ThreadMessage {

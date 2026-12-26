@@ -34,6 +34,8 @@ test('a remembered desktop that is away does not block one that is online', () =
   assert.equal(pickActiveHost([{ ...desk, online: false }, laptop], 'laptop')?.id, 'laptop');
   // A desktop with Remote off is never picked, even when it is the only one online.
   assert.equal(pickActiveHost([{ ...desk, remoteEnabled: false }, laptop], 'laptop')?.id, 'laptop');
+  // Unless it is the one in use: an open chat never changes computer by itself.
+  assert.equal(pickActiveHost([desk, { ...laptop, remoteEnabled: false }], 'laptop', true)?.id, 'laptop');
 });
 
 test('the phone sheet lists every paired desktop so switching is one tap', () => {

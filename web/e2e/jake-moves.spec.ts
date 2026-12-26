@@ -1,0 +1,264 @@
+// Jake moves between two real computers of one person: the noyce program twice, each in a home of
+// its own, the real migrations in Postgres and the real PostgREST in front of them
+// (jake-account.ts). The Rust tests play every second of this against an account written in Rust;
+// only this shows that the programs, the database and the clock on the wall do the same.
+// Needs Docker and a built noyce (NOYCE_BINARY). Nothing leaves this machine.
+import { type ChildProcess, spawn } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer, type AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { expect, test } from '@playwright/test';
+import { binaryPath } from './daemon';
+import { type Account, OWNER, startAccount } from './jake-account';
+import { type Away, startCloud } from './machines';
+
+// Each has an account and computers of its own, and mostly waits for real seconds.
+test.describe.configure({ mode: 'parallel' });
+
+type Reply = Record<string, unknown> & {
+  type?: string; message?: string; code?: string; recovery_code?: string; away?: string | null;
+  messages?: { id: string; text: string }[];
+  me?: string; removed?: string; confirm?: { staying: { id: string; key: string }[] };
+  machines?: { on?: string | null; me?: string | null; list?: { id: string }[]; trouble?: string | null; account?: boolean };
+};
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+class Computer {
+  child?: ChildProcess;
+  base = '';
+  token = '';
+  private constructor(readonly who: string, readonly home: string, readonly env: NodeJS.ProcessEnv) {}
+
+  static async make(cloud: Away, account: Account, who: string, desktop: string, direct = true) {
+    const home = await mkdtemp(path.join(tmpdir(), 'noyce-e2e-'));
+    const devices = path.join(home, 'remote-devices', OWNER);
+    await mkdir(devices, { recursive: true });
+    await mkdir(path.join(home, 'bin'));
+    await writeFile(path.join(devices, 'devices.json'), JSON.stringify({ desktop, approved: {} }), { mode: 0o600 });
+    const session = { access_token: account.token, refresh_token: 'none', expires_at: 4_102_444_800, token_type: 'bearer', user: { id: OWNER, email: 'person@example.com' } };
+    await writeFile(path.join(home, 'session.json'), JSON.stringify(session), { mode: 0o600 });
+    const it = new Computer(who, home, {
+      ...process.env, PATH: path.join(home, 'bin'), NOYCE_HOME: home, HOME: home, USERPROFILE: home,
+      CLAUDE_CONFIG_DIR: path.join(home, 'claude'), CODEX_HOME: path.join(home, 'codex'), NOYCE_DISABLE_WSL: '1', NOYCE_AUTO_UPDATE: '0',
+      NOYCE_SUPABASE_URL: account.url(who), NOYCE_SUPABASE_KEY: account.key, NOYCE_TEST_ALLOW_LOOPBACK_HTTP: '1',
+      NOYCE_REMOTE_RELAY_URL: direct ? `ws://${cloud.url}/relay` : 'ws://127.0.0.1:9/relay', NOYCE_TEST_LEASE_API: `http://${cloud.url}`, HTTPS_PROXY: `http://${cloud.url}`, COMPUTERNAME: who.toUpperCase(),
+    });
+    try { await it.start(); } catch (error) { await it.remove(); throw error; }
+    return it;
+  }
+
+  /** Starts Noyce in its home, also once more after it ended. */
+  async start() {
+    const free = createServer();
+    await new Promise<void>((resolve) => free.listen(0, '127.0.0.1', resolve));
+    const { port } = free.address() as AddressInfo;
+    await new Promise((resolve) => free.close(resolve));
+    const file = path.join(this.home, 'daemon.json');
+    await rm(file, { force: true });
+    this.child = spawn(binaryPath(), ['daemon', '--port', String(port)], { env: this.env, stdio: 'ignore' });
+    const up = async () => {
+      const info = JSON.parse(await readFile(file, 'utf8')) as { port: number; token: string };
+      [this.base, this.token] = [`http://127.0.0.1:${info.port}`, info.token];
+      return (await fetch(`${this.base}/health`, { headers: { Authorization: `Bearer ${this.token}` } })).ok;
+    };
+    await seconds('Noyce to start', () => up().catch(() => false), 30);
+  }
+
+  async ask(request: Record<string, unknown>): Promise<Reply> {
+    const reply = await fetch(`${this.base}/api/v1/command`, { method: 'POST', headers: { Authorization: `Bearer ${this.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(request) });
+    return await reply.json() as Reply;
+  }
+  jake(op: string, more: Record<string, unknown> = {}) { return this.ask({ type: 'jake', op, ...more }); }
+  devices(op: string, more: Record<string, unknown> = {}) { return this.ask({ type: 'jake_devices', op, ...more }); }
+  async say(what: string) {
+    const said = await this.jake('say', { id: what.replaceAll(' ', '-'), text: `This is ${what}.` });
+    expect(said.type, JSON.stringify(said)).not.toBe('error');
+  }
+  /** How often it knows a message. */
+  async knows(id: string) { return ((await this.jake('thread')).messages ?? []).filter((it) => it.text === `This is ${id}.`).length; }
+  async has() {
+    const { machines } = await this.jake('state');
+    return Boolean(machines?.me) && machines?.on === machines?.me;
+  }
+  /** Ends it as a crash or a power cut does, or as a person who quits. */
+  async end(signal: 'SIGKILL' | 'SIGTERM') {
+    const child = this.child!;
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const gone = new Promise((resolve) => child.once('exit', resolve));
+    child.kill('SIGCONT');
+    child.kill(signal);
+    await gone;
+  }
+  async remove() {
+    await this.end('SIGKILL');
+    await rm(this.home, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
+/** Waits until it is so, and says how many seconds that took. */
+async function seconds(what: string, ready: () => Promise<boolean>, most: number) {
+  const began = Date.now();
+  while (!(await ready())) {
+    if (Date.now() - began > most * 1_000) throw new Error(`${what} took more than ${most} seconds`);
+    await wait(200);
+  }
+  return (Date.now() - began) / 1_000;
+}
+
+/**
+ * Two computers of one account, with Jake on the first one, and what cleans up after them. `gone`
+ * more of the person's are devices of his too and are off for good. Without `direct` the computers
+ * do not reach each other, and every word goes through the account.
+ */
+async function together({ gone = [], direct = true }: { gone?: string[]; direct?: boolean } = {}) {
+  const cloud = await startCloud();
+  const account = await startAccount(`http://${cloud.url}`);
+  const all: Computer[] = [];
+  const clean = async () => { await Promise.all(all.map((it) => it.remove())); cloud.stop(); await account.stop(); };
+  try {
+    for (const [who, desktop] of [['one', 'a'], ['two', 'b']]) all.push(await Computer.make(cloud, account, who, desktop.repeat(32), direct));
+    const [one, two] = all;
+    await one.jake('meet', { on: true });
+    await one.say('one');
+    // He moves into the account by himself, a short while after the person is signed in.
+    await seconds('the move into the account', async () => account.sql('select count(*) from public.noyce_jake_items;') !== '0', 30);
+    const joins = async (it: Computer) => {
+      const { code } = await it.devices('join');
+      await one.devices('approve', { code });
+      return (await it.devices('look')).me!;
+    };
+    await joins(two);
+    await seconds('the second computer to know him', async () => await two.knows('one') === 1, 40);
+    const lost: string[] = [];
+    for (const [at, who] of gone.entries()) {
+      const it = await Computer.make(cloud, account, who, 'cd'[at].repeat(32), direct);
+      all.push(it);
+      lost.push(await joins(it));
+      await it.end('SIGKILL');
+    }
+    expect([await one.has(), await two.has()]).toEqual([true, false]);
+    return { account, one, two, lost, clean };
+  } catch (error) { await clean(); throw error; }
+}
+const holder = (account: Account) => account.sql('select epoch, released from public.noyce_jake_holder;');
+
+test('a computer that is killed is followed within 45 seconds, and gets him back when it is there again', async () => {
+  test.setTimeout(300_000);
+  const { account, one, two, clean } = await together();
+  try {
+    // What the person says on either computer is on both. He answers nothing: there is no agent.
+    await one.say('two');
+    await seconds('a message to be on the other computer', async () => await two.knows('two') === 1, 6);
+    await two.say('three');
+    await seconds('a message left on the other computer', async () => await one.knows('three') === 1, 8);
+
+    // The idle cost, on the wire: small questions, and nothing written. This test looked at his
+    // chat until now, and a computer asks more often for a minute after that.
+    await wait(66_000);
+    const [from, position] = [account.asked.length, account.sql('select position from public.noyce_jake_holder;')];
+    await wait(21_000);
+    // Whether a device was lost is asked beside him, and is not his.
+    const asked = account.asked.slice(from).filter((it) => it.path !== 'rpc/noyce_lost_state');
+    const waits = asked.filter((it) => it.who === 'two').map((it) => it.path);
+    expect(new Set(waits)).toEqual(new Set(['rpc/noyce_jake_home']));
+    expect(waits.length).toBeLessThanOrEqual(3);
+    expect(new Set(asked.filter((it) => it.who === 'one').map((it) => it.path))).toEqual(new Set(['rpc/noyce_jake_beat']));
+    expect(account.sql('select position from public.noyce_jake_holder;')).toBe(position);
+
+    await one.say('last');
+    await wait(2_500);
+    await one.end('SIGKILL');
+    const took = await seconds('the other computer to have him', () => two.has(), 50);
+    test.info().annotations.push({ type: 'dead computer', description: `${took.toFixed(1)} s` });
+    expect(took).toBeGreaterThan(20);
+    expect(took).toBeLessThanOrEqual(46);
+    expect(await two.knows('last')).toBe(1);
+    await two.say('while away');
+
+    await one.start();
+    const back = await seconds('him to be back on the first computer', () => one.has(), 40);
+    test.info().annotations.push({ type: 'back on the first', description: `${back.toFixed(1)} s` });
+    await seconds('what was said meanwhile', async () => await one.knows('while away') === 1, 5);
+    for (const id of ['one', 'two', 'three', 'last', 'while away']) expect(await one.knows(id), id).toBe(1);
+    expect(await two.has()).toBe(false);
+    // Nothing that can be read got there.
+    expect(account.sql(`select count(*) from public.noyce_jake_items where encode(sealed,'escape') like '%This is%';`)).toBe('0');
+  } finally { await clean(); }
+});
+
+test('a computer that quits hands him over in seconds, and one that slept writes nothing', async () => {
+  test.setTimeout(240_000);
+  const { account, one, two, clean } = await together();
+  try {
+    await one.say('last');
+    await one.end('SIGTERM');
+    expect(holder(account)).toBe('1|t');
+    const took = await seconds('the other computer to have him', () => two.has(), 15);
+    test.info().annotations.push({ type: 'quit', description: `${took.toFixed(1)} s` });
+    expect(await two.knows('last')).toBe(1);
+
+    // The other one stands still, as in sleep, and the first one is started and takes him.
+    two.child!.kill('SIGSTOP');
+    await one.start();
+    await seconds('the first computer to have him', () => one.has(), 50);
+    await one.say('at night');
+    await wait(2_500);
+    const from = account.asked.length;
+    two.child!.kill('SIGCONT');
+    await two.say('in the morning');
+    await seconds('its message to be with him', async () => await one.knows('in the morning') === 1, 10);
+    await seconds('it to know what he did', async () => await two.knows('at night') === 1, 10);
+    const wrote = account.asked.slice(from).filter((it) => it.who === 'two' && it.path === 'rpc/noyce_jake_put_all' && it.status < 300);
+    expect(wrote).toEqual([]);
+    expect([await one.has(), await two.has()]).toEqual([true, false]);
+
+    // The whole account is away for a moment: he goes on, and says so only when it lasts.
+    account.down(true);
+    await wait(8_000);
+    expect(await one.has()).toBe(true);
+    account.down(false);
+    await one.say('after that');
+    await seconds('a message after that', async () => await two.knows('after that') === 1, 20);
+  } finally { await clean(); }
+});
+
+test('what the person wrote arrives once, although a device was removed while it waited', async () => {
+  test.setTimeout(300_000);
+  const { account, one, two, lost, clean } = await together({ gone: ['three', 'four'], direct: false });
+  const removes = async (on: Computer, device: string) => {
+    const { confirm } = await on.devices('remove', { device });
+    const done = await on.devices('remove', { device, keep: confirm!.staying.map(({ id, key }) => ({ id, key })) });
+    expect(done.removed, JSON.stringify(done)).toBe(device);
+  };
+  const took = (from: number, name: string) => async () => account.asked.slice(from).some((it) => it.path === `rpc/noyce_jake_${name}` && it.status < 300);
+  try {
+    // It waits in the account while he stands still.
+    one.child!.kill('SIGSTOP');
+    let from = account.asked.length;
+    await two.say('in the account');
+    await seconds('the account to have it', took(from, 'send'), 15);
+    await removes(two, lost[0]);
+    one.child!.kill('SIGCONT');
+    await seconds('what waited in the account', async () => await one.knows('in the account') === 1, 40);
+    await seconds('him to be on the first computer', () => one.has(), 60);
+
+    // It is still on the computer that goes off. By the time that one is on again, everything is
+    // sealed with the next key and nothing older is read any more.
+    const held = account.hold(/^rpc\/noyce_jake_send$/, 'two');
+    await two.say('kept there');
+    await held.arrived;
+    await two.end('SIGKILL');
+    from = account.asked.length;
+    await removes(one, lost[1]);
+    await seconds('nothing older to be read any more', took(from, 'put_roster'), 90);
+    held.release();
+    expect(await one.knows('kept there')).toBe(0);
+    await two.start();
+    await seconds('what was kept there', async () => await one.knows('kept there') === 1, 60);
+
+    await wait(12_000);
+    expect([await one.knows('in the account'), await one.knows('kept there')]).toEqual([1, 1]);
+    expect(account.sql('select count(*) from public.noyce_jake_inbox where taken_at is null;')).toBe('0');
+  } finally { await clean(); }
+});

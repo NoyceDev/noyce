@@ -269,7 +269,7 @@ for (const width of [1200, 390]) {
         { id: 'new', name: 'New box', checking: true }] : [] });
     await page.goto(`${origin}/#/running`);
     const main = page.getByRole('main', { name: 'Running' });
-    await expect(main.getByText('Nothing is running.')).toBeVisible();
+    await expect(main.getByText('Nothing is running')).toBeVisible();
     await expect(main.getByText(/\b0 (containers|pods)\b/)).toHaveCount(0);
     await expect(main.getByRole('heading', { level: 2 })).toHaveCount(0);
     // Docker's absence is said, quietly, not as an empty section.
@@ -281,7 +281,7 @@ for (const width of [1200, 390]) {
     await expect(vm.locator('time')).toHaveText(await page.evaluate(iso => new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }), yesterday.toISOString()));
     // A machine still being read says so instead of reading as empty.
     await expect(main.getByRole('region', { name: 'New box' }).getByText('Checking New box...')).toBeVisible();
-    await expect(main.getByText('Nothing is running.')).toHaveCount(0);
+    await expect(main.getByText('Nothing is running')).toHaveCount(0);
     await page.unrouteAll({ behavior: 'ignoreErrors' });
   });
 

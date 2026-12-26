@@ -1,6 +1,6 @@
 {
   "name": "noyce-web",
-  "version": "2.5.2",
+  "version": "2.6.0",
   "private": true,
   "scripts": {
     "prebuild": "node ../scripts/build-chat-markdown.mjs --check && node ../scripts/build-local-console.mjs --check",
@@ -18,7 +18,9 @@
     "@supabase/supabase-js": "^2.118.0",
     "@xterm/addon-fit": "0.11.0",
     "@xterm/xterm": "6.0.0",
+    "katex": "0.19.2",
     "markdown-it": "15.0.3",
+    "mermaid": "13.0.0",
     "monaco-editor": "0.58.0",
     "next": "^15.5.29",
     "pdfjs-dist": "6.5.438",

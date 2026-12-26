@@ -38,6 +38,12 @@ function cleanPushField(value:unknown,maxLength:number):string | null {
 
 export const PUSH_KEY_ID=/^[0-9a-f]{32}$/;
 
+/** A device shows one notification per tag: a chat's newest takes the place of its last one. What the person asked for
+ * at a time (a reminder, the morning note) keeps its own, so nothing newer hides it unseen. */
+function pushTag(eventId:string,conversation:unknown):string {
+  return conversation && !/^(reminder|morning)-/.test(eventId)?`chat:${conversation}`:eventId;
+}
+
 function sealedWords(value:unknown):Sealed | null {
   if(value===undefined)return {};
   if(!value || typeof value!=='object')return null;
@@ -53,17 +59,19 @@ export function parsePushNotificationRequest(value:unknown):ParsedPushRequest | 
   if(typeof raw.event_id!=='string' || !/^[A-Za-z0-9:._-]{1,256}$/.test(raw.event_id) || raw.kind!=='agent_event')return null;
   const sealed=sealedWords(raw.sealed);
   if(!sealed)return null;
-  let targetUrl='/console';
+  // The computer that sent it, last in the link: a console from before it was there leaves it out.
+  const desktop=typeof raw.desktop_id==='string' && /^[0-9a-f]{32}$/.test(raw.desktop_id)?raw.desktop_id:'';
+  let targetUrl=desktop?`/console#/home//${desktop}`:'/console';
   if(raw.conversation_id!==undefined && raw.conversation_id!==null && raw.conversation_id!==''){
     if(typeof raw.conversation_id!=='string' || !/^[A-Za-z0-9:._-]{1,128}$/.test(raw.conversation_id))return null;
-    targetUrl=raw.conversation_id==='jake'?'/console#/jake':`/console#/chat/${encodeURIComponent(raw.conversation_id)}`;
+    targetUrl=raw.conversation_id==='jake'?'/console#/jake':`/console#/chat/${encodeURIComponent(raw.conversation_id)}${desktop && `/${desktop}`}`;
   }
   if(raw.event===undefined){
     return {
       event_id:raw.event_id,
       title:'Noyce',
       body:'An agent needs your attention or finished its turn. Open Noyce for details.',
-      tag:raw.event_id,
+      tag:pushTag(raw.event_id,raw.conversation_id),
       data:{url:targetUrl},
       sealed
     };
@@ -75,7 +83,7 @@ export function parsePushNotificationRequest(value:unknown):ParsedPushRequest | 
     event_id:raw.event_id,
     title:raw.event==='jake'?'Jake':'Noyce',
     body:EVENTS[raw.event](agent || 'An agent'),
-    tag:raw.event_id,
+    tag:pushTag(raw.event_id,raw.conversation_id),
     data:{url:targetUrl,event:raw.event},
     sealed
   };

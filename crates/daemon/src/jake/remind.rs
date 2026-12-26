@@ -4,12 +4,13 @@
 use super::desk::{ALL_DAY, Desk};
 use super::tools::{one, text, word};
 use crate::automation::store;
-use chrono::{DateTime, Local, LocalResult, NaiveDateTime, Utc};
+use chrono::{DateTime, LocalResult, NaiveDateTime, Utc};
 use noyce_core::jake::{
-    DUE, EventSource, MORNING, Morning, REMINDER, Repeat, TaskStatus, morning, next_due,
+    DUE, EventSource, MORNING, Morning, News, REMINDER, Repeat, TaskStatus, morning,
+    morning_notice, next_due,
 };
 use noyce_core::redact::redact_chat_content;
-use noyce_store::{Database, Error, JAKE, JakeTask, Reminder};
+use noyce_store::{Database, Error, JAKE, JakeTask, Reminder, Zone};
 use serde_json::Value;
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -31,13 +32,13 @@ pub(super) async fn serve(db: Arc<Mutex<Database>>) {
             tokio::time::sleep(Duration::from_secs(5)).await;
             continue;
         }
-        let greets = store(&db, |db| Ok(morning_due(db, &Local::now())?.is_some()));
+        let greets = store(&db, |db| Ok(morning_due(db, &db.zone()?.now())?.is_some()));
         let desk = match greets.await {
             Ok(true) => super::desk::today(&db).await,
             _ => super::desk::Desk::default(),
         };
         let due = store(&db, move |db| {
-            let now = Local::now();
+            let now = db.zone()?.now();
             let greeted = greet(db, &now, desk)?;
             let (rang, next) = ring(db, now)?;
             if rang {
@@ -112,7 +113,7 @@ fn greet<Z: chrono::TimeZone>(db: &Database, now: &DateTime<Z>, desk: Desk) -> R
     (day.mail, day.unread) = (desk.mail, desk.unread);
     let said = morning(&day);
     db.jake_add_own(&id, MORNING, &said, utc)?;
-    db.automation_notice(&id, JAKE, &said)?;
+    db.automation_notice(&id, JAKE, &morning_notice(&said))?;
     Ok(true)
 }
 
@@ -138,7 +139,12 @@ fn day<Z: chrono::TimeZone>(db: &Database, now: &DateTime<Z>) -> Result<Morning,
     }
     let news = db.jake_brief_items(false)?.into_iter();
     let news = news.filter(|it| utc - it.created_at < chrono::Duration::days(1));
-    day.news = news.map(|it| (it.kind, it.event.title)).collect();
+    let news = news.map(|it| News {
+        kind: it.kind,
+        id: it.event.external_id,
+        title: it.event.title,
+    });
+    day.news = news.collect();
     for it in db.jake_reminders()? {
         let at = it.due_at.with_timezone(&zone).naive_local();
         if at.date() == now.naive_local().date() {
@@ -214,10 +220,10 @@ fn spoken(at: NaiveDateTime) -> String {
     at.format("%A, %-d %B %Y at %H:%M").to_string()
 }
 
-fn line(it: &Reminder) -> String {
+fn line(it: &Reminder, zone: Zone) -> String {
     let mut out = format!(
         "{}: {}",
-        spoken(it.due_at.with_timezone(&Local).naive_local()),
+        spoken(it.due_at.with_timezone(&zone).naive_local()),
         it.text
     );
     if it.repeat != Repeat::Never {
@@ -232,7 +238,8 @@ fn line(it: &Reminder) -> String {
 /// `noyce_jake remind`.
 pub(super) fn add(db: &Database, args: &Value) -> Result<String, String> {
     let what = word(args, "text").ok_or("Pass text: what to remind them of, or what to do.")?;
-    let now = Local::now();
+    let zone = db.zone().map_err(text)?;
+    let now = zone.now();
     let local = now.naive_local();
     let repeat = match word(args, "repeat") {
         Some(it) => Repeat::parse(it).ok_or("repeat is daily, weekdays, weekly, monthly, like every 2 hours (5 minutes at least) or like mon,thu.")?,
@@ -251,7 +258,7 @@ pub(super) fn add(db: &Database, args: &Value) -> Result<String, String> {
     // Counted in real minutes, also over a change of the clock.
     let due = match args["in_minutes"].as_u64().and_then(after) {
         Some(at) => Some(at.to_utc()),
-        None => next(&Local, first, repeat, local, now.to_utc()),
+        None => next(&zone, first, repeat, local, now.to_utc()),
     };
     let mut it = Reminder {
         id: 0,
@@ -265,16 +272,17 @@ pub(super) fn add(db: &Database, args: &Value) -> Result<String, String> {
         return Err("There are too many reminders. Cancel some first.".to_owned());
     }
     it.id = db.jake_save_reminder(&it, now.to_utc()).map_err(text)?;
-    Ok(format!("Set. {}", line(&it)))
+    Ok(format!("Set. {}", line(&it, zone)))
 }
 
 /// `noyce_jake reminders`.
 pub(super) fn list(db: &Database) -> Result<String, String> {
+    let zone = db.zone().map_err(text)?;
     let all: Vec<String> = db
         .jake_reminders()
         .map_err(text)?
         .iter()
-        .map(line)
+        .map(|it| line(it, zone))
         .collect();
     Ok(if all.is_empty() {
         "No reminders are set.".to_owned()
@@ -286,9 +294,10 @@ pub(super) fn list(db: &Database) -> Result<String, String> {
 /// `noyce_jake unremind`.
 pub(super) fn cancel(db: &Database, args: &Value) -> Result<String, String> {
     let wanted = word(args, "text").ok_or("Pass text: which reminder.")?;
+    let zone = db.zone().map_err(text)?;
     let it = one(db.jake_reminders().map_err(text)?, wanted, |it| &it.text)?;
     db.jake_remove_reminder(it.id).map_err(text)?;
-    Ok(format!("Cancelled: {}", line(&it)))
+    Ok(format!("Cancelled: {}", line(&it, zone)))
 }
 
 #[cfg(test)]
@@ -354,11 +363,40 @@ mod tests {
             "the computer was asleep"
         );
         let said = db.jake_messages(DateTime::UNIX_EPOCH).unwrap();
-        assert_eq!(said[0].text, "Good morning.\n15:00: Call the bank");
+        assert_eq!(said[0].text, "Good morning.\n\n15:00: Call the bank");
+        let told = db.claim_automation_notices().unwrap();
+        assert_eq!(told[0].message, "Good morning.\n15:00: Call the bank");
         assert!(
             db.jake_unanswered().unwrap().is_empty(),
             "no agent reads it"
         );
+    }
+
+    /// Jake moves to a server whose clock shows UTC. For the person it is 8:30 when it is 8:30.
+    #[test]
+    fn on_a_computer_with_another_clock_it_is_still_the_persons_time() {
+        let db = Database::open_in_memory().unwrap();
+        let mut settings = db.jake_settings().unwrap();
+        settings.met = true;
+        settings.morning_at = Some("08:30".parse().unwrap());
+        db.jake_set_settings(&settings).unwrap();
+        db.jake_told_zone("Asia/Karachi", true).unwrap();
+        let zone = db.zone().unwrap();
+        let there = |utc: &str| utc.parse::<DateTime<Utc>>().unwrap().with_timezone(&zone);
+        let greet = |utc: &str| super::greet(&db, &there(utc), Desk::default()).unwrap();
+        assert!(!greet("2026-12-26T03:29:00Z"));
+        assert!(greet("2026-12-26T03:30:10Z"), "half past eight for them");
+        // "Tomorrow at 8:30", every day.
+        let day = zone.now().date_naive() + chrono::Duration::days(1);
+        let asked = json!({"text": "Pill", "at": format!("{day} 08:30"), "repeat": "daily"});
+        let said = add(&db, &asked).unwrap();
+        assert!(said.contains("at 08:30: Pill (daily)"), "{said}");
+        let due = db.jake_reminders().unwrap()[0].due_at;
+        assert_eq!(due.to_rfc3339(), format!("{day}T03:30:00+00:00"));
+        assert!(ring(&db, due.with_timezone(&zone)).unwrap().0);
+        let next = db.jake_reminders().unwrap()[0].due_at;
+        assert_eq!(next - due, chrono::Duration::days(1));
+        assert!(list(&db).unwrap().contains("at 08:30: Pill"));
     }
 
     #[test]

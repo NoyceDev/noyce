@@ -1,4 +1,4 @@
-import {pushKey,type PushKey} from './push-key';
+import {jakePushKey,pushKey,type PushKey} from './push-key';
 import {supabase} from './supabase';
 /**
  * Noyce notification service for desktop browsers and mobile Progressive Web Apps.
@@ -223,9 +223,13 @@ function nativeToken(push: NativePush, timeoutMs: number): Promise<string> {
   });
 }
 
-/** A tap on a notification opens what it is about. */
-function openTapped(push: NativePush): void {
-  if (nativeListeners) return;
+/**
+ * A tap on a notification opens what it is about. Asked for as the page starts: the app holds the
+ * tap that started it until somebody listens, and waiting for the computer would only show it late.
+ */
+export function openTapped(): void {
+  const push = nativePush();
+  if (!push || nativeListeners) return;
   nativeListeners = true;
   void push.addListener('pushNotificationActionPerformed', (action) => {
     const url = action.notification?.data?.url;
@@ -236,6 +240,8 @@ function openTapped(push: NativePush): void {
 /** Which key the account's server was told of. */
 const PUSH_KID_KEY = 'noyce-push-kid';
 const toldKid = (key: PushKey | null) => { try { localStorage.setItem(PUSH_KID_KEY, key?.kid ?? ''); } catch { /* storage unavailable */ } };
+/** The account may have dropped this device's address (a lost device, an ended sign-in): it is given again at the next connection. */
+export const forgetPushKid = () => { try { localStorage.removeItem(PUSH_KID_KEY); } catch { /* storage unavailable */ } };
 
 /**
  * On every connection to a computer: gives it the key it seals this device's notifications with,
@@ -243,8 +249,6 @@ const toldKid = (key: PushKey | null) => { try { localStorage.setItem(PUSH_KID_K
  */
 export async function keepPushSealed(command: (request: Record<string, unknown> & { type: string }, reply: string) => Promise<unknown>): Promise<void> {
   if (getNotificationPermission() !== 'granted') return;
-  const push = nativePush();
-  if (push) openTapped(push);
   const key = await pushKey();
   if (!key) return;
   await command({ type: 'push_key', ...key }, 'push_key');
@@ -253,13 +257,21 @@ export async function keepPushSealed(command: (request: Record<string, unknown> 
   if (told !== key.kid) await subscribeToPushServer();
 }
 
+/**
+ * This device's key for what Jake writes in a notification, for the key of his that `madeFor`
+ * names, while it shows notifications. It is given to a computer only sealed with that key of his
+ * (app-ui/data/jake-sealed.ts). With `null`, on a device without his key, it is forgotten.
+ */
+export const jakePushKeyHere = (madeFor: string | null): Promise<string | null> =>
+  madeFor && getNotificationPermission() !== 'granted' ? Promise.resolve(null) : jakePushKey(madeFor);
+
 /** Android app: registers this phone with Firebase and saves its token to the account. */
 async function subscribeNativePush(push: NativePush, key: PushKey | null): Promise<PushSubscriptionResult> {
   const { receive } = await push.requestPermissions();
   if (receive !== 'granted') return { ok: false, error: 'Notification permission was denied.' };
   const token = await nativeToken(push, 15000);
   try { localStorage.setItem(NATIVE_TOKEN_KEY, token); } catch { /* storage unavailable */ }
-  openTapped(push);
+  openTapped();
   const { data: { session } } = await supabase.auth.getSession();
   if (!session) return { ok: false, error: 'Sign in before enabling background notifications.' };
   const saved = await fetch('/api/push/subscription', { method: 'POST', signal: AbortSignal.timeout(15000), headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` }, body: JSON.stringify({ fcm_token: token, kid: key?.kid }) });

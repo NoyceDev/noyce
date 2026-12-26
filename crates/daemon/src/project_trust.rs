@@ -312,6 +312,20 @@ pub(crate) async fn unwatched_chat<F: std::future::Future>(
     }
 }
 
+/// `work` for a task of its own, which starts what it starts as whoever made it would: inside
+/// [`unwatched`] or [`unwatched_run`] it stays so.
+pub(crate) fn carried<F: std::future::Future>(
+    work: F,
+) -> impl std::future::Future<Output = F::Output> {
+    let run = UNWATCHED.try_with(Clone::clone).ok();
+    async move {
+        match run {
+            Some(run) => UNWATCHED.scope(run, work).await,
+            None => work.await,
+        }
+    }
+}
+
 /// The trust entries for a host started inside [`unwatched`]: the project's level with Skip all
 /// capped at Trust fully, noted as what the host started with, or inside [`unwatched_run`] the
 /// run's own entries. Empty outside both (and at Ask), so the launch asks [`launch_level`] and a
@@ -741,7 +755,8 @@ fn agy_sandbox_note(db: &Database, folder: &str) -> Option<String> {
     Some(noyce_core::agent_cli::agy_no_sandbox_warning(&place))
 }
 
-fn folder_of(db: &Database, request: &Value) -> Result<String, Value> {
+/// The folder a request is about; `workspace` is its chat's (see [`chat_workspace`]).
+fn folder_of(db: &Database, request: &Value, workspace: Option<&Path>) -> Result<String, Value> {
     if let Some(folder) = request
         .get("folder")
         .or_else(|| request.get("repo"))
@@ -756,16 +771,23 @@ fn folder_of(db: &Database, request: &Value) -> Result<String, Value> {
         return Ok(folder.to_owned());
     }
     if let Some(id) = request.get("session_id").and_then(Value::as_str) {
-        return crate::workspace_files::resolve_session_workspace(db, id)
+        return workspace
             .map(|path| path.to_string_lossy().into_owned())
             // A level belongs to a folder path, so a chat whose folder is missing on disk right
             // now still reads the level saved for the folder it recorded.
-            .or_else(|_| recorded_folder(db, id).ok_or(()))
-            .map_err(|()| {
+            .or_else(|| recorded_folder(db, id))
+            .ok_or_else(|| {
                 failure("Noyce could not find this chat's folder. Reopen the chat and try again.")
             });
     }
     Ok(String::new())
+}
+
+/// The working folder of the chat a request names, looked up before the database lock is taken:
+/// its disk can be slow.
+async fn chat_workspace(db: &Arc<Mutex<Database>>, request: &Value) -> Option<PathBuf> {
+    let id = request.get("session_id").and_then(Value::as_str)?;
+    crate::workspace_files::session_workspace(db, id).await.ok()
 }
 
 /// The folder a chat recorded (its project root, or the folder Noyce launched it in), whether or
@@ -869,8 +891,9 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             else {
                 return failure("Choose Ask, Trust edits, Trust fully or Skip all permissions.");
             };
+            let workspace = chat_workspace(db, request).await;
             let guard = db.lock().await;
-            let folder = match folder_of(&guard, request) {
+            let folder = match folder_of(&guard, request, workspace.as_deref()) {
                 Ok(folder) if !folder.is_empty() => folder,
                 Ok(_) => return failure("Choose a project folder first."),
                 Err(reply) => return reply,
@@ -885,8 +908,9 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             report(&guard, &folder)
         }
         _ => {
+            let workspace = chat_workspace(db, request).await;
             let guard = db.lock().await;
-            match folder_of(&guard, request) {
+            match folder_of(&guard, request, workspace.as_deref()) {
                 Ok(folder) => report(&guard, &folder),
                 Err(reply) => reply,
             }
@@ -897,6 +921,18 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Work moved to a task of its own keeps the access of whoever asked for it.
+    #[tokio::test]
+    async fn carried_work_stays_unwatched() {
+        let inside = || async { UNWATCHED.try_with(Clone::clone).ok() };
+        let run = Some(vec![("A".to_owned(), "b".to_owned())]);
+        let spawn = || async { tokio::spawn(carried(inside())).await.expect("task") };
+        assert_eq!(unwatched(spawn()).await, Some(None));
+        let env = run.clone().unwrap_or_default();
+        assert_eq!(unwatched_run(env, spawn()).await, Some(run));
+        assert_eq!(spawn().await, None);
+    }
 
     /// Tests that touch the shared saved levels take turns.
     static SHARED: Mutex<()> = Mutex::const_new(());
@@ -1021,11 +1057,11 @@ mod tests {
             .expect("launch");
         let request = json!({"type": "project_trust", "session_id": "host-x"});
         assert_eq!(
-            folder_of(&db, &request).expect("recorded folder"),
+            folder_of(&db, &request, None).expect("recorded folder"),
             "/gone/app"
         );
         let unknown = json!({"type": "project_trust", "session_id": "claude-code:none"});
-        assert!(folder_of(&db, &unknown).is_err());
+        assert!(folder_of(&db, &unknown, None).is_err());
     }
 
     #[test]

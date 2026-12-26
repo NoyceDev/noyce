@@ -1,6 +1,7 @@
 // Lead chat workers: types and the pure wording/decision helpers the Workers view uses.
 import { chatMatches } from '../data/snapshot-chats';
-export type WorkerState = 'starting' | 'running' | 'stalled' | 'finished' | 'failed' | 'stopped';
+import { money } from './format';
+export type WorkerState = 'starting' | 'running' | 'stalled' | 'finished' | 'failed' | 'stopped' | 'pausing' | 'paused';
 export type StepState = 'pending' | 'running' | 'passed' | 'failed' | 'skipped';
 export type StepName = 'checks' | 'pr' | 'merge';
 
@@ -34,7 +35,18 @@ export interface Worker {
   needs_user?: boolean;
   needs_user_kind?: string | null;
   needs_user_reason?: string | null;
+  last_message?: LastMessage | null;
+  pause?: Pause | null;
 }
+
+/** Set while a worker is pausing or paused; `note` says what became of it, or why it could not go on. */
+export interface Pause { note?: string | null }
+
+/** Where the last message from the main chat to a worker is. */
+export interface LastMessage { state: 'queued' | 'delivered' | 'read' | 'failed'; at: number }
+
+/** What became of one message to one worker, as the daemon answers. */
+export interface MessageReceipt { worker_id: string; delivery: 'delivered' | 'queued' | 'failed'; message: string }
 
 export interface AgentChoice {
   id: string;
@@ -64,7 +76,7 @@ export const STEP_TITLES: Record<StepName, string> = {
 };
 
 export function isActive(state: WorkerState): boolean {
-  return state === 'starting' || state === 'running' || state === 'stalled';
+  return state === 'starting' || state === 'running' || state === 'stalled' || state === 'pausing';
 }
 
 export function stateBadge(state: WorkerState): { label: string; tone: 'ok' | 'warn' | 'danger' | 'neutral' } {
@@ -74,6 +86,8 @@ export function stateBadge(state: WorkerState): { label: string; tone: 'ok' | 'w
     case 'stalled': return { label: 'Stalled', tone: 'warn' };
     case 'failed': return { label: 'Failed', tone: 'danger' };
     case 'stopped': return { label: 'Stopped', tone: 'neutral' };
+    case 'pausing': return { label: 'Pausing', tone: 'neutral' };
+    case 'paused': return { label: 'Paused', tone: 'neutral' };
     default: return { label: 'Starting', tone: 'neutral' };
   }
 }
@@ -129,29 +143,42 @@ export type WorkerAction = { kind: 'stop' | 'retry' | 'discard' | 'chat' | 'step
 /** The buttons a worker offers right now, in order. */
 export function actionsFor(worker: Worker): WorkerAction[] {
   const actions: WorkerAction[] = [{ kind: 'chat', label: 'Open chat' }];
-  if (isActive(worker.state)) actions.push({ kind: 'stop', label: 'Stop' });
+  if (isActive(worker.state) || worker.state === 'paused') actions.push({ kind: 'stop', label: 'Stop' });
   if (!worker.retried_as && (worker.state === 'failed' || worker.state === 'stopped' || worker.state === 'stalled')) {
     actions.push({ kind: 'retry', label: 'Retry' });
   }
-  if (worker.state === 'finished') {
-    const [checks, pr, merge] = ['checks', 'pr', 'merge'].map((n) => worker.steps.find((s) => s.name === n)?.state ?? 'pending');
-    const merged = merge === 'passed';
-    if (!merged && (checks === 'failed' || checks === 'skipped' || checks === 'passed')) {
-      actions.push({ kind: 'step', step: 'checks', label: 'Run checks' });
-    }
-    if ((checks === 'passed' || checks === 'skipped') && (pr === 'pending' || pr === 'failed')) {
-      actions.push({ kind: 'step', step: 'pr', label: 'Open PR' });
-    }
-    if (pr === 'passed' && (merge === 'pending' || merge === 'failed')) {
-      actions.push({ kind: 'step', step: 'merge', label: 'Merge' });
-    }
+  if (worker.state === 'finished') actions.push(...stepActions(worker.steps));
+  return actions;
+}
+
+/** The steps a finished worker of either kind can take right now. */
+export function stepActions(steps: WorkerStep[]): WorkerAction[] {
+  const actions: WorkerAction[] = [];
+  const [checks, pr, merge] = ['checks', 'pr', 'merge'].map((n) => steps.find((s) => s.name === n)?.state ?? 'pending');
+  if (merge !== 'passed' && (checks === 'failed' || checks === 'skipped' || checks === 'passed')) {
+    actions.push({ kind: 'step', step: 'checks', label: 'Run checks' });
+  }
+  if ((checks === 'passed' || checks === 'skipped') && (pr === 'pending' || pr === 'failed')) {
+    actions.push({ kind: 'step', step: 'pr', label: 'Open PR' });
+  }
+  if (pr === 'passed' && (merge === 'pending' || merge === 'failed' || merge === 'skipped')) {
+    actions.push({ kind: 'step', step: 'merge', label: 'Merge' });
   }
   return actions;
 }
 
+/** One heavy command in this computer's queue; `command` is left out when it belongs to another chat. */
+export interface Turn { id: string; state: 'running' | 'waiting'; command?: string | null; worker?: string | null; seconds: number }
+
+/** "cargo test (Fix login), 3 min" */
+export function turnText(turn: Turn): string {
+  const minutes = Math.floor(turn.seconds / 60);
+  return `${turn.command || 'A command of another chat'}${turn.worker ? ` (${turn.worker})` : ''}, ${minutes ? `${minutes} min` : 'less than a minute'}`;
+}
+
 /* ---------- Plans: several workers of one job, started in order (orchestration) ---------- */
 
-export type PlanWorkerStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled' | 'skipped';
+export type PlanWorkerStatus = 'pending' | 'starting' | 'running' | 'completed' | 'failed' | 'cancelled' | 'skipped' | 'pausing' | 'paused';
 
 export interface PlanWorker {
   id: string;
@@ -172,6 +199,21 @@ export interface PlanWorker {
   needs_user?: boolean;
   needs_user_kind?: string | null;
   needs_user_reason?: string | null;
+  last_message?: LastMessage | null;
+  pause?: Pause | null;
+  /** Checks, pull request and merge once it is done. */
+  steps?: WorkerStep[];
+  pr_url?: string | null;
+  pr_number?: number | null;
+}
+
+/** What the workers of a plan used, as the daemon added it up. `usd` is null when no cost is known. */
+export interface PlanSpend {
+  usd: number | null;
+  trust: 'exact' | 'estimated' | 'api' | 'unknown';
+  /** Workers whose cost is not, or not wholly, reported. */
+  unreported: number;
+  level: 'unset' | 'below' | 'near' | 'reached';
 }
 
 export type PlanState = 'draft' | 'running' | 'paused_quota' | 'cancelled' | 'completed' | 'partial_failed';
@@ -184,9 +226,11 @@ export interface Plan {
   lead_id?: string | null;
   max_concurrency: number;
   budget_usd?: number | null;
-  spent_usd: number;
+  spend?: PlanSpend;
   state: PlanState;
   archived?: boolean;
+  /** Paused as a whole: no waiting worker starts. */
+  hold?: boolean;
   workers: PlanWorker[];
   needs_user_count?: number;
 }
@@ -253,13 +297,116 @@ export const PLAN_STATE: Record<PlanState, string> = {
   partial_failed: 'Some workers failed',
 };
 
+const dollars = (usd: number) => money(usd, 'exact');
+
+/** "~$1.20 of $5.00": what a plan used, and what of it is not known. '' when there is nothing to say. */
+export function planSpendText(plan: Pick<Plan, 'budget_usd' | 'spend'>): string {
+  const { spend, budget_usd: limit } = plan;
+  const of = limit == null ? '' : ` of ${dollars(limit)}`;
+  const missing = spend?.unreported ?? 0;
+  if (spend?.usd == null) {
+    if (!missing) return limit == null ? '' : `Spending limit ${dollars(limit)}`;
+    return `Cost not reported${limit == null ? '' : `, limit ${dollars(limit)}`}`;
+  }
+  const used = `${money(spend.usd, spend.trust)}${of}`;
+  if (!missing) return `Used ${used}`;
+  return `Used at least ${used}. The cost of ${missing === 1 ? '1 worker' : `${missing} workers`} is not fully reported`;
+}
+
+export function planNearLimit(plan: Pick<Plan, 'spend'>): boolean {
+  return plan.spend?.level === 'near' || plan.spend?.level === 'reached';
+}
+
+/** The typed limit: dollars, null for none, undefined when it is no amount. */
+export function parseLimit(text: string): number | null | undefined {
+  if (!text.trim()) return null;
+  const usd = Number(text.trim().replace(/^\$/, '').replace(',', '.'));
+  return Number.isFinite(usd) && usd >= 0.01 ? usd : undefined;
+}
+
+/** The last message to a worker in plain words, or '' when it got none. */
+export function lastMessageLabel(last: LastMessage | null | undefined): string {
+  switch (last?.state) {
+    case 'queued': return 'Your last message waits until the worker is free.';
+    case 'delivered': return 'Your last message was delivered.';
+    case 'read': return 'The worker has read your last message.';
+    case 'failed': return 'Your last message may not have arrived. Open the worker\'s chat to check.';
+    default: return '';
+  }
+}
+
+/** What to say after a message went to one worker or to several. */
+export function receiptsText(receipts: MessageReceipt[]): { ok: boolean; text: string } {
+  const failed = receipts.filter((r) => r.delivery === 'failed');
+  if (receipts.length === 1) return { ok: failed.length === 0, text: receipts[0].message };
+  const queued = receipts.filter((r) => r.delivery === 'queued').length;
+  const parts = [`${receipts.length - queued - failed.length} of ${receipts.length} workers have your message`];
+  if (queued) parts.push(`${queued} get it when they are free`);
+  if (failed.length) parts.push(`${failed.length} did not get it`);
+  return { ok: failed.length === 0, text: `${parts.join(', ')}.` };
+}
+
+/** True when a one-task worker takes a message: it works, or it starts again with it. */
+export function canMessageWorker(worker: Worker): boolean {
+  const merge = worker.steps.find((s) => s.name === 'merge')?.state;
+  return !worker.archived && !worker.retried_as && !['stopped', 'pausing', 'paused'].includes(worker.state) && merge !== 'passed' && merge !== 'running';
+}
+
+/** True when a plan still belongs to a chat that can write to, stop and add workers. */
+export function canSteerPlan(plan: Plan): boolean {
+  return Boolean(plan.lead_id) && !plan.archived && plan.state !== 'cancelled';
+}
+
+export function canMessagePlanWorker(plan: Plan, worker: PlanWorker): boolean {
+  return canSteerPlan(plan) && Boolean(worker.session_id) && ['running', 'completed', 'failed'].includes(worker.status);
+}
+
+export function canStopPlanWorker(plan: Plan, worker: PlanWorker): boolean {
+  return canSteerPlan(plan) && plan.state !== 'draft' && ['running', 'pending', 'pausing', 'paused'].includes(worker.status);
+}
+
+/** What Pause and Resume can do for a worker, or for several together. */
+export interface PauseChoice { pause: boolean; now: boolean; resume: boolean }
+
+/** From the states of the workers in question (both kinds), and whether their plan is held. */
+export function pauseChoice(states: string[], held = false): PauseChoice {
+  const running = states.some((s) => s === 'starting' || s === 'running' || s === 'stalled');
+  const pausing = states.includes('pausing');
+  return { pause: running, now: !running && pausing, resume: states.includes('paused') || (held && !running && !pausing) };
+}
+
+/** What the daemon answers for one worker that was to pause or go on. */
+export interface PauseReply { worker_id: string; state: string; message: string }
+
+/** What to say after Pause or Resume, for one worker or several. */
+export function pauseText(kind: 'pause' | 'resume', replies: PauseReply[], now = false): { ok: boolean; text: string } {
+  // One that is still being started counts as on its way.
+  const ok = (r: PauseReply) => kind === 'pause' || r.state === 'running' || r.message.startsWith('It is being started');
+  if (!replies.length) return { ok: true, text: kind === 'pause' ? 'Paused. No waiting worker starts.' : 'Waiting workers start again.' };
+  if (replies.length === 1) return { ok: ok(replies[0]), text: replies[0].message };
+  if (kind === 'pause') return { ok: true, text: now ? `${replies.length} workers are stopped in a moment. Their folders stay.` : `${replies.length} workers end their step, save their work and close.` };
+  const stuck = replies.filter((r) => !ok(r));
+  const going = `${replies.length - stuck.length} of ${replies.length} workers go on.`;
+  return { ok: !stuck.length, text: stuck.length ? `${going} ${stuck[0].message}` : going };
+}
+
+/** The badge of a plan: a running plan whose workers are all paused says so. */
+export function planBadge(plan: Plan): string {
+  const paused = plan.hold || plan.workers.some((w) => w.status === 'paused');
+  const working = plan.workers.some((w) => ['starting', 'running', 'pausing'].includes(w.status));
+  return plan.state === 'running' && paused && !working ? 'Paused' : PLAN_STATE[plan.state];
+}
+
 const PLAN_WORKER_STATE: Record<PlanWorkerStatus, string> = {
   pending: 'Not started',
+  starting: 'Starting',
   running: 'Working',
   completed: 'Done',
   failed: 'Failed',
   cancelled: 'Cancelled',
   skipped: 'Skipped: an earlier worker did not finish',
+  pausing: 'Pausing: ending its step',
+  paused: 'Paused',
 };
 
 /** Only running plans start expanded; completed, cancelled, draft and paused plans start collapsed. */
@@ -275,6 +422,10 @@ export function planProgress(plan: Plan): string {
   const skipped = plan.workers.filter((w) => w.status === 'skipped').length;
   const parts = [`${done} of ${total} ${total === 1 ? 'worker' : 'workers'} done`];
   if (failed) parts.push(`${failed} failed`);
+  const stopped = plan.state === 'cancelled' ? 0 : plan.workers.filter((w) => w.status === 'cancelled').length;
+  if (stopped) parts.push(`${stopped} stopped`);
+  const paused = plan.workers.filter((w) => w.status === 'paused').length;
+  if (paused) parts.push(`${paused} paused`);
   if (skipped) parts.push(`${skipped} skipped`);
   return parts.join(' · ');
 }
@@ -284,12 +435,14 @@ export function planWorkerState(plan: Plan, worker: PlanWorker): string {
   if (worker.status === 'pending') {
     if (plan.state === 'draft') return 'Not started';
     if (plan.state === 'cancelled') return 'Cancelled';
+    if (plan.hold) return 'Waiting: the plan is paused';
     const waitingOnOthers = (worker.depends_on ?? []).some((dep) => plan.workers.find((o) => o.id === dep)?.status !== 'completed');
     return waitingOnOthers ? 'Waiting for earlier workers' : 'Waiting for an open slot';
   }
   if (worker.status === 'running' && worker.needs_user) {
     return worker.needs_user_reason || 'Needs you';
   }
+  if (worker.status === 'cancelled' && plan.state !== 'cancelled') return 'Stopped';
   return PLAN_WORKER_STATE[worker.status];
 }
 
@@ -385,11 +538,13 @@ export function workerAttentionTransitions(
 export function workersRowStatus(workers: Worker[], plans: Plan[]): string {
   const activeWorkers = workers.filter((w) => !w.archived);
   const planWorkers = plans.filter((plan) => plan.state !== 'cancelled' && !plan.archived).flatMap((plan) => plan.workers);
-  const running = activeWorkers.filter((w) => isActive(w.state)).length + planWorkers.filter((w) => w.status === 'running').length;
+  const running = activeWorkers.filter((w) => isActive(w.state)).length + planWorkers.filter((w) => ['starting', 'running', 'pausing'].includes(w.status)).length;
   const needsYou = workersNeedsUserCount(activeWorkers, plans.filter((p) => !p.archived));
   if (running && needsYou) return `Running ${running} · Needs you ${needsYou}`;
   if (needsYou) return `Needs you ${needsYou}`;
   if (running) return `Running ${running}`;
+  const paused = activeWorkers.filter((w) => w.state === 'paused').length + planWorkers.filter((w) => w.status === 'paused').length;
+  if (paused) return `Paused ${paused}`;
   const total = activeWorkers.length + planWorkers.length;
   if (!total) return 'None yet';
   const done = activeWorkers.filter((w) => w.state === 'finished').length + planWorkers.filter((w) => w.status === 'completed').length;

@@ -361,8 +361,9 @@ pub(crate) fn plan_forge(remote_url: &str, gitlab_host: Option<&str>) -> R<Forge
     }
     let detected = forge::detect_forge(remote_url, gitlab_host);
     if detected.host.is_empty() || detected.project_path.is_empty() {
+        let shown = noyce_core::origin::remote_without_login(remote_url);
         return Err(format!(
-            "Could not read the origin remote ({remote_url}). Noyce reads pull requests from GitHub, GitLab and Bitbucket Cloud remotes. Set origin to the repository's https or ssh address, then try again."
+            "Could not read the origin remote ({shown}). Noyce reads pull requests from GitHub, GitLab and Bitbucket Cloud remotes. Set origin to the repository's https or ssh address, then try again."
         ));
     }
     match detected.kind {
@@ -2292,9 +2293,10 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    let folder = crate::workspace_files::session_workspace(db, session).await;
     let (workspace, (profile_id, profile_name)) = {
         let guard = db.lock().await;
-        match crate::workspace_files::resolve_session_workspace(&guard, session) {
+        match folder {
             Ok(path) => {
                 let resolved_profile = requested_profile_id
                     .and_then(|pid| {

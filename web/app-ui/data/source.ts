@@ -43,6 +43,10 @@ export type HandoffSummaryResult = {
 
 export interface Chat {
   archived?: boolean;
+  /** On top of its project, and always in the list. */
+  pinned?: boolean;
+  /** Out of the list until then (RFC 3339); it comes back earlier when it needs the person. */
+  snoozedUntil?: string;
   id: string;
   title: string;
   agent: Agent;
@@ -176,8 +180,14 @@ export interface Message {
   at: string;
   /** What the agent said while thinking: shown in a quieter style, between its replies. */
   thought?: boolean;
+  /** The main chat of this worker sent it, not the person. The daemon says so from its own record, never from the text. */
+  fromLead?: boolean;
   /** Monotonic SQLite row sequence for persistent Remote catch-up. */
   seq?: number;
+  /** Known from its notification only: what the computer sends takes its place. */
+  pushed?: boolean;
+  /** Only the start of it. */
+  cut?: boolean;
 }
 
 /** One option an agent offers in a question. */
@@ -403,6 +413,8 @@ export interface Change {
   state?: 'changed' | 'new' | 'deleted' | 'renamed';
   /** Git's view of the file, as a git client shows it. */
   git?: { state: string; staged: boolean; unstaged: boolean; oldPath?: string; binary: boolean };
+  /** Set for what one turn of a chat changed, which is not what the folder holds now. */
+  turn?: { id: string; chat: string; note: string; changes: Change[] };
 }
 
 /** The checked-out branch of a chat's folder. */
@@ -473,9 +485,10 @@ export interface DesktopApi {
   file(path: string): Promise<Blob>;
 }
 
-import type { HostCapabilities, PairedHost } from './host-selection';
+import type { HostCapabilities, PairedHost, SwitchOffer } from './host-selection';
 import type { Place } from './new-chat-place';
-export type { HostCapabilities, PairedHost };
+import type { Outbox } from './outbox';
+export type { HostCapabilities, PairedHost, SwitchOffer };
 
 /** How the account source reaches the desktop; absent for the local source. */
 export interface Connection {
@@ -486,10 +499,18 @@ export interface Connection {
   readonly capabilities?: HostCapabilities | null;
   /** Why the link is not ready, in plain words (empty when it is, or when nothing is known). */
   readonly reason?: string;
+  /** Why this device is signed out, when nobody pressed Sign out here. */
+  readonly signedOutNote?: string;
   /** Drops the current link and builds a new one now. */
   reconnect?(): void;
   /** Switches to another paired desktop host. */
   selectHost?(desktopId: string): void;
+  /** Whether a computer is in the account now. Rejects when the account does not answer. */
+  hasHost?(desktopId: string): Promise<boolean>;
+  /** Another computer to ask about while the selected one does not answer; set once per outage. */
+  readonly switchOffer?: SwitchOffer | null;
+  /** Stays with the selected computer: nothing more is asked until it has answered and gone again. */
+  keepWaiting?(): void;
   /** Removes a desktop from the account (one that is gone or was set up again). */
   forgetHost?(desktopId: string): Promise<void>;
   onChange(fn: () => void): () => void;
@@ -521,7 +542,12 @@ export function commandReply(cause: unknown): Reply | null {
 
 /** True when the desktop refused because the agent is mid-turn (code `busy`), which the turn's end settles. */
 export function isBusyRefusal(cause: unknown): boolean {
-  return (commandReply(cause)?.code ?? (cause as { code?: unknown } | null)?.code) === 'busy';
+  return errorCode(cause) === 'busy';
+}
+
+/** The code the computer gave with a refusal, over the link or over HTTP; '' without one. */
+export function errorCode(cause: unknown): string {
+  return String(commandReply(cause)?.code ?? (cause as { code?: unknown } | null)?.code ?? '');
 }
 
 export interface MessageSearchFilters {
@@ -576,10 +602,16 @@ export interface Source {
    * `limit` asks for fewer of the newest events, so a chat already on screen fetches only its end.
    */
   messages(chatId: string, before?: string, limit?: number): Promise<Message[]>;
+  /**
+   * Part of a chat: up to `lead` messages before the event `id`, then `limit` from that one on.
+   * Empty when the chat no longer has it.
+   */
+  messagesAround?(chatId: string, id: string, lead: number, limit: number): Promise<Message[]>;
   send(chatId: string, text: string): Promise<void>;
   /** Returns the actual delivery receipt so queued work is not shown as already sent. */
   /** `id` makes a retry idempotent: the computer answers a repeated id instead of delivering twice. */
   /** `shell` marks `text` as a `!` shell command: the computer asks the agent to run it under its own sandbox and approvals. */
+  /** Status `waiting`: the computer cannot be reached, and the message waits in `outbox`. */
   sendWithReceipt?(chatId: string, text: string, id?: string, shell?: boolean): Promise<Reply>;
   interrupt(chatId: string): Promise<void>;
   /** Moves the conversation to another model, carrying it over. */
@@ -621,11 +653,17 @@ export interface Source {
    * gets the same features. Rejects with the desktop's message on an error reply.
    */
   command(request: Record<string, unknown>, reply: string, timeoutMs?: number): Promise<Reply>;
+  /** On a phone or browser: reads Jake from the account while his screen is open. Answers how to stop. */
+  openJake?(): () => void;
   connection?: Connection;
+  /** Messages that wait on this device until the computer can be reached. */
+  outbox?: Pick<Outbox, 'items' | 'sending' | 'editing' | 'onChange' | 'needs' | 'agree' | 'hold' | 'remove' | 'restore' | 'send'>;
   /** When the desktop last produced the data being shown (ISO time), if known. */
   dataAsOf?(chatId?: string): string | undefined;
   /** True when an offline-cached chat has older messages on the desktop that were not saved locally. */
   hasMoreOfflineMessages?(chatId: string): boolean;
+  /** The copy of a chat saved on this device, to show until the computer has answered. */
+  savedMessages?(chatId: string): Promise<Message[] | null>;
   /** Full-text searches messages across all non-deleted chats on the desktop. */
   searchMessages?(query: string, filters?: MessageSearchFilters): Promise<MessageSearchPage>;
   /** Reads this host's Desktop Remote toggle settings. */

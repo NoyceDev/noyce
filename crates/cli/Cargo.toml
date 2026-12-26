@@ -49,6 +49,7 @@ chrono = { workspace = true }
 workspace = true
 
 [dev-dependencies]
+rusqlite = { workspace = true }
 tempfile = { workspace = true }
 sysinfo = { workspace = true }
 serde_json = { workspace = true }

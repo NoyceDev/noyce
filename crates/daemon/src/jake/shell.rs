@@ -56,7 +56,14 @@ pub(super) async fn answer(
                 return Ok(Said::No { why });
             }
             let repo = workspace_label(target, &folder);
-            let said = guest::check(db, &host(seen, name), who, Path::new(&repo)).await;
+            let said = guest::check(
+                db,
+                &host(seen, name),
+                Some(&target.id),
+                who,
+                Path::new(&repo),
+            )
+            .await;
             return Ok(said.unwrap_or_else(|why| Said::No { why }));
         }
         Ask::Look { id } => {

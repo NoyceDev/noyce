@@ -22,6 +22,7 @@ const QUERY: &str = r#"query NoyceJake {
   }
   viewer @include(if: CHECKS) {
     pullRequests(states: OPEN, first: 50, orderBy: { field: UPDATED_AT, direction: DESC }) {
+      pageInfo { hasNextPage }
       nodes { number title url repository { nameWithOwner } commits(last: 1) { nodes { commit { statusCheckRollup { state
         contexts(first: 100) { nodes {
           ... on CheckRun { name conclusion } ... on StatusContext { context state }
@@ -227,9 +228,11 @@ pub(super) async fn ask(
             }));
     }
     if on(EventSource::Ci) {
-        polled
-            .states
-            .extend(nodes(&data["viewer"]["pullRequests"]).filter_map(checks));
+        let pulls = &data["viewer"]["pullRequests"];
+        polled.states.extend(nodes(pulls).filter_map(checks));
+        if whole && is_all(pulls) {
+            polled.listed.push("checks:".to_owned());
+        }
     }
     Ok(polled)
 }
@@ -269,6 +272,11 @@ pub(super) fn item(source: EventSource, kind: EventKind, node: &Value) -> Option
 
 pub(super) fn nodes(list: &Value) -> impl Iterator<Item = &Value> {
     list["nodes"].as_array().into_iter().flatten()
+}
+
+/// Whether a list is there and has no further page.
+pub(super) fn is_all(list: &Value) -> bool {
+    list["nodes"].is_array() && list["pageInfo"]["hasNextPage"] == false
 }
 
 pub(super) fn names(labels: &Value) -> Vec<String> {

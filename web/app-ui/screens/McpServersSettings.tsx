@@ -15,6 +15,8 @@ import {
   type Draft, type FoundProblem, type FoundServer, type McpList, type McpServer, type TestOutcome,
 } from '../ui/mcp-servers';
 import { Group, Row, Segmented, Switch } from './Settings';
+import { useTransientNotice } from '../ui/live';
+import { Toast } from '../ui/Toast';
 
 type TestState = { busy: boolean; outcome?: TestOutcome; error?: string };
 
@@ -38,7 +40,8 @@ export function McpServersSettings({ api, source }: { api: DesktopApi; source?: 
   const [loadError, setLoadError] = useState('');
   const [draft, setDraft] = useState<Draft | null>(null);
   const [tests, setTests] = useState<Record<string, TestState>>({});
-  const [notice, setNotice] = useState('');
+  const toast = useTransientNotice();
+  const [, setNotice] = toast;
   const [error, setError] = useState('');
   const [removing, setRemoving] = useState<McpServer | null>(null);
   const [busy, setBusy] = useState('');
@@ -139,7 +142,7 @@ export function McpServersSettings({ api, source }: { api: DesktopApi; source?: 
           </Row>
         )}
       </Group>
-      {notice && <p className="status ok" role="status">{notice}</p>}
+      <Toast of={toast} />
       {error && <p className="error" role="alert">{error}</p>}
       {draft && (
         <Editor
@@ -287,7 +290,7 @@ function Editor({ api, list, initial, test, onTest, onCancel, onSaved }: { api: 
         {!d.allProjects && (
           <>
             <div className="mcp-checks" role="group" aria-label="Project folders where it applies">
-              {folders.length === 0 && <p className="set-desc">No projects yet. Add a folder below.</p>}
+              {folders.length === 0 && <EmptyState size="inline" title="No projects yet." reason="Add a folder below." />}
               {folders.map((path) => (
                 <label key={path} className="small ov-check" title={path}>
                   <input className="control-check" type="checkbox" checked={d.projects.includes(path)} onChange={(e) => set({ projects: e.target.checked ? [...d.projects, path] : d.projects.filter((x) => x !== path) })} />

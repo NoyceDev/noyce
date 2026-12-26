@@ -13,7 +13,7 @@ export default function Page() {
       path="/docs/composer" updated="2026-12-25"
       published="2026-12-05"
       title="The Message Box: Models, Effort, Attachments and Send Later"
-      answer="The message box at the bottom of every chat is where you choose the agent and model, set thinking effort, attach files, mention project files with @, insert quick actions with /, and schedule a message for later. On the new chat screen it also picks the folder, where the chat runs and the account profile."
+      answer="The message box at the bottom of every chat is where you choose the agent and model, set thinking effort, attach files, mention project files with @, insert quick actions with /, schedule a message for later, and pick up the next message Claude Code suggests. On the new chat screen it also picks the folder, where the chat runs and the account profile."
     >
       <section>
         <h2>{"Choose the agent and model"}</h2>
@@ -62,6 +62,12 @@ export default function Page() {
         <h2>{"Send, queue and stop"}</h2>
         <p>{"Press Enter to send and Shift+Enter for a new line. While the agent works, the send button becomes Queue message: your message waits at the end of the chat as a lighter bubble and goes out when the turn ends. With an empty box, the button stops the agent."}</p>
         <p>{"Point at a waiting message or tap it: Send now adds it to the running turn or sends it as soon as the agent is ready, and asks before it stops anything; Edit changes its text or time, and Remove deletes it."}</p>
+      </section>
+      <section>
+        <h2>{"Suggested messages"}</h2>
+        <p>{"When Claude Code has finished a turn, it can suggest your next message. Noyce shows it in grey in the empty message box. Press Tab, or tap Use on a phone, to put it in the box, change it if you like, and send it yourself: Enter on the empty box does nothing. Escape hides it, and it goes away when you type, attach a file or the agent starts to work again."}</p>
+        <p>{"The words are Claude Code's own; Noyce never writes one. Claude Code uses a short extra request for each suggestion, which counts toward your plan's usage or API cost, also when you are close to a limit. Settings, Agents, Suggested messages turns them off, and then Claude Code makes none in chats that start or resume from Noyce. If you turned suggestions off in Claude Code itself, they stay off."}</p>
+        <p>{"Not every turn gets one. Codex and Antigravity do not suggest messages, and chats on SSH machines do not show them."}</p>
       </section>
       <section>
         <h2>{"Quote and ask in side chat"}</h2>

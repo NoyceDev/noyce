@@ -139,7 +139,7 @@ pub(crate) fn task_branch_name(provider: TaskProvider, key: &str, title: &str) -
     format!("task/{}-{key_part}-{suffix}", provider.as_str())
 }
 
-fn is_auth_revoked(text: &str) -> bool {
+pub(crate) fn is_auth_revoked(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     lower.contains("not logged")
         || lower.contains("auth login")
@@ -621,6 +621,12 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                 .and_then(Value::as_str)
                 .unwrap_or("default");
             let requested_profile = request.get("profile_id").and_then(Value::as_str);
+            let ws = match requested_profile {
+                Some(_) => None,
+                None => crate::workspace_files::session_workspace(db, scope)
+                    .await
+                    .ok(),
+            };
             let (profile_id, profile_name) = {
                 let guard = db.lock().await;
                 if let Some(req_pid) = requested_profile {
@@ -632,7 +638,6 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                         Err(msg) => return json!({"type": "error", "message": msg}),
                     }
                 } else {
-                    let ws = crate::workspace_files::resolve_session_workspace(&guard, scope).ok();
                     crate::profiles::session_or_workspace_profile(
                         &guard,
                         (scope != "default").then_some(scope),
@@ -652,10 +657,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                         .map(std::path::PathBuf::from);
                     let workspace = match repo {
                         Some(path) => Ok(path),
-                        None => {
-                            let guard = db.lock().await;
-                            crate::workspace_files::resolve_session_workspace(&guard, scope)
-                        }
+                        None => crate::workspace_files::session_workspace(db, scope).await,
                     };
                     let Ok(workspace) = workspace else {
                         return json!({"type":"tasks","provider":"github","tasks":[],"stale":false,"has_more":false,"unavailable":"Open a git workspace to load GitHub issues."});

@@ -747,6 +747,37 @@ pub(crate) async fn in_project<T>(folder: PathBuf, command: impl Future<Output =
     PROJECT.scope(folder, command).await
 }
 
+/// [`resolve_session_workspace`] on a worker thread and without the shared database lock. The
+/// folder can be on a disk that takes seconds to answer (WSL, a network drive), and every write
+/// and many reads of Noyce wait for that lock.
+pub(crate) async fn session_workspace(
+    db: &Arc<Mutex<Database>>,
+    session_id: &str,
+) -> Result<PathBuf, &'static str> {
+    // Folders in scope belong to this task: a worker thread does not see them.
+    if let Some(folder) = scoped_workspace(session_id) {
+        return folder;
+    }
+    let (db, id) = (Arc::clone(db), session_id.to_owned());
+    tokio::task::spawn_blocking(move || {
+        crate::reads::read_blocking(&db, |db| resolve_session_workspace(db, &id))
+    })
+    .await
+    .unwrap_or(Err("Session workspace is unavailable"))
+}
+
+/// [`folder_named_by`] without the shared database lock (see [`session_workspace`]).
+pub(crate) async fn folder_named(
+    db: &Arc<Mutex<Database>>,
+    session_id: &str,
+    folder: &str,
+) -> String {
+    session_workspace(db, session_id).await.map_or_else(
+        |_| folder.to_owned(),
+        |chat| noyce_core::wsl::folder_named_in(&chat.to_string_lossy(), folder),
+    )
+}
+
 /// `folder` as an agent named it in the chat `session_id`, spelled for this computer.
 pub(crate) fn folder_named_by(db: &Database, session_id: &str, folder: &str) -> String {
     resolve_session_workspace(db, session_id).map_or_else(
@@ -755,27 +786,44 @@ pub(crate) fn folder_named_by(db: &Database, session_id: &str, folder: &str) -> 
     )
 }
 
+/// The answer that needs neither the database nor a disk.
+fn scoped_workspace(session_id: &str) -> Option<Result<PathBuf, &'static str>> {
+    if let Ok(folder) = PROJECT.try_with(Clone::clone) {
+        return Some(Ok(folder));
+    }
+    if session_id.trim().is_empty() || session_id.len() > 128 {
+        return Some(Err("Invalid session"));
+    }
+    // A remote chat in scope: its folder on the SSH target (git runs there).
+    if let Some(folder) = crate::ssh_host::scoped_folder() {
+        return Some(Ok(folder));
+    }
+    (session_id == crate::jake::HERE).then(|| Ok(crate::jake::folder()))
+}
+
+/// Whether `path` is a folder. Asks the disk, which can take seconds.
+fn is_folder(path: &Path) -> bool {
+    // Tests stand in for such a disk by a folder of this name.
+    #[cfg(test)]
+    if path.iter().any(|part| part == "slow-disk") {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+    path.is_dir()
+}
+
+/// The folder a chat works in. Code that holds the shared database lock must not call this: see
+/// [`session_workspace`].
 pub(crate) fn resolve_session_workspace(
     db: &Database,
     session_id: &str,
 ) -> Result<PathBuf, &'static str> {
-    if let Ok(folder) = PROJECT.try_with(Clone::clone) {
-        return Ok(folder);
-    }
-    if session_id.trim().is_empty() || session_id.len() > 128 {
-        return Err("Invalid session");
-    }
-    // A remote chat in scope: its folder on the SSH target (git runs there).
-    if let Some(folder) = crate::ssh_host::scoped_folder() {
-        return Ok(folder);
-    }
-    if session_id == crate::jake::HERE {
-        return Ok(crate::jake::folder());
+    if let Some(folder) = scoped_workspace(session_id) {
+        return folder;
     }
     let hosted = noyce_pty::list_active_sessions();
     if let Some(record) = hosted.iter().find(|r| r.session_id == session_id) {
         let path = PathBuf::from(&record.repo_path);
-        if path.is_dir() {
+        if is_folder(&path) {
             return Ok(path);
         }
     }
@@ -785,12 +833,20 @@ pub(crate) fn resolve_session_workspace(
         .flatten()
     {
         let path = PathBuf::from(&record.repo_path);
-        if path.is_dir() {
+        if is_folder(&path) {
             return Ok(path);
         }
     }
     let native_id = crate::remote::active_conversation_id(db, session_id, &sessions, &hosted)
-        .unwrap_or_else(|_| crate::remote::conversation_session_id(session_id, &sessions, &hosted));
+        .unwrap_or_else(|_| {
+            // A read connection cannot save a new tie between a chat and its host; the next
+            // sweep does. What is running and what was saved before still say which chat it is.
+            let bound = crate::remote::conversation_session_id(session_id, &sessions, &hosted);
+            match db.conversation_target(session_id) {
+                Ok(Some((host, native, _))) if bound == session_id => native.unwrap_or(host),
+                _ => bound,
+            }
+        });
     if let Some(record) = hosted.iter().find(|r| {
         sessions
             .iter()
@@ -798,7 +854,7 @@ pub(crate) fn resolve_session_workspace(
             .is_some_and(|s| Some(r.child_pid) == s.pid || r.session_id == s.id)
     }) {
         let path = PathBuf::from(&record.repo_path);
-        if path.is_dir() {
+        if is_folder(&path) {
             return Ok(path);
         }
     }
@@ -814,7 +870,7 @@ pub(crate) fn resolve_session_workspace(
             focus_found = true;
             if let Some(folder) = target.repo_root.filter(|path| !path.trim().is_empty()) {
                 let path = PathBuf::from(folder);
-                return if path.is_dir() {
+                return if is_folder(&path) {
                     Ok(path)
                 } else {
                     Err(
@@ -829,7 +885,7 @@ pub(crate) fn resolve_session_workspace(
             && !launch.repo.trim().is_empty()
         {
             let path = PathBuf::from(launch.repo);
-            return if path.is_dir() {
+            return if is_folder(&path) {
                 Ok(path)
             } else {
                 Err(
@@ -1022,11 +1078,15 @@ pub(crate) async fn remote_command(
             Err(message) => return json!({"type": "error", "message": message}),
         };
     let chat_files = if remote {
-        let db = db.lock().await;
         // Older attachments moved out of the folder the chat was opened in.
-        let opened = resolve_session_workspace(&db, session_id);
-        let opened = opened.as_deref().unwrap_or(&workspace);
-        Some(Arc::new(ChatFiles::of(&db, session_id, opened)))
+        let opened = session_workspace(db, session_id).await;
+        let opened = opened.unwrap_or_else(|_| workspace.clone());
+        let chat = session_id.to_owned();
+        let read = crate::reads::read(db, move |db| ChatFiles::of(db, &chat, &opened));
+        let Some(files) = read.await else {
+            return json!({"type": "error", "message": "Could not read this chat's files"});
+        };
+        Some(Arc::new(files))
     } else {
         None
     };

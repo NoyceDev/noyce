@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import type { Source } from '../data/source';
 import { Icon } from './Icon';
+import { useTransientNotice } from './live';
+import { Toast } from './Toast';
 
 const reason = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/\.$/, '');
 
@@ -15,14 +17,15 @@ export function OpenExternalFile({ source, sessionId, path, what = "Noyce can't 
 }) {
   const [busy, setBusy] = useState<'open' | 'reveal' | null>(null);
   const [note, setNote] = useState('');
-  const [failed, setFailed] = useState(false);
+  const toast = useTransientNotice();
+  const [, say] = toast;
   // On a phone or the web, the file is opened on the computer that runs Noyce.
   const elsewhere = source.kind === 'account';
   const run = (kind: 'open' | 'reveal') => {
-    setBusy(kind); setNote(''); setFailed(false);
+    setBusy(kind); setNote(''); say('');
     source.command({ type: kind === 'open' ? 'open_file' : 'reveal_file', session_id: sessionId, path }, 'open_file_ack')
-      .then(() => setNote(kind === 'open' ? 'Opened in your default app.' : 'Showing the file in its folder.'))
-      .catch((e: unknown) => { setFailed(true); setNote(`Could not ${kind === 'open' ? 'open the file' : 'show the file in its folder'}: ${reason(e)}. Try again, or open it from your file manager.`); })
+      .then(() => say(kind === 'open' ? 'Opened in your default app.' : 'Showing the file in its folder.'))
+      .catch((e: unknown) => { setNote(`Could not ${kind === 'open' ? 'open the file' : 'show the file in its folder'}: ${reason(e)}. Try again, or open it from your file manager.`); })
       .finally(() => setBusy(null));
   };
   return (
@@ -37,7 +40,8 @@ export function OpenExternalFile({ source, sessionId, path, what = "Noyce can't 
           {elsewhere && <p className="small faint">This opens the file on the computer running Noyce, not on this device.</p>}
         </>
       )}
-      <p className={`small ${failed ? 'error' : 'faint'}`} role={failed ? 'alert' : 'status'}>{note}</p>
+      {note && <p className="small error" role="alert">{note}</p>}
+      <Toast of={toast} />
     </div>
   );
 }

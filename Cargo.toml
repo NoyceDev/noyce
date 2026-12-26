@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "2.5.2"
+version = "2.6.0"
 edition = "2024"
 rust-version = "1.93"
 license-file = "LICENSE"
@@ -30,7 +30,7 @@ clap = { version = "4.5", features = ["derive", "env"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tokio = { version = "1.40", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "net", "signal", "process"] }
-rusqlite = { version = "0.40", features = ["chrono", "bundled"] }
+rusqlite = { version = "0.40", features = ["chrono", "bundled", "backup", "serialize"] }
 notify = "8.0"
 sysinfo = "0.36"
 axum = { version = "0.8", features = ["ws", "macros"] }
@@ -60,6 +60,9 @@ vt100 = "0.15"
 # Jake's calendar and mail: iCalendar with repeats, WebDAV answers, IMAP, MIME and SMTP. All use
 # the TLS stack reqwest brings and the system's certificates.
 calcard = { version = "0.3", default-features = false }
+# Time zones by name, with their data in the program: Windows has none of its own.
+jiff = { version = "1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }
+jiff-tzdb = "1"
 roxmltree = "0.21"
 async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
 mail-parser = { version = "0.11", features = ["full_encoding"] }

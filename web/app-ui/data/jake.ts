@@ -2,7 +2,8 @@
 // from the desktop (`{"type":"jake"}`), which decides everything. Here it is only arranged.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { announceChange, useDataChanged } from './changes';
-import type { Source } from './source';
+import type { Reply, Source } from './source';
+import { useToldByJake } from './told-by-jake';
 import { withAttachments } from '../ui/attachment-upload';
 import type { WidgetJake } from '../../lib/widget-bridge';
 
@@ -16,6 +17,8 @@ export type JakeMessage = {
   several?: boolean;
   /** Files on their way: only in a message this window is sending. */
   files?: File[];
+  /** It is in the account and no computer has it yet. */
+  waits?: boolean;
 };
 export type JakeQuote = { id: string; mine: boolean; text: string };
 /** The chat his files belong to. */
@@ -35,6 +38,8 @@ export type JakeTask = {
   task: { id: string; source: string; ticket_key: string; title: string; status: string; url: string | null; wait: { reason: string } | null; updated_at: string };
   steps: { id: string; kind: string; agent: string | null; run_id: string | null; finished_at: string | null; verdict: string | null }[];
   outbox: JakeDraft[];
+  /** The person answered on this device, and no computer has the answer yet. */
+  asked?: boolean;
 };
 export type JakeReminder = { id: number; text: string; repeat: string; act: boolean; due_at: string };
 export type JakeListItem = { id: number; list: string; text: string; done_at: string | null };
@@ -46,16 +51,29 @@ export type JakeState = {
   reminders: JakeReminder[]; lists: JakeListItem[];
   accounts?: JakeAccount[];
   machines?: JakeMachines;
+  /** Over Remote this computer answers about him only to a device that has his key. An older desktop does not say. */
+  keyed?: boolean;
   /** Why the computer he is on could not be asked. Then this is what was known here last. */
   away?: string;
-  usage_today: { input_tokens: number; output_tokens: number; cost_usd: number | null };
+  /** Null when only a computer could say. */
+  usage_today: { input_tokens: number; output_tokens: number; cost_usd: number | null } | null;
+  /** Read from the account: no computer that has him is connected here. `note`: what the person has to know of that. */
+  account?: { note: string | null };
 };
 export type JakeThread = { messages: JakeMessage[]; typing: boolean; doing: string | null; earlier: boolean };
+
+/** Said on a phone or browser that has no key of his, while no computer answers. */
+export const NOT_APPROVED = 'This device cannot read Jake by itself yet. When a computer that has him is on, open Jake\u2019s settings here, show a code under Computers and phones, and type it on that computer.';
+
+/** Said along with these, so his reminders go by the clock of the person, not of the computer he runs on. */
+const WITH_ZONE = ['say', 'settings', 'state'];
+export const timeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 /** Asks Jake for something. Throws what the desktop said when it could not. */
 export async function askJake<T = JakeState>(source: Source, op: string, more: Record<string, unknown> = {}): Promise<T> {
   try {
-    return await source.command({ type: 'jake', op, ...more }, 'jake', op === 'approve' || op === 'connect' ? 120_000 : undefined) as unknown as T;
+    const zone = WITH_ZONE.includes(op) && timeZone();
+    return await source.command({ type: 'jake', op, ...(zone && { zone }), ...more }, 'jake', op === 'approve' || op === 'connect' ? 120_000 : undefined) as unknown as T;
   } catch (error) {
     // What Noyce before 2.4.4 answers. The phone's own console is newer than the computer it shows.
     if (error instanceof Error && /unsupported remote command/i.test(error.message)) throw new Error('The Noyce on this computer is from before Jake. Update it there, then try again.');
@@ -65,6 +83,9 @@ export async function askJake<T = JakeState>(source: Source, op: string, more: R
 
 /** What the person calls a task. */
 export const taskName = ({ task }: JakeTask) => (task.source === 'local' ? task.title : `${task.ticket_key}: ${task.title}`);
+
+/** The tasks he is still busy with. One that was sent, stopped, thrown away or failed is over. */
+export const openTasks = (tasks: JakeTask[]) => tasks.filter(({ task }) => !['published', 'discarded', 'cancelled', 'failed'].includes(task.status));
 
 /** Where a task stands, in words. */
 export function taskWords({ task }: JakeTask): string {
@@ -87,6 +108,7 @@ export type JakeComputer = { id: string; name: string; away?: string | null };
 /** Where he can run. With only this computer there is no `list`. */
 export type JakeMachines = {
   me?: string; on?: string | null; arriving?: boolean; /** Let in, and nothing has arrived yet. */ joining?: boolean; trouble?: string | null;
+  /** Two of him met, or this one is an older copy. */ choose?: 'which' | 'copy' | null; /** Another device took this computer off: what he had here stays until the person decides. */ taken_off?: boolean; /** While many things move into the account. */ progress?: { done: number; of: number } | null;
   list?: JakeComputer[]; waiting?: JakeComputer[]; asks?: (JakeComputer & { code: string }) | null;
 };
 
@@ -104,20 +126,22 @@ export type JakeReply = 'start' | 'later' | 'send' | 'discard' | 'open-chat' | '
 /** The quick replies under a message. Only the newest message about a task has them. */
 export function repliesTo(message: JakeMessage, thread: JakeMessage[], state: JakeState | null): JakeReply[] {
   if (message.mine) return message.error ? ['again'] : [];
-  if (message.chat_id) return ['open-chat'];
+  // Chats and what goes on in them are on his computers.
+  if (message.chat_id) return state?.account ? [] : ['open-chat'];
   if (!message.about || !state) return [];
   const item = state.brief.find((it) => `news-${it.id}` === message.id);
   const link: JakeReply[] = item?.event.url && !message.several ? ['open-link'] : [];
   // Answered once the project is chosen: then the item is gone.
-  if (message.about === 'unmapped') return item ? ['settings', ...link] : [];
+  if (message.about === 'unmapped') return item ? [...(state.account ? [] : ['settings' as const]), ...link] : [];
   if (!message.task_id) return link;
+  if (state.account && message.about === 'working') return [];
   if (message.about === 'working') return state.tasks.some((it) => it.task.id === message.task_id && it.rows?.length) ? [] : state.tasks.some((it) => it.task.id === message.task_id && it.steps.some((step) => step.run_id)) ? ['open-chat'] : [];
   if (thread.findLast((it) => it.task_id === message.task_id)?.id !== message.id) return [];
   const about = state.tasks.find((it) => it.task.id === message.task_id);
-  if (!about) return [];
+  if (!about || about.asked) return [];
   const { status, wait } = about.task;
   if (status === 'drafted') return ['send', 'discard'];
-  if (status === 'waiting' && wait?.reason === 'approval') return about.outbox.some((it) => it.state === 'draft' || it.state === 'failed') ? ['send', 'discard'] : ['open-chat'];
+  if (status === 'waiting' && wait?.reason === 'approval') return about.outbox.some((it) => it.state === 'draft' || it.state === 'failed') ? ['send', 'discard'] : state.account ? [] : ['open-chat'];
   if (status === 'proposed') {
     if (message.about === 'review_requested') return item?.event.url ? ['start', 'open-link', 'later'] : ['start', 'later'];
     return ['start', 'later'];
@@ -256,7 +280,11 @@ export function useJakeThread(source: Source) {
       await before;
       const whole = await withAttachments(source, JAKE_CHAT, text, own);
       const mine = ++asked.current;
-      take(mine, await askJake<JakeThread>(source, 'say', { id, text: whole, since: since.current, ...(more.replyTo ? { reply_to: more.replyTo.id } : {}) }));
+      const direct = () => askJake<Reply>(source, 'say', { id, text: whole, since: since.current, ...(more.replyTo ? { reply_to: more.replyTo.id } : {}) });
+      // Files need the computer; words can wait here for it, and then answer nothing (data/outbox.ts).
+      const reply = source.outbox && !own.length ? await source.outbox.send(JAKE_CHAT, whole, id, { title: 'Jake', replyTo: more.replyTo?.id, direct }) : await direct();
+      if (reply.status === 'waiting') { setSent((all) => all.filter((it) => it.id !== id)); return; }
+      take(mine, reply as unknown as JakeThread);
       files.current.delete(id);
       announceChange(source, ['jake']);
     } catch (e) {
@@ -279,7 +307,8 @@ export function useJakeThread(source: Source) {
     since.current = new Date(to ? Math.min(Date.parse(to) - DAY, from) : from - 28 * DAY).toISOString();
     return load();
   }, [load]);
-  const known = thread?.messages ?? [];
+  const told = useToldByJake(source, thread);
+  const known = [...(thread?.messages ?? []), ...told];
   const messages = [...known.filter((m) => !sent.some((it) => it.id === m.id)), ...sent];
   return { messages, typing: typing || sent.some((it) => !it.error), doing: thread?.doing ?? null, loaded: thread !== null, error, say, react, star, back, earlier: Boolean(thread?.earlier), load };
 }

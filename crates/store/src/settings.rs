@@ -1043,3 +1043,36 @@ fn onboarding_state_round_trips_and_only_noyce_use_marks_an_existing_install() {
         .expect("noyce chat");
     assert!(db.has_noyce_history().expect("noyce chat"));
 }
+
+#[cfg(test)]
+mod turn_to_write_tests {
+    use crate::Database;
+
+    /// One that read before another connection wrote was refused at once.
+    #[test]
+    fn a_write_that_reads_first_waits_for_the_one_before_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let mut one = Database::open(&path).unwrap();
+        let mut two = Database::open_migrated(&path).unwrap();
+        one.conn
+            .execute_batch("CREATE TABLE turn (at TEXT)")
+            .unwrap();
+        let read = "SELECT count(*) FROM turn";
+        let write = "INSERT INTO turn VALUES (?1)";
+        let (begun, go) = std::sync::mpsc::channel();
+        let first = std::thread::spawn(move || {
+            let turn = one.conn.transaction().unwrap();
+            let _: i64 = turn.query_row(read, [], |row| row.get(0)).unwrap();
+            begun.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            turn.execute(write, ["one"])?;
+            turn.commit()
+        });
+        go.recv().unwrap();
+        let turn = two.conn.transaction().unwrap();
+        turn.execute(write, ["two"]).unwrap();
+        turn.commit().unwrap();
+        first.join().unwrap().unwrap();
+    }
+}

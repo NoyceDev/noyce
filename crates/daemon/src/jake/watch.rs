@@ -11,7 +11,7 @@ use noyce_core::jake::{
 use noyce_core::redact::redact_chat_content;
 use noyce_store::{Database, JakeCursor};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
@@ -36,6 +36,8 @@ pub(super) struct Polled {
     pub(super) talks: Vec<Talk>,
     /// Some states may be missing from the answer.
     pub(super) partial: bool,
+    /// Beginnings of the keys of which `states` has everything: what is not there is closed.
+    pub(super) listed: Vec<String>,
 }
 
 /// Why a source gave no answer.
@@ -141,9 +143,12 @@ pub(super) async fn projects_on(
     };
     let mut repos: Vec<String> = projects
         .iter()
-        .filter_map(|it| it.canonical_key.strip_prefix(host)?.strip_prefix('/'))
+        .filter_map(|it| it.address().strip_prefix(host)?.strip_prefix('/'))
         .map(str::to_owned)
         .collect();
+    // Clones with and without a token are projects of their own, of one repository.
+    let mut seen = HashSet::new();
+    repos.retain(|repo| seen.insert(repo.clone()));
     repos.sort_by_key(|repo| !mapped(repo));
     repos.truncate(MOST_REPOS);
     Ok(repos)
@@ -296,7 +301,8 @@ impl Watcher {
     }
 }
 
-fn news(seen: &mut Seen, source: EventSource, polled: Polled) -> Vec<JakeEvent> {
+pub(super) fn news(seen: &mut Seen, source: EventSource, polled: Polled) -> Vec<JakeEvent> {
+    seen.lists(polled.listed);
     let mut news = seen.states(polled.states, !polled.partial);
     news.extend(nudges(polled.talks));
     if let Some((tickets, complete)) = polled.tickets {
@@ -326,6 +332,7 @@ pub(super) async fn save(
                 news.extend(intake::still_asked(db, &seen, source, now)?);
             }
             let changed = intake::apply(db, &settings, news, now)?;
+            let settled = intake::settle(db, &seen, source, now)?;
             if source.has_repos() {
                 intake::withdraw(db, &seen, source, now)?;
             }
@@ -336,7 +343,7 @@ pub(super) async fn save(
                 last_change_at: if changed { Some(now) } else { last },
                 backoff_until: None,
             })?;
-            Ok::<_, noyce_store::Error>(changed)
+            Ok::<_, noyce_store::Error>(changed || settled)
         })
     })
     .await?;

@@ -41,6 +41,8 @@ pub struct Capabilities {
     pub compact: bool,
     /// Effort levels the agent takes (a model may take fewer).
     pub efforts: &'static [&'static str],
+    /// The agent itself suggests the next message when it has finished, and Noyce can read it.
+    pub suggestions: bool,
     /// Permission prompts can be answered on a card.
     pub permission_card: bool,
     /// Questions can be answered on a card.
@@ -67,6 +69,9 @@ pub fn capabilities(agent: &str, protocol: bool) -> Capabilities {
         model_mid_turn: model_in_place && protocol,
         compact: supports_compact(id),
         efforts: crate::effort::agent_levels(id),
+        // Watched after a turn: Claude Code 2.1.358 suggests a message; Codex 0.179 shows a fixed
+        // placeholder and Antigravity 1.6 an empty box.
+        suggestions: id == "claude-code" && !protocol,
         permission_card: route.permission_card,
         question_card: route.question_card,
         fallback_reason: route.fallback_reason,
@@ -129,6 +134,16 @@ mod tests {
         assert!(capabilities("codex", false).model_in_place);
         assert!(!capabilities("antigravity", false).model_in_place);
         assert!(!capabilities("opencode", false).compact);
+        assert!(capabilities("claude", false).suggestions);
+        for (agent, protocol) in [
+            ("codex", true),
+            ("codex", false),
+            ("agy", true),
+            ("agy", false),
+            ("opencode", false),
+        ] {
+            assert!(!capabilities(agent, protocol).suggestions, "{agent}");
+        }
         assert!(!capabilities("generic-cli:aider", false).question_card);
         assert_eq!(
             capabilities("generic-cli:aider", false).agent,

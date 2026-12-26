@@ -1,0 +1,369 @@
+{
+  "jake_brief_item/1": {
+    "created_at": "2026-12-20 09:01:00+00:00",
+    "dismissed_at": null,
+    "event_id": 1,
+    "id": 1,
+    "kind": "task_proposed",
+    "said": {
+      "at": "2026-12-20T09:01:00Z",
+      "chat_id": null,
+      "link": "https://linear.test/NOY-1",
+      "several": false,
+      "task_id": "t1",
+      "text": "NOY-1 Add an export is yours now. Shall I start on it?"
+    },
+    "task_id": "t1"
+  },
+  "jake_brief_item/2": {
+    "created_at": "2026-12-20 09:02:00+00:00",
+    "dismissed_at": null,
+    "event_id": 2,
+    "id": 2,
+    "kind": "ci_red",
+    "said": {
+      "at": "2026-12-20T09:02:00Z",
+      "chat_id": null,
+      "link": null,
+      "several": false,
+      "task_id": null,
+      "text": "Checks failed: Shop.\n\nFailed: lint"
+    },
+    "task_id": null
+  },
+  "jake_brief_item/3": {
+    "created_at": "2026-12-20 09:03:00+00:00",
+    "dismissed_at": null,
+    "event_id": 3,
+    "id": 3,
+    "kind": "unmapped",
+    "said": {
+      "at": "2026-12-20T09:03:00Z",
+      "chat_id": null,
+      "link": null,
+      "several": true,
+      "task_id": null,
+      "text": "You have 2 open tickets in NOY:\n- NOY-9 Two\n- NOY-8 One\n\nWhich project is NOY? Tell me, and I can work on them."
+    },
+    "task_id": null
+  },
+  "jake_brief_item/4": {
+    "created_at": "2026-12-20 09:03:00+00:00",
+    "dismissed_at": null,
+    "event_id": 4,
+    "id": 4,
+    "kind": "unmapped",
+    "said": null,
+    "task_id": null
+  },
+  "jake_brief_item/5": {
+    "created_at": "2026-11-01 09:00:00+00:00",
+    "dismissed_at": null,
+    "event_id": 5,
+    "id": 5,
+    "kind": "ci_red",
+    "said": null,
+    "task_id": null
+  },
+  "jake_brief_item/6": {
+    "created_at": "2026-12-20 09:08:00+00:00",
+    "dismissed_at": null,
+    "event_id": 6,
+    "id": 6,
+    "kind": "approval_waiting",
+    "said": {
+      "at": "2026-12-20T09:08:00Z",
+      "chat_id": null,
+      "link": null,
+      "several": false,
+      "task_id": "t3",
+      "text": "I need you for NOY-3 Fix the total."
+    },
+    "task_id": "t3"
+  },
+  "jake_event/1": {
+    "external_id": "E-1",
+    "id": 1,
+    "kind": "assigned",
+    "labels_json": "[]",
+    "payload_redacted": "",
+    "project_key": "NOY",
+    "repo": null,
+    "seen_at": "2026-12-20 09:01:00+00:00",
+    "source": "linear",
+    "title": "NOY-1 Add an export",
+    "updated_at": "2026-12-20 09:01:00+00:00",
+    "url": "https://linear.test/NOY-1"
+  },
+  "jake_event/2": {
+    "external_id": "E-2",
+    "id": 2,
+    "kind": "checks_failed",
+    "labels_json": "[]",
+    "payload_redacted": "Failed: lint",
+    "project_key": "NOY",
+    "repo": null,
+    "seen_at": "2026-12-20 09:02:00+00:00",
+    "source": "ci",
+    "title": "Shop",
+    "updated_at": "2026-12-20 09:02:00+00:00",
+    "url": null
+  },
+  "jake_event/3": {
+    "external_id": "E-3",
+    "id": 3,
+    "kind": "assigned",
+    "labels_json": "[]",
+    "payload_redacted": "",
+    "project_key": "NOY",
+    "repo": null,
+    "seen_at": "2026-12-20 09:03:00+00:00",
+    "source": "linear",
+    "title": "NOY-8 One",
+    "updated_at": "2026-12-20 09:03:00+00:00",
+    "url": null
+  },
+  "jake_event/4": {
+    "external_id": "E-4",
+    "id": 4,
+    "kind": "assigned",
+    "labels_json": "[]",
+    "payload_redacted": "",
+    "project_key": "NOY",
+    "repo": null,
+    "seen_at": "2026-12-20 09:03:00+00:00",
+    "source": "linear",
+    "title": "NOY-9 Two",
+    "updated_at": "2026-12-20 09:03:00+00:00",
+    "url": null
+  },
+  "jake_event/5": {
+    "external_id": "E-5",
+    "id": 5,
+    "kind": "checks_failed",
+    "labels_json": "[]",
+    "payload_redacted": "",
+    "project_key": "NOY",
+    "repo": null,
+    "seen_at": "2026-11-01 09:00:00+00:00",
+    "source": "ci",
+    "title": "Old",
+    "updated_at": "2026-11-01 09:00:00+00:00",
+    "url": null
+  },
+  "jake_event/6": {
+    "external_id": "E-6",
+    "id": 6,
+    "kind": "approval_waiting",
+    "labels_json": "[]",
+    "payload_redacted": "",
+    "project_key": null,
+    "repo": null,
+    "seen_at": "2026-12-20 09:08:00+00:00",
+    "source": "local",
+    "title": "NOY-3 Fix the total",
+    "updated_at": "2026-12-20 09:08:00+00:00",
+    "url": null
+  },
+  "jake_list_item/1": {
+    "created_at": "2026-12-20 09:01:00+00:00",
+    "done_at": "2026-12-20 09:09:00+00:00",
+    "id": 1,
+    "list": "today",
+    "text": "Milk"
+  },
+  "jake_list_item/2": {
+    "created_at": "2026-12-20 09:02:00+00:00",
+    "done_at": null,
+    "id": 2,
+    "list": "today",
+    "text": "Bread"
+  },
+  "jake_list_item/3": {
+    "created_at": "2026-12-20 09:03:00+00:00",
+    "done_at": null,
+    "id": 3,
+    "list": "later",
+    "text": "Read"
+  },
+  "jake_message/m1": {
+    "about": null,
+    "created_at": "2026-12-20 09:10:00+00:00",
+    "error": null,
+    "id": "m1",
+    "session_id": "his",
+    "text": "What is left?"
+  },
+  "jake_message/m2": {
+    "about": "due",
+    "created_at": "2026-12-20 09:11:00+00:00",
+    "error": null,
+    "id": "m2",
+    "session_id": null,
+    "shown": false,
+    "text": "Look at the build"
+  },
+  "jake_message/m3": {
+    "about": null,
+    "created_at": "2026-12-20 09:12:00+00:00",
+    "error": "His agent did not start.",
+    "id": "m3",
+    "session_id": null,
+    "text": "Tell me at nine"
+  },
+  "jake_outbox/o1": {
+    "approved_at": null,
+    "body_redacted": "The total is right now.",
+    "commit_sha": null,
+    "created_at": "2026-12-20 09:08:00+00:00",
+    "error": null,
+    "external_ref": null,
+    "id": "o1",
+    "kind": "issue_comment",
+    "published_at": null,
+    "seq": 1,
+    "state": "draft",
+    "target": "{}",
+    "task_id": "t3"
+  },
+  "jake_reaction/m1/0": {
+    "created_at": "2026-12-20 09:13:00+00:00",
+    "emoji": "👍",
+    "message_id": "m1",
+    "mine": 0
+  },
+  "jake_reminder/1": {
+    "act": 0,
+    "created_at": "2026-12-20 09:01:00+00:00",
+    "due_at": "2026-12-21 09:00:00+00:00",
+    "first_local": "2026-12-21T09:00:00",
+    "id": 1,
+    "repeat": "weekdays",
+    "text": "Stand-up"
+  },
+  "jake_reminder/2": {
+    "act": 0,
+    "created_at": "2026-12-20 09:01:00+00:00",
+    "due_at": "2026-12-20 18:00:00+00:00",
+    "first_local": "2026-12-20T18:00:00",
+    "id": 2,
+    "repeat": "never",
+    "text": "Call"
+  },
+  "jake_reply/m3": {
+    "message_id": "m3",
+    "quote": "What is left?",
+    "to_id": "m1",
+    "to_mine": 1
+  },
+  "jake_star/m1": {
+    "created_at": "2026-12-20 09:13:00+00:00",
+    "message_id": "m1"
+  },
+  "jake_step/s1": {
+    "agent": "codex",
+    "chat": null,
+    "finished_at": null,
+    "id": "s1",
+    "kind": "implement",
+    "machine_id": null,
+    "model": null,
+    "place": 1,
+    "report": null,
+    "round": 1,
+    "run_id": "run-1",
+    "seq": 1,
+    "started_at": "2026-12-20 09:05:00+00:00",
+    "state": "running",
+    "task_id": "t2",
+    "tree": null,
+    "used": null,
+    "verdict": null
+  },
+  "jake_task/t1": {
+    "auto_started_at": null,
+    "body_redacted": "",
+    "branch": null,
+    "created_at": "2026-12-20 09:01:00+00:00",
+    "external_id": "NOY-1",
+    "id": "t1",
+    "project_id": "shop",
+    "repo": null,
+    "source": "linear",
+    "started_at": null,
+    "status": "proposed",
+    "template": "fix",
+    "ticket_key": "NOY-1",
+    "title": "Add an export",
+    "updated_at": "2026-12-20 09:01:00+00:00",
+    "url": "https://linear.test/NOY-1",
+    "wait_json": null,
+    "wanted_json": null
+  },
+  "jake_task/t2": {
+    "auto_started_at": null,
+    "body_redacted": "",
+    "branch": null,
+    "created_at": "2026-12-20 09:04:00+00:00",
+    "external_id": "NOY-2",
+    "id": "t2",
+    "project_id": "shop",
+    "repo": null,
+    "rows": [
+      {
+        "agent": "codex",
+        "chat": "run-1",
+        "how": "working",
+        "machine": null,
+        "on": "Desk",
+        "place": 1,
+        "round": 1,
+        "step": "s1",
+        "what": "Plan it",
+        "who": "Codex"
+      },
+      {
+        "agent": "claude-code",
+        "chat": null,
+        "how": "next",
+        "machine": null,
+        "on": "Laptop",
+        "place": 2,
+        "round": 1,
+        "step": null,
+        "what": "Build it",
+        "who": "Claude Code"
+      }
+    ],
+    "source": "linear",
+    "started_at": "2026-12-20 09:04:00+00:00",
+    "status": "running",
+    "template": "fix",
+    "ticket_key": "NOY-2",
+    "title": "Two steps",
+    "updated_at": "2026-12-20 09:05:00+00:00",
+    "url": null,
+    "wait_json": null,
+    "wanted_json": "{\"agent\": null, \"model\": null, \"effort\": null, \"steps\": [{\"what\": \"Plan it\", \"agent\": \"codex\", \"on\": \"Desk\", \"changes\": false}, {\"what\": \"Build it\", \"agent\": \"claude-code\", \"on\": \"Laptop\", \"changes\": true}]}"
+  },
+  "jake_task/t3": {
+    "auto_started_at": null,
+    "body_redacted": "",
+    "branch": null,
+    "created_at": "2026-12-20 09:06:00+00:00",
+    "external_id": "NOY-3",
+    "id": "t3",
+    "project_id": "shop",
+    "repo": null,
+    "source": "linear",
+    "started_at": "2026-12-20 09:06:00+00:00",
+    "status": "waiting",
+    "template": "fix",
+    "ticket_key": "NOY-3",
+    "title": "Fix the total",
+    "updated_at": "2026-12-20 09:08:00+00:00",
+    "url": null,
+    "wait_json": "{\"reason\":\"approval\"}",
+    "wanted_json": null
+  }
+}

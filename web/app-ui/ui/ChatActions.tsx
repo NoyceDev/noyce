@@ -1,21 +1,29 @@
 import { type ReactNode, useRef, useState } from 'react';
 import type { Chat, DeleteChatOptions, Source } from '../data/source';
 import { Confirm } from './Confirm';
+import { useStillInCopies } from './ChatCopies';
 import { Icon } from './Icon';
 import { useBusy } from './busy';
 import { drafts } from './drafts';
+import { findShortcut } from './FindInChat';
+import { SnoozeMenu } from './SnoozeMenu';
+import { type PlaceAction, isSnoozed, placeChat } from './chat-place';
 
-type Action = 'rename' | 'archive' | 'restore' | 'delete' | 'hibernate' | 'wake';
+type Action = 'rename' | PlaceAction | 'delete' | 'hibernate' | 'wake';
 
 /** What a busy action button says while its request runs. */
 const BUSY_LABEL: Record<Action, string> = {
+  pin: 'Pinning...', unpin: 'Unpinning...', snooze: 'Snoozing...', unsnooze: 'Bringing back...',
   rename: 'Saving...', archive: 'Archiving...', restore: 'Restoring...', delete: 'Deleting...', hibernate: 'Hibernating...', wake: 'Waking...',
 };
 
-export function ChatActions({ chat, source, onChanged, phoneItems }: {
+export function ChatActions({ chat, source, onChanged, onFind, phoneItems }: {
   chat: Chat;
   source: Source;
-  onChanged: (id: string, action: Action) => Promise<unknown>;
+  /** `until` is when a snoozed chat comes back. */
+  onChanged: (id: string, action: Action, until?: string) => Promise<unknown>;
+  /** Opens Find in chat; only for the chat on screen. */
+  onFind?: () => void;
   /**
    * Controls the phone header has no room for. They show only in the phone sheet, above the chat
    * actions; `close` shuts the sheet first so the next thing (a dialog, a sheet) takes focus.
@@ -25,8 +33,10 @@ export function ChatActions({ chat, source, onChanged, phoneItems }: {
   const menu = useRef<HTMLDetailsElement>(null);
   const trigger = useRef<HTMLElement>(null);
   const [renaming, setRenaming] = useState(false);
+  const [snoozing, setSnoozing] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [deleteEverywhere, setDeleteEverywhere] = useState(false);
+  const inCopies = useStillInCopies(source, confirming ? [chat.id] : null);
   const [title, setTitle] = useState('');
   // One action at a time per chat: a second press (or Enter) while one runs does nothing.
   const actions = useBusy();
@@ -38,9 +48,10 @@ export function ChatActions({ chat, source, onChanged, phoneItems }: {
     setConfirming(false);
     setDeleteEverywhere(false);
     setRenaming(false);
+    setSnoozing(false);
     trigger.current?.focus();
   };
-  const apply = (action: Action, options?: DeleteChatOptions) => actions.run('chat', async () => {
+  const apply = (action: Action, options?: DeleteChatOptions, until?: Date) => actions.run('chat', async () => {
     setRunning(action);
     setError('');
     try {
@@ -51,13 +62,12 @@ export function ChatActions({ chat, source, onChanged, phoneItems }: {
         // The same delete as the sidebar's "Delete chats": a running agent is stopped first.
         await source.deleteChat(chat.id, options);
         drafts.forget(chat);
+      } else if (action === 'rename') {
+        await source.command({ type: 'chat_presentation', session_id: chat.id, action, title: title.trim() }, 'chat_presentation_ack');
       } else {
-        await source.command({
-          type: 'chat_presentation', session_id: chat.id, action,
-          ...(action === 'rename' && { title: title.trim() }),
-        }, 'chat_presentation_ack');
+        await placeChat(source, chat.id, action, until);
       }
-      await onChanged(chat.id, action);
+      await onChanged(chat.id, action, until?.toISOString());
       close();
     } catch (cause) {
       setError(actionError(action, cause));
@@ -70,7 +80,7 @@ export function ChatActions({ chat, source, onChanged, phoneItems }: {
       if (event.key === 'Escape' && !confirming) { event.stopPropagation(); close(); }
     }}>
     <summary ref={trigger} className="icon-btn folder-menu-btn" aria-label={`Actions for ${chat.title}`} title="Chat actions"
-      onClick={() => { setError(''); setRenaming(false); }}>
+      onClick={() => { setError(''); setRenaming(false); setSnoozing(false); }}>
       <Icon name="more" size={16} />
     </summary>
     {/* On a phone the menu is a sheet: a dimmed backdrop closes it, a titled head names it. It closes
@@ -79,13 +89,19 @@ export function ChatActions({ chat, source, onChanged, phoneItems }: {
     <div className="menu-backdrop sheet-only" aria-hidden="true" onClick={close} />
     <div className="menu folder-popup" role="group" aria-label="Chat actions">
       <div className="label menu-head sheet-only"><span className="grow">Chat actions</span><button type="button" className="menu-close" aria-label="Close menu" onClick={close}><Icon name="close" size={16} /></button></div>
-      {!renaming && phoneItems && <div className="sheet-only">{phoneItems(close)}<hr /></div>}
+      {!renaming && !snoozing && phoneItems && <div className="sheet-only">{phoneItems(close)}<hr /></div>}
       {renaming ? <form onSubmit={(event) => { event.preventDefault(); void apply('rename'); }}>
         <label>Chat title <input className="filter-search" autoFocus maxLength={120} value={title}
           onChange={(event) => setTitle(event.target.value)} /></label>
         <button type="submit" className="btn" disabled={busy || !title.trim()}>{running === 'rename' ? BUSY_LABEL.rename : 'Save title'}</button>
         <button type="button" className="btn" onClick={close}>Cancel</button>
-      </form> : <>
+      </form> : snoozing ? <SnoozeMenu busy={busy} onSnooze={(until) => void apply('snooze', undefined, until)} onCancel={close} /> : <>
+        {onFind && <button type="button" className="menu-item" onClick={() => { close(); onFind(); }}><span className="grow">Find in chat</span><span className="sub small keys">{findShortcut()}</span></button>}
+        <button type="button" className="menu-item" disabled={busy}
+          onClick={() => void apply(chat.pinned ? 'unpin' : 'pin')}>{running === 'pin' || running === 'unpin' ? BUSY_LABEL[running] : chat.pinned ? 'Unpin' : 'Pin'}</button>
+        {!chat.archived && (isSnoozed(chat)
+          ? <button type="button" className="menu-item" disabled={busy} onClick={() => void apply('unsnooze')}>{running === 'unsnooze' ? BUSY_LABEL.unsnooze : 'Bring back now'}</button>
+          : <button type="button" className="menu-item" disabled={busy} onClick={() => { setError(''); setSnoozing(true); }}>Snooze...</button>)}
         <button type="button" className="menu-item" disabled={busy}
           onClick={() => { setTitle(chat.title); setRenaming(true); }}>Rename</button>
         {source.desktop && chat.managed !== false && (
@@ -101,7 +117,7 @@ export function ChatActions({ chat, source, onChanged, phoneItems }: {
       {error && <p role="alert">{error}</p>}
     </div>
     {confirming && <Confirm title={`Delete ${chat.title}?`}
-      body={deleteBody(chat, deleteEverywhere)}
+      body={deleteBody(chat, deleteEverywhere) + inCopies}
       action={deleteEverywhere ? 'Delete everywhere' : 'Delete chat'}
       onCancel={() => { setConfirming(false); setDeleteEverywhere(false); trigger.current?.focus(); }}
       onConfirm={() => { const opts = deleteEverywhere ? { deleteEverywhere: true } : undefined; setConfirming(false); setDeleteEverywhere(false); void apply('delete', opts); }}>
@@ -129,5 +145,5 @@ export function deleteBody(chat: Pick<Chat, 'managed' | 'state' | 'agent'>, dele
 export function actionError(action: Action, cause: unknown): string {
   const why = (cause instanceof Error && cause.message ? cause.message : 'The computer did not answer.').trim();
   const sentence = /[.!?]$/.test(why) ? why : `${why}.`;
-  return `Could not ${action} this chat. ${sentence}${/try again/i.test(why) ? '' : ' Nothing changed; try again.'}`;
+  return `Could not ${action === 'unsnooze' ? 'bring back' : action} this chat. ${sentence}${/try again/i.test(why) ? '' : ' Nothing changed; try again.'}`;
 }

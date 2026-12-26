@@ -8,6 +8,15 @@ use std::path::{Component, Path as FsPath, PathBuf};
 const STORE_ERROR: &str =
     "Could not access CLI profiles because local storage did not respond. Restart Noyce and retry.";
 
+/// Why an agent that speaks ACP is not run where nobody sees its permission questions.
+pub(crate) const ACP_NEEDS_A_CHAT: &str = "This agent speaks the Agent Client Protocol and asks for its permissions in a chat, so it cannot run here on its own. Pick another agent, or leave the acp part out of its command.";
+
+/// Whether `generic-cli:<id>` names an agent whose whole command Noyce knows: a plugin's, or one
+/// that speaks ACP.
+pub(crate) fn is_preset(id: &str) -> bool {
+    id.starts_with("plugin:") || noyce_core::acp::known(id).is_some()
+}
+
 fn message(status: StatusCode, text: &str) -> (StatusCode, Json<Value>) {
     (status, Json(json!({"message": text})))
 }
@@ -124,6 +133,7 @@ pub(crate) async fn list_profiles_and_presets(
     let presets = tokio::task::spawn_blocking(|| {
         noyce_pty::discover_generic_clis().into_iter().map(|preset| {
             json!({"id": preset.id, "name": preset.name, "binary": preset.binary,
+                "args": noyce_core::acp::known(&preset.binary).map_or(&[][..], |agent| agent.args),
                 "installed": noyce_platform::executables::resolve_terminal_executable(&preset.binary).is_some()})
         }).collect::<Vec<_>>()
     })
@@ -196,6 +206,15 @@ pub(crate) fn load(db: &Database, id: Option<&str>) -> Result<Profile, &'static 
             "This plugin agent is turned off or changed since you approved it. Open Settings > Plugins, turn the plugin on and review it, then try again.",
         );
     }
+    if let Some(agent) = id.and_then(noyce_core::acp::known) {
+        return Ok(Profile {
+            id: agent.program.to_owned(),
+            name: agent.name.to_owned(),
+            command: agent.program.to_owned(),
+            args: agent.args.iter().map(|arg| (*arg).to_owned()).collect(),
+            ..Profile::default()
+        });
+    }
     let rows = db.generic_cli_profiles().map_err(|_| STORE_ERROR)?;
     let row = rows
         .into_iter()
@@ -228,7 +247,12 @@ fn prepare_with(
     find: impl FnOnce(&str, &str) -> Option<noyce_core::agent_cli::CliScan>,
 ) -> Result<GenericLaunch, String> {
     validate(&profile)?;
-    let (program, args) = if resume {
+    let acp =
+        noyce_core::acp::speaks(&profile.command, &profile.args).then(|| noyce_pty::AcpAgent {
+            name: profile.name.trim().to_owned(),
+            profile: profile.id.clone(),
+        });
+    let (program, args) = if resume && acp.is_none() {
         let (program, args) = profile.resume.split_first().ok_or(
             "This profile has no resume command. Add one in Settings or start a new session.",
         )?;
@@ -251,6 +275,7 @@ fn prepare_with(
             env,
             mcp,
             screen_agent: None,
+            acp,
         });
     };
     if is_windows_program(program) {
@@ -290,6 +315,7 @@ fn prepare_with(
         env: Vec::new(),
         mcp,
         screen_agent: None,
+        acp,
     })
 }
 
@@ -365,9 +391,33 @@ pub(crate) async fn launch_with_db(
         .await
         .unwrap_or_else(|_| Err("Could not prepare the CLI profile. Try again.".to_owned()));
     let failure = match launch_ready {
-        Ok(launch) => match noyce_pty::launch_generic_session(&id, workspace, &launch).await {
+        Ok(launch) => match noyce_pty::launch_generic_session(&id, workspace, &launch, None).await {
             Ok(record) => {
                 let workspace = workspace.to_string_lossy();
+                let mut body = json!({"session_id": id});
+                if let (Some(tree), Some(fields)) = (&isolated, body.as_object_mut())
+                    && let Value::Object(extra) = crate::worktree_api::fields(tree)
+                {
+                    fields.extend(extra);
+                }
+                // A chat like any other: its history comes from the log its host writes, and
+                // the first message names it.
+                if launch.acp.is_some() {
+                    let saved = db
+                        .lock()
+                        .await
+                        .save_conversation_launch(&id, "acp", &workspace, None);
+                    if saved.is_err() {
+                        let _ = noyce_pty::stop_session(&id).await;
+                        if !request.keep_tree
+                            && let Some(tree) = &isolated
+                        {
+                            crate::worktree_api::abort_launch(tree).await;
+                        }
+                        return Ok(message(StatusCode::INTERNAL_SERVER_ERROR, NOT_SAVED).into_response());
+                    }
+                    return Ok(Json(body).into_response());
+                }
                 let project = Project::from_origin(None, &request.repo_path, None);
                 let started_at = chrono::DateTime::parse_from_rfc3339(&record.started_at)
                     .map_or(stamp, |time| time.to_utc());
@@ -416,16 +466,13 @@ pub(crate) async fn launch_with_db(
                 };
                 if saved.is_err() {
                     let stopped = noyce_pty::stop_session(&id).await.is_ok();
-                    if stopped && let Some(tree) = &isolated {
+                    if stopped
+                        && !request.keep_tree
+                        && let Some(tree) = &isolated
+                    {
                         crate::worktree_api::abort_launch(tree).await;
                     }
-                    return Ok(message(StatusCode::INTERNAL_SERVER_ERROR, "The CLI session could not be saved because local storage failed. Restart Noyce and retry.").into_response());
-                }
-                let mut body = json!({"session_id": id});
-                if let (Some(tree), Some(fields)) = (&isolated, body.as_object_mut())
-                    && let Value::Object(extra) = crate::worktree_api::fields(tree)
-                {
-                    fields.extend(extra);
+                    return Ok(message(StatusCode::INTERNAL_SERVER_ERROR, NOT_SAVED).into_response());
                 }
                 tokio::spawn(async move {
                     let exit = loop {
@@ -465,10 +512,81 @@ pub(crate) async fn launch_with_db(
         },
         Err(error) => error,
     };
-    if let Some(tree) = &isolated {
+    if !request.keep_tree
+        && let Some(tree) = &isolated
+    {
         crate::worktree_api::abort_launch(tree).await;
     }
     Ok(refuse(&failure))
+}
+
+const NOT_SAVED: &str =
+    "The CLI session could not be saved because local storage failed. Restart Noyce and retry.";
+
+/// Starts the agent of a chat that speaks ACP again, on the same conversation (`native`, its own
+/// id). The log of the chat names the profile it ran.
+pub(crate) async fn reopen(
+    db: &tokio::sync::Mutex<Database>,
+    host: &str,
+    native: &str,
+    workspace: &FsPath,
+) -> Result<noyce_pty::SessionRecord, String> {
+    let profile = noyce_pty::acp_log::saved_profile(native)
+        .ok_or("Noyce no longer has the record of this chat. Start a new chat.")?;
+    let profile = load(&*db.lock().await, Some(&profile))?;
+    let folder = workspace.to_path_buf();
+    let launch = tokio::task::spawn_blocking(move || prepare(profile, &folder, false))
+        .await
+        .map_err(|_| "Could not prepare the CLI profile. Try again.".to_owned())??;
+    if launch.acp.is_none() {
+        return Err("This agent's command no longer starts it with the Agent Client Protocol, so the chat cannot go on. Start a new chat.".to_owned());
+    }
+    noyce_pty::launch_generic_session(host, workspace, &launch, Some(native))
+        .await
+        .map_err(|error| match error {
+            noyce_pty::Error::Process(reason) => reason,
+            other => other.to_string(),
+        })
+}
+
+/// Starts the profile's agent again in the worktree of `chat`, which stays whatever happens: with
+/// the profile's resume command when it has one.
+pub(crate) async fn start_again(
+    db: &std::sync::Arc<tokio::sync::Mutex<noyce_store::Database>>,
+    chat: &str,
+    profile: &str,
+) -> Result<(), String> {
+    let tree = crate::worktree_session::load_record(&crate::worktree_session::managed_root(), chat)
+        .ok_or("The worker's folder is gone, so it cannot go on. Start a new worker.")?;
+    let resumes = !load(&*db.lock().await, Some(profile))?.resume.is_empty();
+    let request = super::LaunchSessionRequest {
+        agent: if resumes {
+            "generic-cli-resume"
+        } else {
+            "generic-cli"
+        }
+        .to_owned(),
+        repo_path: tree.repo.clone(),
+        model: None,
+        effort: None,
+        worktree: false,
+        worktree_branch: None,
+        profile_id: Some(profile.to_owned()),
+        prepared: Some(tree),
+        keep_tree: true,
+    };
+    let failed = "The CLI agent could not be started. Check its profile in Settings and try again.";
+    let response = launch_with_db(std::sync::Arc::clone(db), request)
+        .await
+        .map_err(|_| failed.to_owned())?;
+    if response.status().is_success() {
+        return Ok(());
+    }
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap_or_default();
+    let body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+    Err(body["message"].as_str().unwrap_or(failed).to_owned())
 }
 
 #[cfg(test)]
@@ -521,6 +639,41 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    /// Noyce notices from the command that an agent speaks ACP, and knows the whole command of
+    /// the ones whose documentation says it.
+    #[test]
+    fn an_agent_that_speaks_acp_is_noticed_by_its_command() {
+        let mut profile = Profile {
+            id: "cli-7".into(),
+            name: " Mine ".into(),
+            command: std::env::current_exe()
+                .expect("test binary")
+                .to_string_lossy()
+                .into_owned(),
+            args: vec!["acp".into()],
+            ..Profile::default()
+        };
+        let dir = tempfile::tempdir().expect("workspace");
+        let launch = prepare(profile.clone(), dir.path(), false).expect("launch");
+        let acp = launch.acp.expect("acp");
+        assert_eq!((acp.name.as_str(), acp.profile.as_str()), ("Mine", "cli-7"));
+        // It goes on with its own conversation, so it needs no resume command.
+        let again = prepare(profile.clone(), dir.path(), true).expect("launch");
+        assert_eq!(again.command.arguments, ["acp"]);
+        profile.args = vec!["chat".into()];
+        let launch = prepare(profile, dir.path(), false).expect("launch");
+        assert!(launch.acp.is_none());
+
+        let db = Database::open_in_memory().expect("db");
+        for agent in noyce_core::acp::KNOWN {
+            assert!(is_preset(agent.program));
+            let known = load(&db, Some(agent.program)).expect("known agent");
+            assert_eq!(known.name, agent.name);
+            assert_eq!(known.args, agent.args);
+        }
+        assert!(!is_preset("aider") && load(&db, Some("aider")).is_err());
     }
 
     #[test]

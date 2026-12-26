@@ -5,24 +5,12 @@ export type PaletteItem = {
   kind: 'Tab' | 'Pane' | 'Workspace' | 'Chat' | 'File' | 'Command';
   title: string;
   detail: string;
+  /** The keys that run this command without the list, as this system names them. */
+  keys?: string;
   activate: () => void | Promise<void>;
 };
 
 export type RepoEntry = { name: string; path: string; kind: 'file' | 'dir' | string };
-
-export function shortcutAction(event: {
-  ctrlKey: boolean;
-  metaKey: boolean;
-  shiftKey: boolean;
-  altKey: boolean;
-  key: string;
-}): PaletteMode | null {
-  if (!(event.ctrlKey || event.metaKey) || event.altKey) return null;
-  const key = event.key.toLowerCase();
-  if (key === 'k' && !event.shiftKey) return 'search';
-  if (key === 'p') return event.shiftKey ? 'commands' : 'quick-open';
-  return null;
-}
 
 export function buildPaletteItems({
   query,
@@ -42,7 +30,7 @@ export function buildPaletteItems({
   workspaces?: { id: string; name: string; activate: () => void }[];
   chats?: { id: string; title: string; project: string; lastAt: string; activate: () => void }[];
   files?: { path: string; name: string; activate: () => void | Promise<void> }[];
-  commands?: { id: string; title: string; detail: string; activate: () => void }[];
+  commands?: { id: string; title: string; detail: string; keys?: string; activate: () => void }[];
   limit?: number;
 }): PaletteItem[] {
   const trimmed = query.trimStart();
@@ -51,7 +39,7 @@ export function buildPaletteItems({
 
   const matchCommands: PaletteItem[] = commands
     .filter((c) => !q || `${c.title} ${c.detail}`.toLowerCase().includes(q))
-    .map((c) => ({ id: c.id, kind: 'Command', title: c.title, detail: c.detail, activate: c.activate }));
+    .map((c) => ({ id: c.id, kind: 'Command', title: c.title, detail: c.detail, keys: c.keys, activate: c.activate }));
 
   if (isCommandsOnly) return matchCommands.slice(0, limit);
 

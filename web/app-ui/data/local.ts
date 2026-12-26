@@ -1,6 +1,7 @@
 // LocalSource: reads the desktop daemon's API on this computer (Electron and the local console).
 import { CHAT_PAGE, modelCatalogOf, type ModelCatalog, projectTotals, reportCost, type ProjectReportRow, type DeleteChatOptions, type ActivityFeedPage, type ActivityFeedQuery, type ActivityDismissRequest, activityDismissBody, type ProviderModels, type Agent, type Approval, type ApprovalWire, approvalFromWire, type QuestionAnswer, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust, nothingToStop, CommandError, ReadFailure, type HandoffPrepare, type HandoffSummaryResult, type PreparedHandoff, type SwitchResult } from './source';
 import { projectsFromRows, type ProjectRow } from './new-chat-place';
+import { doOnce } from './once';
 
 function token(): string {
   try {
@@ -115,6 +116,23 @@ export function patchesByFile(diff: string): Map<string, string> {
   return out;
 }
 
+/** A message as the daemon stores it. */
+export type RawEvent = { event_id: string; role: string; content: string; tool_name: string | null; created_at: string; status?: string | null; seq?: number };
+
+export function messageFromEvent(e: RawEvent): Message {
+  return {
+    id: e.event_id,
+    // A thought is stored as a system event marked "thinking"; it is shown, as the agent's reasoning.
+    role: (e.status === 'thinking' ? 'assistant' : ['user', 'assistant', 'tool'].includes(e.role) ? e.role : 'system') as Message['role'],
+    text: e.content || '',
+    tool: e.tool_name,
+    at: e.created_at,
+    thought: e.status === 'thinking' || undefined,
+    fromLead: (e.role === 'user' && e.status === 'from_lead') || undefined,
+    ...(typeof e.seq === 'number' ? { seq: e.seq } : {}),
+  };
+}
+
 type RawFile = { path: string; old_path?: string | null; state: string; staged: boolean; unstaged: boolean; added: number; removed: number; binary: boolean; counted?: boolean };
 
 /** The daemon's git file list (state, staged, counts) joined with each file's hunks. */
@@ -177,6 +195,8 @@ export type RawSession = {
   project_id?: string;
   home_group?: string | null;
   archived?: boolean;
+  pinned?: boolean;
+  snoozed_until?: string | null;
   is_worker?: boolean;
   by_jake?: boolean;
   worker_label?: string | null;
@@ -251,6 +271,8 @@ export function chatFromRow(raw: RawSession): Chat {
     ...(raw.is_worker && { isWorker: true }),
     ...(rawWorkerLabel && { workerLabel: rawWorkerLabel }),
     archived: raw.archived,
+    ...(raw.pinned && { pinned: true }),
+    ...(raw.snoozed_until && { snoozedUntil: raw.snoozed_until }),
     ...(typeof raw.remote_exposed === 'boolean' && { remoteExposed: raw.remote_exposed }),
     hibernated: Boolean(raw.hibernated),
     freedMemoryBytes: raw.freed_memory_bytes ?? null,
@@ -375,8 +397,8 @@ export class LocalSource implements Source {
 
   async chats(): Promise<Chat[]> {
     const [data, hosted] = await Promise.all([
-      get<{ sessions?: RawSession[] }>('/api/v1/sessions?page=1&limit=200&include_subagents=true'),
-      get<{ sessions?: { session_id: string; agent: string; repo_path: string; started_at: string; title?: string; is_worker?: boolean; by_jake?: boolean; worker_label?: string | null; archived?: boolean; model?: string | null; conversation_id?: string; native_id?: string | null; alias_ids?: string[]; waiting?: string | null; can_switch_model?: boolean }[] }>('/api/v1/sessions/hosted').catch(() => ({ sessions: [] })),
+      get<{ sessions?: RawSession[] }>('/api/v1/sessions?page=1&limit=200&include_subagents=true&own=true'),
+      get<{ sessions?: { session_id: string; agent: string; repo_path: string; started_at: string; title?: string; is_worker?: boolean; by_jake?: boolean; worker_label?: string | null; archived?: boolean; pinned?: boolean; snoozed_until?: string | null; model?: string | null; conversation_id?: string; native_id?: string | null; alias_ids?: string[]; waiting?: string | null; can_switch_model?: boolean }[] }>('/api/v1/sessions/hosted').catch(() => ({ sessions: [] })),
     ]);
     // Subagents are listed under their parent chat, never as chats of their own.
     const chats = (data.sessions || []).map(chatFromRow);
@@ -410,7 +432,7 @@ export class LocalSource implements Source {
       }
       if (
         existing
-        || (!['claude', 'claude-code', 'codex', 'antigravity', 'agy', 'opencode', 'generic-cli'].includes(h.agent)
+        || (!['claude', 'claude-code', 'codex', 'antigravity', 'agy', 'acp', 'opencode', 'generic-cli'].includes(h.agent)
           && !h.agent.startsWith('generic-cli:'))
       ) continue;
       // Once the agent has written its own history the chat is already listed: keep one row,
@@ -432,7 +454,7 @@ export class LocalSource implements Source {
       const workerLabel = h.worker_label?.trim();
       // Started, but the agent has not written its transcript yet: start as working so the chat
       // does not flash an idle empty state before the first turn flushes to disk.
-      chats.unshift({ id: h.session_id, conversationId: h.conversation_id || h.session_id, hostedId: h.session_id, aliasIds: h.alias_ids, title: workerLabel || h.title || project, ...(h.by_jake && { byJake: true }), ...(h.is_worker && { isWorker: true }), ...(workerLabel && { workerLabel }), ...(h.model && { model: h.model }), ...(h.can_switch_model === false && { canSwitchModel: false }), archived: h.archived, agent: (h.agent === 'claude' ? 'claude-code' : h.agent === 'agy' ? 'antigravity' : h.agent) as Agent, project, state: h.waiting ? 'waiting' : 'running', lastAt: h.started_at, subagents: [], managed: true, workspace: h.repo_path });
+      chats.unshift({ id: h.session_id, conversationId: h.conversation_id || h.session_id, hostedId: h.session_id, aliasIds: h.alias_ids, title: workerLabel || h.title || project, ...(h.by_jake && { byJake: true }), ...(h.is_worker && { isWorker: true }), ...(workerLabel && { workerLabel }), ...(h.model && { model: h.model }), ...(h.can_switch_model === false && { canSwitchModel: false }), archived: h.archived, ...(h.pinned && { pinned: true }), ...(h.snoozed_until && { snoozedUntil: h.snoozed_until }), agent: (h.agent === 'claude' ? 'claude-code' : h.agent === 'agy' ? 'antigravity' : h.agent) as Agent, project, state: h.waiting ? 'waiting' : 'running', lastAt: h.started_at, subagents: [], managed: true, workspace: h.repo_path });
     }
     return chats;
   }
@@ -454,17 +476,15 @@ export class LocalSource implements Source {
   }
 
   async messages(chatId: string, before?: string, limit = CHAT_PAGE): Promise<Message[]> {
-    const data = await get<{ event_id: string; role: string; content: string; tool_name: string | null; created_at: string; status?: string | null; seq?: number }[]>(`/api/v1/sessions/${enc(chatId)}/chat?limit=${limit}${before ? `&before=${enc(before)}` : ''}`);
-    return data.map((e) => ({
-      id: e.event_id,
-      // A thought is stored as a system event marked "thinking"; it is shown, as the agent's reasoning.
-      role: (e.status === 'thinking' ? 'assistant' : ['user', 'assistant', 'tool'].includes(e.role) ? e.role : 'system') as Message['role'],
-      text: e.content || '',
-      tool: e.tool_name,
-      at: e.created_at,
-      thought: e.status === 'thinking' || undefined,
-      ...(typeof e.seq === 'number' ? { seq: e.seq } : {}),
-    }));
+    return this.readChat(chatId, `limit=${limit}${before ? `&before=${enc(before)}` : ''}`);
+  }
+
+  async messagesAround(chatId: string, id: string, lead: number, limit: number): Promise<Message[]> {
+    return this.readChat(chatId, `from=${enc(id)}&lead=${lead}&limit=${limit}`);
+  }
+
+  private async readChat(chatId: string, query: string): Promise<Message[]> {
+    return (await get<RawEvent[]>(`/api/v1/sessions/${enc(chatId)}/chat?${query}`)).map(messageFromEvent);
   }
 
   async send(chatId: string, text: string): Promise<void> {
@@ -559,7 +579,8 @@ export class LocalSource implements Source {
   }
 
   async launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean; branch?: string; effort?: string; profileId?: string }): Promise<string> {
-    const data = await send<{ session_id?: string; id?: string }>('/api/v1/sessions/launch', 'POST', {
+    const data = await doOnce({
+      type: 'launch',
       agent,
       repo_path: folder,
       model,
@@ -567,7 +588,7 @@ export class LocalSource implements Source {
       ...(options?.worktree && options?.branch ? { worktree_branch: options.branch } : {}),
       effort: options?.effort,
       ...(options?.profileId ? { profile_id: options.profileId } : {}),
-    });
+    }, (request) => send<{ session_id?: string; id?: string }>('/api/v1/sessions/launch', 'POST', request));
     return data.session_id || data.id || '';
   }
 
@@ -588,7 +609,8 @@ export class LocalSource implements Source {
   /**
    * The desktop's change notices (see data/changes.ts) over one long-lived request that reopens
    * on its own. After it reopens, everything reloads once: changes may have happened meanwhile.
-   * A desktop too old to send notices answers 404 and is asked again rarely.
+   * A restarted service is back within seconds, so it is asked at least every 5 s. A desktop too
+   * old to send notices answers 404 and is asked again rarely.
    */
   onDataChanged(fn: (change: { topics: string[]; deleted?: string[]; chats?: string[] }) => void): () => void {
     let stopped = false;
@@ -598,9 +620,10 @@ export class LocalSource implements Source {
       let wait = 1000;
       while (!stopped) {
         controller = new AbortController();
+        let tooOld = false;
         try {
           const response = await fetch('/api/v1/changes', { headers: token() ? { Authorization: `Bearer ${token()}` } : {}, signal: controller.signal });
-          if (response.status === 404) wait = 60000;
+          tooOld = response.status === 404;
           if (!response.ok || !response.body) throw new Error(`changes ${response.status}`);
           if (opened) fn({ topics: ['*'] });
           opened = true;
@@ -627,8 +650,8 @@ export class LocalSource implements Source {
           }
         } catch { /* the desktop is restarting or the link dropped: try again below */ }
         if (stopped) return;
-        await new Promise((resolve) => setTimeout(resolve, wait));
-        wait = Math.min(wait * 2, 60000);
+        await new Promise((resolve) => setTimeout(resolve, tooOld ? 60000 : wait));
+        wait = Math.min(wait * 2, 5000);
       }
     };
     void run();
@@ -636,8 +659,11 @@ export class LocalSource implements Source {
   }
 
   async command(request: Record<string, unknown>, reply: string, timeoutMs?: number): Promise<Reply> {
-    const answer = await send<Reply>('/api/v1/command', 'POST', request, timeoutMs);
-    if (answer.type === 'error') throw new CommandError(answer);
+    const answer = await doOnce(request, async (asked) => {
+      const got = await send<Reply>('/api/v1/command', 'POST', asked, timeoutMs);
+      if (got.type === 'error') throw new CommandError(got);
+      return got;
+    });
     if (answer.type !== reply) throw new Error('Your desktop answered unexpectedly. Update Noyce.');
     return answer;
   }

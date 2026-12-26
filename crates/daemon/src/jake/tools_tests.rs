@@ -476,6 +476,7 @@ async fn he_shows_a_chat_on_the_phone_and_answers_what_its_agent_asks() {
 /// Whatever the app can do he can do, unless it is written down here why not.
 #[test]
 fn every_command_of_the_app_is_his_or_kept_for_the_person() {
+    // A worker's chat is a chat, which he writes to and reads through noyce_chat.
     // Each of these is there under another name: in noyce_chat, noyce_jake, noyce_automation,
     // noyce_targets, in a command of noyce_app (repo_clone, git_open_pr, session_changes), or
     // in the tool of a service (tickets).
@@ -483,13 +484,14 @@ fn every_command_of_the_app_is_his_or_kept_for_the_person() {
         jake tasks jira_issues task_preview automation_jobs_list automation_job_run \
         automation_job_pause automation_runs_list models repo_prepare repo_prep_status \
         worktree_open_pr ssh_launch continue_here chat_handoff handoff_summarize upload_attachment \
-        changes export_chat orchestration_create orchestration_run";
+        changes export_chat orchestration_create orchestration_add orchestration_run \
+        workers_message workers_read";
     // What cannot go through a conversation: passwords and keys, new code that runs in Noyce, and
     // what only makes sense on the screen.
     const THEIRS: &str = "\
              \
            \
-          credential_sync  jira_link  \
+          credential_sync  jira_link  jake_devices \
         ssh_always_on_finish_signin ssh_always_on_plan   \
          \
         discord_app_id_save  discord_test bot_connector_delete  \
@@ -501,7 +503,8 @@ fn every_command_of_the_app_is_his_or_kept_for_the_person() {
         unified_profile_agent_unlink   ssh_always_on_setup \
            \
         agent_graph side_chat_link side_chat_plan plugin_stage \
-          ssh_machine_terminal ssh_machine_terminal_close ssh_session \
+          ssh_machine_terminal ssh_machine_terminal_close ssh_session agent_terminal \
+          agent_terminal_close \
           terminal_shell_default  terminal_subscribe \
         terminal_unsubscribe    \
         android_action    ios_action  \
@@ -509,14 +512,24 @@ fn every_command_of_the_app_is_his_or_kept_for_the_person() {
         plugin_update     \
          \
          agent_graph_session  browser_library browser_poll browser_reply \
-        browser_waiting  chat_image  conflict_notify \
+        browser_waiting  chat_copies chat_image chat_find message_being_written conflict_notify \
           dictation_transcribe folder_place  \
-         lsp_cancel lsp_diagnostics pr_loop_draft review_drafts  \
-        switch_target";
+         lsp_cancel lsp_diagnostics pr_loop_draft pull_request_chat review_drafts  \
+        switch_target \
+        chat_turns turn_diff chat_version go_back_look go_back go_back_undo";
     let answers = include_str!("../remote.rs");
-    // Of a line in a comparison, of the link to a phone, and of a piece of a document.
-    const NO_COMMANDS: [&str; 9] = [
-        "add", "code", "enroll", "hello", "item", "file", "json", "resume", "text",
+    // Of a line in a comparison, of the link to a phone, of a piece of a document, and an answer.
+    const NO_COMMANDS: [&str; 10] = [
+        "add",
+        "code",
+        "enroll",
+        "hello",
+        "item",
+        "file",
+        "json",
+        "prompt_ack",
+        "resume",
+        "text",
     ];
     let mut left = Vec::new();
     let mut folders = vec![std::path::PathBuf::from("../../web/app-ui")];

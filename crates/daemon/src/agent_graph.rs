@@ -1652,7 +1652,7 @@ fn plan_worker_node(
 ) -> Node {
     use crate::orchestration::WorkerStatus;
     let status = match step.status {
-        WorkerStatus::Running => Status::Working,
+        WorkerStatus::Starting | WorkerStatus::Running | WorkerStatus::Pausing => Status::Working,
         WorkerStatus::Failed => Status::Error,
         _ => Status::Done,
     };
@@ -1671,8 +1671,16 @@ fn plan_worker_node(
         .as_deref()
         .or(step.output_summary.as_deref())
         .and_then(|text| clean(text, OUTPUT_CHARS));
-    if step.status == WorkerStatus::Pending {
-        node.subtitle = format!("Waiting to start · {}", node.subtitle);
+    match step.status {
+        WorkerStatus::Pending => {
+            node.subtitle = format!("Waiting to start · {}", node.subtitle);
+        }
+        WorkerStatus::Starting => node.subtitle = format!("Starting · {}", node.subtitle),
+        _ => {}
+    }
+    node.links.extend(pull_request(step.work.pr_url.as_deref()));
+    if step.status == WorkerStatus::Paused {
+        node.note = step.pause.as_ref().and_then(|it| it.note.clone());
     }
     node
 }
@@ -1733,13 +1741,22 @@ fn add_lead_plan(
     }
 }
 
+fn pull_request(url: Option<&str>) -> Option<Link> {
+    let url = url.filter(|url| url.starts_with("http"))?;
+    Some(Link {
+        kind: "open_url",
+        label: "Open pull request".to_owned(),
+        target: url.to_owned(),
+    })
+}
+
 fn add_worker(graph: &mut Graph, worker: &crate::workers::Worker, parent: &str) {
     use crate::workers::WorkerState;
     let status = match worker.state {
-        WorkerState::Starting | WorkerState::Running => Status::Working,
+        WorkerState::Starting | WorkerState::Running | WorkerState::Pausing => Status::Working,
         WorkerState::Stalled => Status::NeedsYou,
         WorkerState::Failed => Status::Error,
-        WorkerState::Finished | WorkerState::Stopped => Status::Done,
+        WorkerState::Paused | WorkerState::Finished | WorkerState::Stopped => Status::Done,
     };
     let id = format!("worker:{}", worker.id);
     let mut node = worker_node(
@@ -1762,22 +1779,15 @@ fn add_worker(graph: &mut Graph, worker: &crate::workers::Worker, parent: &str) 
         .or(worker.report.as_deref())
         .or(Some(worker.last_line.as_str()))
         .and_then(|text| clean(text, OUTPUT_CHARS));
+    if worker.state == WorkerState::Paused {
+        node.note = worker.pause.as_ref().and_then(|it| it.note.clone());
+    }
     if worker.state == WorkerState::Stalled {
         node.note = Some(
             "This worker has printed nothing for a while. Open its chat to check on it.".to_owned(),
         );
     }
-    if let Some(url) = worker
-        .pr_url
-        .as_deref()
-        .filter(|url| url.starts_with("http"))
-    {
-        node.links.push(Link {
-            kind: "open_url",
-            label: "Open pull request".to_owned(),
-            target: url.to_owned(),
-        });
-    }
+    node.links.extend(pull_request(worker.pr_url.as_deref()));
     if graph.add(node) {
         graph.edge(parent, &id, EdgeKind::Spawned);
     }
@@ -1838,6 +1848,7 @@ pub(crate) fn build_all(
                 crate::workers::WorkerState::Starting
                     | crate::workers::WorkerState::Running
                     | crate::workers::WorkerState::Stalled
+                    | crate::workers::WorkerState::Pausing
             ) {
                 note(db.conversation_id(&worker.session_id)?, ctx.now);
             }
@@ -1861,10 +1872,12 @@ pub(crate) fn build_all(
         for plan in &ctx.plans {
             use crate::orchestration::{PlanState, WorkerStatus};
             let active = matches!(plan.state, PlanState::Running | PlanState::PausedQuota)
-                || plan
-                    .workers
-                    .iter()
-                    .any(|step| step.status == WorkerStatus::Running);
+                || plan.workers.iter().any(|step| {
+                    matches!(
+                        step.status,
+                        WorkerStatus::Starting | WorkerStatus::Running | WorkerStatus::Pausing
+                    )
+                });
             if !active {
                 continue;
             }

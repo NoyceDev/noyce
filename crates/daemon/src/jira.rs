@@ -1224,15 +1224,17 @@ pub(crate) enum PrEvent {
 /// Posts a Jira comment and applies any configured per-project transition for a linked session.
 /// Returns a short status note when Jira was updated or failed; never fails the caller's Git/PR action.
 pub(crate) async fn notify_pr_event(
-    db: &Mutex<Database>,
+    db: &std::sync::Arc<Mutex<Database>>,
     session_id: &str,
     event: PrEvent,
     branch: &str,
     pr_url: Option<&str>,
 ) -> Option<String> {
+    let folder = chat_folder(db, session_id).await;
     let (client, cfg, link) = {
         let guard = db.lock().await;
-        let (profile_id, profile_name) = resolve_profile_for_session(&guard, session_id);
+        let (profile_id, profile_name) =
+            resolve_profile_for_session(&guard, session_id, folder.as_deref());
         let mut links = load_session_links_for_profile(&guard, &profile_id).ok()?;
         let link = links.get_mut(session_id)?;
         if let Some(url) = pr_url {
@@ -1350,9 +1352,22 @@ fn resolve_requested_profile(
     Ok((pid, name))
 }
 
-fn resolve_profile_for_session(db: &Database, session_id: &str) -> (String, String) {
-    let ws = crate::workspace_files::resolve_session_workspace(db, session_id).ok();
-    crate::profiles::session_or_workspace_profile(db, Some(session_id), ws.as_deref())
+/// `folder` is the chat's, looked up before the database lock is taken: its disk can be slow.
+fn resolve_profile_for_session(
+    db: &Database,
+    session_id: &str,
+    folder: Option<&StdPath>,
+) -> (String, String) {
+    crate::profiles::session_or_workspace_profile(db, Some(session_id), folder)
+}
+
+async fn chat_folder(
+    db: &std::sync::Arc<Mutex<Database>>,
+    session_id: &str,
+) -> Option<std::path::PathBuf> {
+    crate::workspace_files::session_workspace(db, session_id)
+        .await
+        .ok()
 }
 
 #[derive(Debug, Deserialize)]
@@ -1707,7 +1722,9 @@ pub(crate) async fn put_session_link_handler(
     if let Err(status) = validate_auth(&headers, &state.bearer_token) {
         return status.into_response();
     }
-    reply(set_session_link(&*state.db.lock().await, id, link))
+    let folder = chat_folder(&state.db, &id).await;
+    let db = state.db.lock().await;
+    reply(set_session_link(&db, id, folder.as_deref(), link))
 }
 
 /// `DELETE /api/v1/sessions/{id}/jira`
@@ -1719,7 +1736,9 @@ pub(crate) async fn delete_session_link_handler(
     if let Err(status) = validate_auth(&headers, &state.bearer_token) {
         return status.into_response();
     }
-    reply(clear_session_link(&*state.db.lock().await, &id))
+    let folder = chat_folder(&state.db, &id).await;
+    let db = state.db.lock().await;
+    reply(clear_session_link(&db, &id, folder.as_deref()))
 }
 
 fn reply(result: Result<Value, JiraError>) -> axum::response::Response {
@@ -1731,9 +1750,10 @@ fn reply(result: Result<Value, JiraError>) -> axum::response::Response {
 
 /// The issue linked to a chat, with its status refreshed from Jira when it answers quickly.
 async fn session_link(db: &std::sync::Arc<Mutex<Database>>, id: &str) -> Result<Value, JiraError> {
+    let folder = chat_folder(db, id).await;
     let (profile_id, link, client) = {
         let db = db.lock().await;
-        let (profile_id, profile_name) = resolve_profile_for_session(&db, id);
+        let (profile_id, profile_name) = resolve_profile_for_session(&db, id, folder.as_deref());
         let links = load_session_links_for_profile(&db, &profile_id)?;
         let link = links.get(id).cloned();
         let client = link
@@ -1770,10 +1790,11 @@ async fn session_link(db: &std::sync::Arc<Mutex<Database>>, id: &str) -> Result<
 fn set_session_link(
     db: &Database,
     id: String,
+    folder: Option<&StdPath>,
     mut link: JiraSessionLink,
 ) -> Result<Value, JiraError> {
     link.key = sanitize_issue_key(&link.key)?;
-    let (profile_id, profile_name) = resolve_profile_for_session(db, &id);
+    let (profile_id, profile_name) = resolve_profile_for_session(db, &id, folder);
     let signed_in_site =
         crate::connections::connection(db, &profile_id, crate::connections::Provider::Jira)
             .and_then(|connection| connection.site)
@@ -1795,8 +1816,12 @@ fn set_session_link(
     Ok(json!({ "issue": link }))
 }
 
-fn clear_session_link(db: &Database, id: &str) -> Result<Value, JiraError> {
-    let (profile_id, _) = resolve_profile_for_session(db, id);
+fn clear_session_link(
+    db: &Database,
+    id: &str,
+    folder: Option<&StdPath>,
+) -> Result<Value, JiraError> {
+    let (profile_id, _) = resolve_profile_for_session(db, id, folder);
     let mut links = load_session_links_for_profile(db, &profile_id)?;
     links.remove(id);
     save_session_links_for_profile(db, &profile_id, &links)?;
@@ -1826,10 +1851,15 @@ pub(crate) async fn command(db: &std::sync::Arc<Mutex<Database>>, request: &Valu
                 return json!({"type": "error", "request_type": kind, "message": "Choose a chat first."});
             };
             if request.get("clear").and_then(Value::as_bool) == Some(true) {
-                clear_session_link(&*db.lock().await, id)
+                let folder = chat_folder(db, id).await;
+                clear_session_link(&*db.lock().await, id, folder.as_deref())
             } else if let Some(issue) = request.get("issue").filter(|issue| !issue.is_null()) {
                 match serde_json::from_value::<JiraSessionLink>(issue.clone()) {
-                    Ok(link) => set_session_link(&*db.lock().await, id.to_owned(), link),
+                    Ok(link) => {
+                        let folder = chat_folder(db, id).await;
+                        let db = db.lock().await;
+                        set_session_link(&db, id.to_owned(), folder.as_deref(), link)
+                    }
                     Err(_) => Err(JiraError::invalid_request("the issue to link is not valid")),
                 }
             } else {
@@ -1859,9 +1889,10 @@ pub(crate) async fn post_session_comment_handler(
     if let Err(status) = validate_auth(&headers, &state.bearer_token) {
         return status.into_response();
     }
+    let folder = chat_folder(&state.db, &id).await;
     let (client, link) = {
         let db = state.db.lock().await;
-        let (profile_id, profile_name) = resolve_profile_for_session(&db, &id);
+        let (profile_id, profile_name) = resolve_profile_for_session(&db, &id, folder.as_deref());
         let links = match load_session_links_for_profile(&db, &profile_id) {
             Ok(l) => l,
             Err(err) => return err.into_response(),
@@ -1892,9 +1923,10 @@ pub(crate) async fn post_session_transition_handler(
     if let Err(status) = validate_auth(&headers, &state.bearer_token) {
         return status.into_response();
     }
+    let folder = chat_folder(&state.db, &id).await;
     let (client, link) = {
         let db = state.db.lock().await;
-        let (profile_id, profile_name) = resolve_profile_for_session(&db, &id);
+        let (profile_id, profile_name) = resolve_profile_for_session(&db, &id, folder.as_deref());
         let links = match load_session_links_for_profile(&db, &profile_id) {
             Ok(l) => l,
             Err(err) => return err.into_response(),

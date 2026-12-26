@@ -6,6 +6,7 @@
 //! made, for every agent alike. Only a worktree of the same repository counts, as Git lists it.
 //! A chat on an SSH target has no such record here and keeps its folder.
 
+use crate::workspace_files::session_workspace;
 use noyce_core::ledger::{StepClass, ToolStep};
 use noyce_store::Database;
 use std::collections::HashMap;
@@ -51,7 +52,7 @@ pub(crate) async fn of_file(
     } else {
         shown(db, chat).await?
     };
-    let opened = opened_in(&*db.lock().await, chat)?;
+    let opened = session_workspace(db, chat).await?;
     let named = spelled(path);
     for root in [&folder, &opened] {
         if let Some(rest) = within(&named, &spelled(&root.to_string_lossy()))
@@ -69,26 +70,23 @@ pub(crate) async fn of_file(
     Ok((root, path.to_owned()))
 }
 
-fn opened_in(db: &Database, chat: &str) -> Result<PathBuf, &'static str> {
-    crate::workspace_files::resolve_session_workspace(db, chat)
-}
-
-async fn find(db: &Arc<Mutex<Database>>, chat: &str) -> Result<PathBuf, &'static str> {
-    let (opened, steps) = {
-        let db = db.lock().await;
-        let opened = opened_in(&db, chat)?;
-        // A worktree made through Noyce belongs to its chat.
-        if crate::ssh_host::scoped_folder().is_some()
-            || opened.starts_with(crate::worktree_session::managed_root())
-        {
-            return Ok(opened);
-        }
-        let steps = db
-            .ledger_conversation_for_session(chat)
+/// The folder the agent of `chat` works in, without showing it to anyone (see [`shown`]).
+pub(crate) async fn find(db: &Arc<Mutex<Database>>, chat: &str) -> Result<PathBuf, &'static str> {
+    let opened = session_workspace(db, chat).await?;
+    // A worktree made through Noyce belongs to its chat.
+    if crate::ssh_host::scoped_folder().is_some()
+        || opened.starts_with(crate::worktree_session::managed_root())
+    {
+        return Ok(opened);
+    }
+    let id = chat.to_owned();
+    let steps = crate::reads::read(db, move |db| {
+        db.ledger_conversation_for_session(&id)
             .and_then(|conversation| db.ledger_checkout_steps(&conversation))
-            .unwrap_or_default();
-        (opened, steps)
-    };
+    })
+    .await
+    .and_then(Result::ok)
+    .unwrap_or_default();
     let home = spelled(&opened.to_string_lossy());
     // Most chats never leave their folder: no need to ask Git.
     if steps

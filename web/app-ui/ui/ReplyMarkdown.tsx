@@ -2,9 +2,9 @@
 // html: false escapes any HTML in agent output, so rendering it is safe.
 import MarkdownIt from 'markdown-it';
 import { useMemo } from 'react';
-import { copyText } from './Copy';
 import { highlightLines, isCode } from './highlight';
 import { type LoadPicture, MarkdownHtml, picturesAsLinks } from './MarkdownHtml';
+import { richMarkdown } from './rich-markdown';
 
 const md = new MarkdownIt({
   html: false,
@@ -41,23 +41,14 @@ for (const rule of ['fence', 'code_block'] as const) {
     render(tokens, index, options, env, renderer).replace(/^<pre(?=[ >])/, '<pre tabindex="0"') + '</div>';
 }
 
+richMarkdown(md);
+
+/** A reply as it is drawn, for the words it shows. */
+export const replyHtml = (text: string): string => md.render(text, { words: true });
+
 export function ReplyMarkdown({ text, thought = false, className, picture }: { text: string; thought?: boolean; className?: string; /** Loads the pictures the text names; without it only their names show. */ picture?: LoadPicture }) {
   const words = !picture;
   const html = useMemo(() => md.render(text, { words }), [text, words]);
   const cls = [thought ? 'thought md' : 'md', className].filter(Boolean).join(' ');
-  return <MarkdownHtml className={cls} html={html} picture={picture} onClick={(event) => {
-    const target = event.target;
-    if (!(target instanceof HTMLButtonElement) || !target.classList.contains('snippet-copy')) return;
-    const code = target.closest('.reply-snippet')?.querySelector('pre > code');
-    if (!code) return;
-    void copyText(code.textContent ?? '').then((ok) => {
-      const label = ok ? 'Copied' : 'Could not copy';
-      target.textContent = label;
-      target.setAttribute('aria-label', label);
-      window.setTimeout(() => {
-        target.textContent = 'Copy';
-        target.setAttribute('aria-label', 'Copy snippet');
-      }, 1600);
-    });
-  }} />;
+  return <MarkdownHtml className={cls} html={html} picture={picture} />;
 }

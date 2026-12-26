@@ -37,6 +37,8 @@ const QUICK_TIMEOUT: Duration = Duration::from_secs(60);
 const OUTPUT_LINES: usize = 12;
 const OUTPUT_CHARS: usize = 1500;
 const MAX_FOLDERS: usize = 20;
+/// What tells a clone that is not finished from a real one.
+const PARTIAL: &str = ".noyce-partial-";
 const KEEP_RECORDS: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// Environment variables the credential helper reads.
@@ -184,6 +186,9 @@ pub(crate) struct PrepRecord {
     /// The clone folder whose trust the person is being asked about; the launch waits for it.
     #[serde(default)]
     pub(crate) waiting_trust: Option<String>,
+    /// The clone was made by this preparation; one that was there is only used.
+    #[serde(default)]
+    pub(crate) made: bool,
     pub(crate) attempts: u32,
     pub(crate) created_at: String,
     pub(crate) updated_at: String,
@@ -228,6 +233,7 @@ impl PrepRecord {
             branch: None,
             launch: None,
             waiting_trust: None,
+            made: false,
             attempts: 1,
             created_at: now.clone(),
             updated_at: now,
@@ -291,6 +297,19 @@ pub(crate) trait PrepHost: Send + Sync {
     /// Told where a repository without an agent was cloned.
     fn cloned<'a>(&'a self, _folder: &'a Path) -> BoxFuture<'a, ()> {
         Box::pin(async {})
+    }
+    /// Whether a clone may leave the contents of old versions on the server, where Git gets them
+    /// when somebody looks at one.
+    fn light<'a>(&'a self, _spec: &'a PrepSpec) -> BoxFuture<'a, bool> {
+        Box::pin(async { false })
+    }
+    /// Answers with the reason when a clone or fetch that writes to `folder` has to end early.
+    fn ends<'a>(&'a self, _folder: &'a Path) -> BoxFuture<'a, String> {
+        Box::pin(std::future::pending())
+    }
+    /// The reason why a finished clone in `folder` is not kept.
+    fn refuses<'a>(&'a self, _folder: &'a Path) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async { None })
     }
     /// Whether the person already chose a trust level that covers `path`.
     fn trust_chosen(&self, path: &Path) -> bool {
@@ -414,6 +433,7 @@ impl PrepHost for LiveHost {
                 worktree_branch: None,
                 profile_id: spec.agent_profile.clone(),
                 prepared: Some(record.clone()),
+                keep_tree: false,
             };
             let response = crate::api::sessions::launch_with_db(Arc::clone(&self.db), payload)
                 .await
@@ -659,6 +679,20 @@ struct GitOut {
 
 type Sink<'a> = &'a (dyn Fn(&str) + Send + Sync);
 
+tokio::task_local! {
+    /// Nobody asked for this right now: no window may ask for a password, and Git gives way to
+    /// what the person is doing.
+    static QUIET: ();
+}
+
+/// Whether Git reads `url` without a sign-in of Noyce: it is public, or the person's own
+/// credentials open it.
+pub(crate) async fn opens_alone(dir: &Path, url: &str) -> bool {
+    let args = ["ls-remote", "--", url, "HEAD"];
+    let out = QUIET.scope((), git_run(dir, &args, None, QUICK_TIMEOUT, None));
+    out.await.is_ok_and(|out| out.ok)
+}
+
 async fn git_run(
     dir: &Path,
     args: &[&str],
@@ -680,6 +714,13 @@ async fn git_run(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    let quiet = QUIET.try_with(|()| ()).is_ok();
+    if quiet {
+        // Empty is none: Git then does not start the program that asks in a window.
+        command
+            .env("GIT_ASKPASS", "")
+            .env("SSH_ASKPASS_REQUIRE", "never");
+    }
     if let Some(cred) = cred {
         command.envs(cred_env(cred));
         if noyce_core::wsl::distro_of(&dir.to_string_lossy()).is_some() {
@@ -698,6 +739,10 @@ async fn git_run(
             RunError::Io(e.to_string())
         }
     })?;
+    if quiet && let Some(pid) = child.id() {
+        // Only slower for the person when it does not work.
+        let _ = noyce_platform::priority::lower_priority(pid);
+    }
     let mut stdout = child.stdout.take();
     let mut stderr = child.stderr.take();
     let token = cred.map(|c| c.token.as_str());
@@ -918,6 +963,23 @@ pub(crate) fn start(env: &PrepEnv, spec: PrepSpec) -> PrepRecord {
     record
 }
 
+/// Prepares `spec` while nobody waits for it, and answers when that is over. It is not listed and
+/// leaves no record.
+pub(crate) async fn quietly(env: &PrepEnv, spec: PrepSpec) -> PrepRecord {
+    let id = format!("quiet-{}", crate::unique_id::unique_nanos());
+    let prep = Arc::new(Prep {
+        record: std::sync::Mutex::new(PrepRecord::new(id.clone(), spec)),
+        cancel: watch::channel(false).0,
+        proceed: watch::channel(false).0,
+        running: AtomicBool::new(true),
+        cred: std::sync::Mutex::new(None),
+        env: env.clone(),
+    });
+    QUIET.scope((), drive(Arc::clone(&prep))).await;
+    let _ = std::fs::remove_file(env.state_dir.join(format!("{id}.json")));
+    prep.snapshot()
+}
+
 /// The current state of a preparation.
 pub(crate) fn status(env: &PrepEnv, id: &str) -> Option<PrepRecord> {
     find(env, id).map(|prep| prep.snapshot())
@@ -1112,6 +1174,62 @@ async fn wait_for_trust(
     };
     prep.update(|r| r.waiting_trust = None);
     canceled
+}
+
+/// The folder a repository is cloned to, unless something else is there.
+fn managed(root: &Path, folder: &[String]) -> PathBuf {
+    folder.iter().fold(root.to_path_buf(), |at, it| at.join(it))
+}
+
+/// Removes what clones of `folder` left half made, unless one runs.
+pub(crate) async fn sweep(root: &Path, folder: &[String]) {
+    let base = managed(root, folder);
+    let Ok(_one) = repo_lock(&base).try_lock_owned() else {
+        return;
+    };
+    let name = base.file_name().map(|it| it.to_string_lossy().into_owned());
+    let (Some(parent), Some(name)) = (base.parent(), name) else {
+        return;
+    };
+    for entry in std::fs::read_dir(parent).into_iter().flatten().flatten() {
+        let file = entry.file_name().to_string_lossy().into_owned();
+        let of = file
+            .split_once(PARTIAL)
+            .and_then(|it| it.0.strip_prefix('.'));
+        let of = of.and_then(|it| it.strip_prefix(&*name));
+        let number = |it: &str| it.is_empty() || it[1..].parse::<usize>().is_ok();
+        if of.is_some_and(|it| (it.is_empty() || it.starts_with('-')) && number(it)) {
+            remove_partial(&entry.path()).await;
+        }
+    }
+}
+
+/// Deletes a clone in `folder` of Noyce's own when `keeps` has no reason against it, which is
+/// answered otherwise. No preparation uses the clone meanwhile.
+pub(crate) async fn remove_clone(
+    root: &Path,
+    folder: &[String],
+    clone: &Path,
+    keeps: impl Future<Output = Option<String>>,
+) -> Result<(), String> {
+    let base = managed(root, folder);
+    let _one = repo_lock(&base).lock_owned().await;
+    if !clone.exists() {
+        return Ok(());
+    }
+    if let Some(why) = keeps.await {
+        return Err(why);
+    }
+    // Under another name first: on Windows that fails while a program uses it.
+    let name = clone.file_name().unwrap_or_default().to_string_lossy();
+    let gone = clone.with_file_name(format!(
+        ".{name}{PARTIAL}{}",
+        crate::unique_id::unique_nanos()
+    ));
+    std::fs::rename(clone, &gone)
+        .map_err(|_| "Another program uses it. Close that, then try again.".to_owned())?;
+    remove_partial(&gone).await;
+    Ok(())
 }
 
 async fn remove_partial(path: &Path) {
@@ -1335,10 +1453,7 @@ async fn origin_of(dir: &Path) -> Option<String> {
 
 async fn step_clone(prep: &Arc<Prep>, spec: &PrepSpec, ctx: &mut Ctx) -> Result<String, Fail> {
     let root = ctx.root.clone().unwrap_or_default();
-    let mut base = root.clone();
-    for part in &spec.folder {
-        base.push(part);
-    }
+    let base = managed(&root, &spec.folder);
     let lock = repo_lock(&base);
     let guard = match Arc::clone(&lock).try_lock_owned() {
         Ok(guard) => guard,
@@ -1425,7 +1540,7 @@ async fn clone_into(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let marker = format!(".{name}.noyce-partial-");
+    let marker = format!(".{name}{PARTIAL}");
     // The repository lock is held: any partial clone here was left by an earlier attempt.
     if let Ok(entries) = std::fs::read_dir(&parent) {
         for entry in entries.flatten() {
@@ -1442,22 +1557,15 @@ async fn clone_into(
     let sink_prep = Arc::clone(prep);
     let sink = move |text: &str| sink_prep.output(StepId::Clone, text);
     let machine = prep.snapshot().machine;
-    let out = git_run(
-        &parent,
-        &[
-            "clone",
-            "--progress",
-            "--origin",
-            "origin",
-            "--",
-            &spec.clone_url,
-            &partial_name,
-        ],
-        cred.as_ref(),
-        CLONE_TIMEOUT,
-        Some(&sink),
-    )
-    .await
+    let mut args = vec!["clone", "--progress", "--origin", "origin"];
+    if prep.env.host.light(spec).await {
+        args.push("--filter=blob:none");
+    }
+    args.extend(["--", &spec.clone_url, &partial_name]);
+    let out = tokio::select! {
+        out = git_run(&parent, &args, cred.as_ref(), CLONE_TIMEOUT, Some(&sink)) => out,
+        why = prep.env.host.ends(&partial) => return Err(why.into()),
+    }
     .map_err(|e| run_failure(&machine, &e, "Cloning"))?;
     if !out.ok {
         remove_partial(&partial).await;
@@ -1468,6 +1576,9 @@ async fn clone_into(
             &out.stderr,
             cred.as_ref().map(|c| c.token.as_str()),
         ));
+    }
+    if let Some(why) = prep.env.host.refuses(&partial).await {
+        return Err(why.into());
     }
     let mut moved = Err(std::io::Error::other("not tried"));
     for _ in 0..10 {
@@ -1485,7 +1596,10 @@ async fn clone_into(
     })?;
     ctx.partial = None;
     ctx.clone = Some(dest.to_path_buf());
-    prep.update(|r| r.clone_path = Some(dest.to_string_lossy().into_owned()));
+    prep.update(|r| {
+        r.clone_path = Some(dest.to_string_lossy().into_owned());
+        r.made = true;
+    });
     Ok(())
 }
 
@@ -1555,14 +1669,12 @@ async fn step_fetch(prep: &Arc<Prep>, spec: &PrepSpec, ctx: &mut Ctx) -> Result<
     let sink_prep = Arc::clone(prep);
     let sink = move |text: &str| sink_prep.output(StepId::Fetch, text);
     let refspec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
-    let out = git_run(
-        &clone,
-        &["fetch", "--no-tags", "--progress", "origin", &refspec],
-        cred.as_ref(),
-        FETCH_TIMEOUT,
-        Some(&sink),
-    )
-    .await
+    let args = ["fetch", "--no-tags", "--progress", "origin", &refspec];
+    let written = clone.join(".git");
+    let out = tokio::select! {
+        out = git_run(&clone, &args, cred.as_ref(), FETCH_TIMEOUT, Some(&sink)) => out,
+        why = prep.env.host.ends(&written) => return Err(why.into()),
+    }
     .map_err(|e| run_failure(&machine, &e, "Fetching"))?;
     if !out.ok {
         let mut fail = git_failure(
@@ -1596,6 +1708,13 @@ async fn step_fetch(prep: &Arc<Prep>, spec: &PrepSpec, ctx: &mut Ctx) -> Result<
     .filter(|o| o.ok)
     .map(|o| o.stdout)
     .ok_or_else(|| format!("Noyce fetched {branch} but could not read it. Press Retry."))?;
+    if QUIET.try_with(|()| ()).is_ok() {
+        // A clone that leaves contents on the server gets the new ones now, in one go: a worktree
+        // of this branch then needs no connection. Any other clone has them, so nothing happens.
+        let args = ["diff", "--shortstat", "--no-renames", "--no-ext-diff"];
+        let args = [&args[..], &["--no-textconv", "HEAD", &rev, "--"]].concat();
+        let _ = git_run(&clone, &args, cred.as_ref(), FETCH_TIMEOUT, None).await;
+    }
     ctx.branch = Some(branch.clone());
     let short: String = commit.chars().take(8).collect();
     ctx.commit = Some(commit);

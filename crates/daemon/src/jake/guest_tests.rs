@@ -109,8 +109,10 @@ pub(super) async fn all(db: &Db) -> Vec<AutomationRun> {
 /// Waits until the folder of the newest run is ready for its agent.
 pub(super) async fn queued(db: &Db) -> AutomationRun {
     for _ in 0..500 {
-        let run = all(db).await.pop().unwrap();
-        if run.status != RunStatus::AwaitingApproval {
+        // The step is saved a moment after the tick that started it.
+        if let Some(run) = all(db).await.pop()
+            && run.status != RunStatus::AwaitingApproval
+        {
             return run;
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -160,6 +162,38 @@ async fn a_step_starts_once_and_this_computer_says_what_it_may_do() {
         assert!(matches!(said, Said::No { .. }), "{key}");
     }
     assert_eq!(all(&db).await.len(), 1);
+}
+
+/// However many computers a person has, one that is busy keeps no other waiting.
+#[tokio::test]
+async fn every_machine_has_its_own_room() {
+    let home = clones();
+    let repo = home.path().join("there");
+    let (db, host) = (knows(&repo), host(&["codex"]));
+    let who = Who {
+        project: "p".into(),
+        project_name: "shop".into(),
+        agents: vec!["codex".into()],
+        ..Who::default()
+    };
+    let machines = [None, Some("one"), Some("two"), Some("three"), Some("four")];
+    for (nth, busy) in machines.into_iter().enumerate() {
+        let run = runs::RunRequest {
+            source: runs::GUEST.into(),
+            source_id: format!("step-{nth}"),
+            repo: repo.to_string_lossy().into_owned(),
+            agent: "codex".into(),
+            prompt: "Go on.".into(),
+            machine_id: busy.map(str::to_owned),
+            ..runs::RunRequest::default()
+        };
+        runs::enqueue(&*db.lock().await, run, None).unwrap();
+        for (at, on) in machines.into_iter().enumerate() {
+            let said = guest::check(&db, &host, on, &who, &repo).await.unwrap();
+            let free = matches!(said, Said::Ready { .. });
+            assert_eq!(free, at > nth, "{on:?} while {busy:?} is busy");
+        }
+    }
 }
 
 #[tokio::test]

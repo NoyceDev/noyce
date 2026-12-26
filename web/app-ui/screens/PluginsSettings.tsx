@@ -9,6 +9,8 @@ import { pluginsChanged, readZip, toBase64, type InstalledPlugin, type ManifestP
 import { Confirm } from '../ui/Confirm';
 import { LoadingState, SkRows } from '../ui/Skeleton';
 import { Group, Row, Segmented, Switch } from './Settings';
+import { useTransientNotice } from '../ui/live';
+import { Toast } from '../ui/Toast';
 
 type Failure = { message: string; problems: ManifestProblem[] };
 type From = 'folder' | 'zip' | 'git';
@@ -157,7 +159,8 @@ export function PluginsPanel({ source }: { source: Source }) {
   const [review, setReview] = useState<PluginReview | null>(null);
   const [busy, setBusy] = useState(false);
   const [removing, setRemoving] = useState<InstalledPlugin | null>(null);
-  const [notice, setNotice] = useState('');
+  const toast = useTransientNotice();
+  const [, setNotice] = toast;
 
   const load = useCallback(() => {
     setLoadError('');
@@ -234,7 +237,7 @@ export function PluginsPanel({ source }: { source: Source }) {
   if (plugins.length === 0) {
     return (
       <Group>
-        <div className="set-row plugin-empty" style={{ display: 'block' }}>
+        <div className="set-row">
           <EmptyState
             title="No plugins yet"
             reason={<>Plugins add colour themes, prompts, agents and panels to Noyce. See the <a href="https://github.com/NoyceDev/noyce/tree/main/examples/plugins" target="_blank" rel="noopener noreferrer">sample plugins</a> for what one looks like.</>}
@@ -251,7 +254,7 @@ export function PluginsPanel({ source }: { source: Source }) {
         <button type="button" className="btn primary" onClick={() => { setAdding(true); setFailure(null); setNotice(''); }}>Add a plugin</button>
       </div>
       <FailureNote failure={failure} />
-      {notice && <p className="set-desc" role="status">{notice}</p>}
+      <Toast of={toast} />
       <Group title="Installed plugins">
         {plugins.map((p) => (
           <Row key={p.id} title={`${p.name} ${p.version}`} desc={<>

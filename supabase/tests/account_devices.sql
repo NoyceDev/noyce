@@ -3,8 +3,10 @@ begin;
 insert into auth.users(id) values
   ('10000000-0000-0000-0000-000000000001'),
   ('20000000-0000-0000-0000-000000000002') on conflict do nothing;
+insert into auth.sessions(id,user_id) select id,id from auth.users where id::text ~ '^[12]0{7}-0000-0000-0000-00000000000[12]$' on conflict do nothing;
 set local role authenticated;
 set local request.jwt.claim.sub = '10000000-0000-0000-0000-000000000001';
+set local request.jwt.claims = '{"session_id":"10000000-0000-0000-0000-000000000001"}';
 insert into public.spawnt_desktops(user_id,id) values
   ('10000000-0000-0000-0000-000000000001',repeat('a',32)),
   ('10000000-0000-0000-0000-000000000001',repeat('b',32));
@@ -31,6 +33,7 @@ do $$ begin
   if not (select remote_enabled from public.spawnt_desktops where id=repeat('b',32)) then raise exception 'one host revocation disabled every desktop';end if;
 end $$;
 set local request.jwt.claim.sub = '20000000-0000-0000-0000-000000000002';
+set local request.jwt.claims = '{"session_id":"20000000-0000-0000-0000-000000000002"}';
 do $$ begin
   if exists(select 1 from public.spawnt_desktops) then raise exception 'desktop leaked across accounts'; end if;
   if exists(select 1 from public.spawnt_device_requests) then raise exception 'device key leaked across accounts'; end if;
@@ -43,6 +46,7 @@ end $$;
 update public.spawnt_device_requests set revoked=false;
 delete from public.spawnt_desktops;
 set local request.jwt.claim.sub = '10000000-0000-0000-0000-000000000001';
+set local request.jwt.claims = '{"session_id":"10000000-0000-0000-0000-000000000001"}';
 do $$ begin
   if (select count(*) from public.spawnt_desktops) <> 2 then raise exception 'cross-account delete succeeded'; end if;
   if not (select revoked from public.spawnt_device_requests) then raise exception 'cross-account update succeeded'; end if;

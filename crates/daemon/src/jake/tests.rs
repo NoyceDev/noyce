@@ -291,9 +291,10 @@ fn his_code_names_no_address_but_the_services_he_works_with() {
     ];
     let mail = include_str!("../../../core/src/jake/day.rs");
     let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/jake");
-    for file in std::fs::read_dir(folder).unwrap() {
+    let files = [folder.clone(), folder.join("house")].map(|it| std::fs::read_dir(it).unwrap());
+    for file in files.into_iter().flatten() {
         let path = file.unwrap().path();
-        if path.to_string_lossy().ends_with("tests.rs") {
+        if path.is_dir() || path.to_string_lossy().ends_with("tests.rs") {
             continue;
         }
         let code = std::fs::read_to_string(&path).unwrap();
@@ -515,6 +516,221 @@ async fn checks_that_fail_again_on_the_same_commit_are_told_again() {
         .unwrap();
         assert_eq!(briefs(&db).await.len(), told, "{state}");
     }
+}
+
+/// The pull requests whose failed checks still are in the brief.
+async fn red(db: &Mutex<Database>) -> Vec<String> {
+    let items = db.lock().await.jake_brief_items(false).unwrap();
+    let red = items.into_iter().filter(|it| it.kind == BriefKind::CiRed);
+    let mut red: Vec<String> = red.map(|it| it.event.external_id).collect();
+    red.sort();
+    red
+}
+
+/// Failed checks as an earlier version of Noyce left them.
+async fn left_behind(db: &Mutex<Database>, id: &str, repo: &str, title: &str) {
+    let at = chrono::Utc::now() - chrono::Duration::days(2);
+    let mut event = super::watch::event(EventSource::Ci, EventKind::ChecksFailed, id, title, at);
+    event.repo = Some(repo.into());
+    // Two events of one pull request are never of the same moment.
+    event.updated_at += chrono::Duration::seconds(title.len().try_into().unwrap());
+    let db = db.lock().await;
+    let event = db.jake_insert_event(&event).unwrap().unwrap();
+    db.jake_add_brief_item(event, BriefKind::CiRed, None, at)
+        .unwrap();
+}
+
+async fn learn(db: &Arc<Mutex<Database>>, source: EventSource, polled: Polled) {
+    let settings = settings(&[source, EventSource::Ci]);
+    save(db, source, settings, move |seen| {
+        super::watch::news(seen, source, polled)
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn failed_checks_go_away_when_they_pass_or_the_pull_request_is_closed() {
+    let (fake, url) = serve().await;
+    let settings = settings(&[EventSource::Github, EventSource::Ci]);
+    let db = database(&settings);
+    left_behind(&db, "acme/shop#7", "acme/shop", "Merged long ago").await;
+    left_behind(&db, "acme/shop#88", "acme/shop", "Old title").await;
+    left_behind(&db, "acme/shop#88", "acme/shop", "Newer title").await;
+    left_behind(&db, "web/cart!7", "gitlab.com/web/cart", "On GitLab").await;
+    left_behind(
+        &db,
+        "acme/shop#7",
+        "bitbucket.org/acme/shop",
+        "On Bitbucket",
+    )
+    .await;
+    let others = ["acme/shop#7", "web/cart!7"];
+    let look = async |pulls: &[Value], change: fn(&mut Value)| {
+        let mut answer = github_answer(&[], &[], pulls);
+        answer["data"]["viewer"]["pullRequests"]["pageInfo"] = json!({ "hasNextPage": false });
+        change(&mut answer);
+        fake.answers(answer);
+        let polled = github::ask(&url, "t", &settings).await.unwrap();
+        learn(&db, EventSource::Github, polled).await;
+        red(&db).await
+    };
+    let all = [others[0], others[0], "acme/shop#88", others[1]];
+    let partly = |it: &mut Value| it["errors"] = json!([{ "message": "timeout" }]);
+    assert_eq!(look(&[], partly).await.len(), 4, "one pull request, once");
+    let cut = |it: &mut Value| {
+        it["data"]["viewer"]["pullRequests"]["pageInfo"]["hasNextPage"] = json!(true);
+    };
+    assert_eq!(look(&[], cut).await, all, "there are more");
+    let same = |_: &mut Value| {};
+    let failing = [others[0], "acme/shop#88", others[1]];
+    assert_eq!(look(&[pull("PENDING")], same).await, failing, "undecided");
+    assert_eq!(look(&[pull("FAILURE")], same).await, failing, "told once");
+    assert_eq!(look(&[pull("PENDING")], same).await, failing);
+    assert_eq!(look(&[pull("SUCCESS")], same).await, others);
+    assert_eq!(look(&[pull("FAILURE")], same).await, failing);
+    assert_eq!(look(&[], partly).await, failing);
+    assert_eq!(look(&[], same).await, others, "merged or closed");
+}
+
+/// Branches whose merge conflicts still are in the brief.
+async fn conflicts(db: &Mutex<Database>) -> Vec<String> {
+    let items = db.lock().await.jake_brief_items(false).unwrap();
+    let kept = items
+        .into_iter()
+        .filter(|it| it.kind == BriefKind::MergeConflict);
+    let mut kept: Vec<String> = kept.map(|it| it.event.title).collect();
+    kept.sort();
+    kept
+}
+
+#[tokio::test]
+async fn a_merge_conflict_goes_away_when_it_is_solved() {
+    let db = database(&settings(&[EventSource::Local]));
+    let look = async |found: Option<&[(&str, Option<bool>)]>| {
+        let found = found.map(|it| it.iter().map(|it| (it.0.to_owned(), it.1)).collect());
+        learn(&db, EventSource::Local, local::conflicts(found)).await;
+        conflicts(&db).await
+    };
+    let (yes, no) = (Some(true), Some(false));
+    let both = ["jake/a", "jake/b"];
+    let first = [(both[0], yes), (both[1], yes), ("fix/mine", yes)];
+    assert_eq!(look(Some(&first)).await, both);
+    assert_eq!(look(None).await, both, "nothing was checked yet");
+    let unknown = [(both[0], None), (both[1], None)];
+    assert_eq!(look(Some(&unknown)).await, both, "could not be checked");
+    assert_eq!(
+        look(Some(&[(both[0], no), (both[1], yes)])).await,
+        ["jake/b"]
+    );
+    assert_eq!(look(Some(&[(both[0], yes), (both[1], yes)])).await, both);
+    assert!(look(Some(&[])).await.is_empty(), "the worktrees are gone");
+}
+
+#[tokio::test]
+async fn a_merge_conflict_goes_away_when_the_pull_request_is_closed() {
+    for (source, other, link, prefix) in [
+        (
+            EventSource::Github,
+            EventSource::Gitlab,
+            "https://github.com/acme/shop/pull/7",
+            "checks:",
+        ),
+        (
+            EventSource::Gitlab,
+            EventSource::Github,
+            "https://gitlab.com/acme/shop/-/merge_requests/7",
+            "checks:",
+        ),
+        (
+            EventSource::Bitbucket,
+            EventSource::Github,
+            "https://bitbucket.org/acme/shop/pull-requests/7",
+            "checks:acme/shop#",
+        ),
+    ] {
+        let db = database(&settings(&[EventSource::Local]));
+        let old = chrono::Utc::now() - chrono::Duration::hours(1);
+        let task = noyce_store::JakeTask {
+            id: "t".into(),
+            source: EventSource::Linear,
+            external_id: "NOY-7".into(),
+            project_id: "p".into(),
+            repo: None,
+            ticket_key: "NOY-7".into(),
+            title: "Cart".into(),
+            body: String::new(),
+            url: None,
+            template: Template::ImplementOnly,
+            status: TaskStatus::Published,
+            wait: None,
+            branch: Some("jake/noy-7".into()),
+            auto_started_at: None,
+            started_at: None,
+            wanted: None,
+            created_at: old,
+            updated_at: old,
+        };
+        let opened = noyce_store::OutboxRow {
+            id: "o".into(),
+            task_id: "t".into(),
+            seq: 1,
+            kind: noyce_core::jake::TrustedAction::PrReady,
+            target: "jake/noy-7".into(),
+            body: "Ready.".into(),
+            state: noyce_core::jake::OutboxState::Published,
+            commit: None,
+            external_ref: Some(link.into()),
+            error: None,
+            created_at: old,
+            approved_at: Some(old),
+            published_at: Some(old),
+        };
+        {
+            let db = db.lock().await;
+            db.jake_save_task(&task).unwrap();
+            db.jake_add_outbox(&opened).unwrap();
+        }
+        let found = ["jake/noy-7", "jake/noy-8"].map(|it| (it.to_owned(), Some(true)));
+        let polled = local::conflicts(Some(found.to_vec()));
+        learn(&db, EventSource::Local, polled).await;
+        let answer = |listed: &[&str]| Polled {
+            listed: listed.iter().map(|it| (*it).to_owned()).collect(),
+            ..Polled::default()
+        };
+        learn(&db, source, answer(&[])).await;
+        assert_eq!(conflicts(&db).await.len(), 2, "not a whole answer");
+        learn(&db, other, answer(&["checks:"])).await;
+        assert_eq!(conflicts(&db).await.len(), 2, "another service");
+        learn(&db, source, answer(&[prefix])).await;
+        assert_eq!(conflicts(&db).await, ["jake/noy-8"], "{link}");
+        // The branch still does not merge, which is not news.
+        let polled = local::conflicts(Some(found.to_vec()));
+        learn(&db, EventSource::Local, polled).await;
+        assert_eq!(conflicts(&db).await, ["jake/noy-8"], "{link}");
+    }
+}
+
+#[tokio::test]
+async fn failed_checks_go_away_on_gitlab_too() {
+    let (fake, url) = serve().await;
+    let settings = settings(&[EventSource::Ci]);
+    let db = database(&settings);
+    let on = "https://gitlab.com/web/cart/-/merge_requests/88";
+    let look = async |status: Option<&str>, more: bool| {
+        let open = status.map(|it| gitlab_item(on, json!({ "headPipeline": { "status": it } })));
+        fake.answers(json!({ "data": { "currentUser": { "username": "sam",
+            "authoredMergeRequests": { "pageInfo": { "hasNextPage": more }, "nodes": open.into_iter().collect::<Vec<_>>() } } } }));
+        let polled = gitlab::ask(&url, "t", &settings, &[]).await.unwrap();
+        learn(&db, EventSource::Gitlab, polled).await;
+        red(&db).await
+    };
+    assert_eq!(look(Some("FAILED"), false).await, ["web/cart!88"]);
+    assert_eq!(look(Some("RUNNING"), false).await, ["web/cart!88"]);
+    assert_eq!(look(None, true).await, ["web/cart!88"]);
+    assert!(look(None, false).await.is_empty());
+    assert_eq!(look(Some("FAILED"), false).await, ["web/cart!88"]);
+    assert!(look(Some("SUCCESS"), false).await.is_empty());
 }
 
 fn gitlab_item(url: &str, more: Value) -> Value {
@@ -905,6 +1121,7 @@ async fn bitbucket_answers_reviews_and_pipelines_and_one_closed_project_hides_no
     let all = settings(&[EventSource::Bitbucket, EventSource::Ci]);
     let polled = bitbucket::ask(&url, &config, &all, &repos).await.unwrap();
     assert!(polled.partial, "what the closed one showed is kept");
+    assert_eq!(polled.listed, ["checks:acme/shop#"]);
     let states: Vec<_> = polled
         .states
         .iter()
@@ -931,6 +1148,20 @@ async fn bitbucket_answers_reviews_and_pipelines_and_one_closed_project_hides_no
         .await
         .unwrap();
     assert_eq!(polled.states.len(), 1);
+    assert!(polled.listed.is_empty(), "checks were not asked for");
+
+    // Pull request 5 is open and its pipeline runs, 4 was merged, and one project says nothing.
+    let db = database(&all);
+    for (id, repo) in [
+        ("acme/shop#4", "acme/shop"),
+        ("acme/shop#5", "acme/shop"),
+        ("acme/gone#1", "acme/gone"),
+    ] {
+        left_behind(&db, id, &format!("bitbucket.org/{repo}"), "Cart").await;
+    }
+    let polled = bitbucket::ask(&url, &config, &all, &repos).await.unwrap();
+    learn(&db, EventSource::Bitbucket, polled).await;
+    assert_eq!(red(&db).await, ["acme/gone#1", "acme/shop#5"]);
 }
 
 #[tokio::test]
@@ -1088,4 +1319,26 @@ async fn what_an_agent_of_the_persons_own_chat_asks_is_not_his_to_tell() {
         .map(|it| (it.event.external_id.as_str(), it.event.title.as_str()))
         .collect();
     assert_eq!(told, [("chat:asks-his", "The login button does nothing")]);
+}
+
+/// Two clones of one repository: what happens there goes to the one without a token.
+#[test]
+fn a_repository_cloned_twice_still_has_one_project() {
+    let db = Database::open_in_memory().unwrap();
+    let of = |remote: &str| noyce_core::Project::from_origin(Some(remote), "/code/shop", None);
+    let secret = of("https://me:tok-1@github.com/acme/shop.git");
+    let clean = of("https://github.com/acme/shop.git");
+    let whose = || {
+        let repos = super::intake::repos(&db).unwrap();
+        let mut found = repos
+            .into_iter()
+            .filter(|it| it.slug.as_deref() == Some("acme/shop"));
+        let one = found.next().map(|it| it.project_id);
+        assert!(found.next().is_none(), "more than one is none");
+        one
+    };
+    db.remember_project(&secret).unwrap();
+    assert_eq!(whose(), Some(secret.id.clone()));
+    db.remember_project(&clean).unwrap();
+    assert_eq!(whose(), Some(clean.id.clone()));
 }

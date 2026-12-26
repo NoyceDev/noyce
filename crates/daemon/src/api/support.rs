@@ -55,3 +55,16 @@ pub(super) async fn support_report_handler(
         Err(e) => Ok(error_response(e.status, e.code, &e.message)),
     }
 }
+
+/// `POST /api/v1/support/screen-error`: notes in the local log that a console screen failed to draw.
+/// Nothing is sent anywhere by this call.
+pub(super) async fn support_screen_error_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Json(input): Json<crate::support::ScreenError>,
+) -> Result<impl IntoResponse, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    let line = input.line().ok_or(StatusCode::BAD_REQUEST)?;
+    tracing::warn!("console: {line}");
+    Ok(Json(json!({ "ok": true })))
+}

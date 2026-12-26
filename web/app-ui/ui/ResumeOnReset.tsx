@@ -24,7 +24,7 @@ export function ResumeOnReset({ source, sessionId, offer = false }: { source: So
       setLoaded(true);
       setError('');
     } catch (e) {
-      if (current === sequence.current) setError(`Could not refresh resume status: ${e instanceof Error ? e.message : 'the desktop did not answer'}. Retry before changing it.`);
+      if (current === sequence.current) setError(`Could not refresh resume status: ${e instanceof Error ? e.message.replace(/\.$/, '') : 'the desktop did not answer'}. Retry before changing it.`);
     }
   }, [source, sessionId]);
   useEffect(() => {
@@ -48,7 +48,8 @@ export function ResumeOnReset({ source, sessionId, offer = false }: { source: So
       setError(`Could not ${enabled ? 'arm' : 'cancel'} resume: ${e instanceof Error ? e.message : 'the desktop did not answer'}. Refresh status before retrying.`);
     } finally { changing.current = false; setBusy(false); }
   };
-  if (!offer && !feedback && !error) return null;
+  // A failed check alone says nothing about this chat; the next one comes in seconds.
+  if (!offer && !feedback) return null;
   const armed = feedback?.state === 'waiting' || feedback?.state === 'checking';
   return <div className="notice" aria-label="Resume on reset">
     <div className="grow" role="status">

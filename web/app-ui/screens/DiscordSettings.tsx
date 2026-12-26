@@ -10,8 +10,9 @@ import { DISCORD_PORTAL as PORTAL, discordAppIdProblem as appIdProblem } from '.
 import { Field, IntegrationActions, IntegrationCard, IntegrationStatus } from '../ui/Integration';
 import { SkRows } from '../ui/Skeleton';
 import { Switch } from './Settings';
+import { useTransientNotice } from '../ui/live';
+import { Toast } from '../ui/Toast';
 
-type Notice = { ok: boolean; text: string };
 type Lease = { role: 'checking' | 'active' | 'standby' | 'free' | 'switching'; machine: string; other?: string | null; message?: string | null; recovery?: string | null };
 type Status = { state?: string; detail?: string; last_error?: string; recovery?: string; note?: string };
 type Notifications = { enabled: boolean; channel_id: string; agent_finished: boolean; agent_needs_input: boolean; agent_errored: boolean; pr_activity: boolean };
@@ -53,11 +54,13 @@ export function DiscordSettings({ source }: { source: Source }) {
   const [editing, setEditing] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<Notice | null>(null);
+  const [notice, setNotice] = useState('');
+  const toast = useTransientNotice();
+  const [, say] = toast;
   const [installUrl, setInstallUrl] = useState<string | null>(null);
   const [channel, setChannel] = useState('');
   const [appId, setAppId] = useState('');
-  const [appIdNote, setAppIdNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const [appIdNote, setAppIdNote] = useState('');
   const [tested, setTested] = useState(false);
 
   const load = useCallback(async () => {
@@ -68,20 +71,20 @@ export function DiscordSettings({ source }: { source: Source }) {
     return next;
   }, [source]);
   useEffect(() => {
-    void load().catch((e: Error) => setNotice({ ok: false, text: e.message || 'Noyce did not answer. Check that it is running, then reopen Settings.' }));
+    void load().catch((e: Error) => setNotice(e.message || 'Noyce did not answer. Check that it is running, then reopen Settings.'));
     const timer = window.setInterval(() => { void load().catch(() => undefined); }, 5000);
     return () => window.clearInterval(timer);
   }, [load]);
 
   const act = async (request: Record<string, unknown>, reply: string, done?: (answer: Record<string, unknown>) => string | null) => {
-    setBusy(true); setNotice(null);
+    setBusy(true); setNotice(''); say('');
     try {
       const answer = await source.command(request, reply, 30000) as unknown as Record<string, unknown>;
       if (answer.type === 'discord_settings') setData(answer as unknown as Overview);
       const text = done?.(answer);
-      if (text) setNotice({ ok: true, text });
+      if (text) say(text);
     } catch (e) {
-      setNotice({ ok: false, text: (e as Error).message || 'Noyce did not answer. Check that it is running, then try again.' });
+      setNotice((e as Error).message || 'Noyce did not answer. Check that it is running, then try again.');
     } finally {
       setBusy(false);
     }
@@ -96,30 +99,30 @@ export function DiscordSettings({ source }: { source: Source }) {
   });
   const saveAppId = async () => {
     const problem = appIdProblem(appId);
-    if (problem) { setAppIdNote({ ok: false, text: problem }); return; }
-    setBusy(true); setAppIdNote(null); setNotice(null);
+    if (problem) { setAppIdNote(problem); return; }
+    setBusy(true); setAppIdNote(''); setNotice(''); say('');
     try {
       const answer = await source.command({ type: 'discord_app_id_save', value: appId.trim() }, 'discord_settings', 30000) as unknown as Overview;
       setData(answer);
       setInstallUrl(null);
-      setAppIdNote({ ok: true, text: appId.trim() ? 'Application ID saved. The invite link in step 5 is ready.' : 'Application ID cleared.' });
+      say(appId.trim() ? 'Application ID saved. The invite link in step 5 is ready.' : 'Application ID cleared.');
     } catch (e) {
-      setAppIdNote({ ok: false, text: (e as Error).message || 'Noyce did not answer. Check that it is running, then try again.' });
+      setAppIdNote((e as Error).message || 'Noyce did not answer. Check that it is running, then try again.');
     } finally {
       setBusy(false);
     }
   };
   const test = async () => {
-    setBusy(true); setNotice(null);
+    setBusy(true); setNotice(''); say('');
     try {
       const reply = await source.command({ type: 'discord_test' }, 'discord_test', 30000) as unknown as TestReply;
       if (reply.install_url && !reply.warning) setInstallUrl(reply.install_url);
       setTested(!reply.warning);
-      setNotice(reply.warning ? { ok: false, text: reply.warning } : { ok: true, text: reply.message });
+      if (reply.warning) setNotice(reply.warning); else say(reply.message);
       void load().then((next) => setAppId(next.app_id || '')).catch(() => undefined);
     } catch (e) {
       setTested(false);
-      setNotice({ ok: false, text: (e as Error).message || 'Noyce did not answer. Check that it is running, then try again.' });
+      setNotice((e as Error).message || 'Noyce did not answer. Check that it is running, then try again.');
     } finally {
       setBusy(false);
     }
@@ -161,12 +164,12 @@ export function DiscordSettings({ source }: { source: Source }) {
           <Step n={2} title="Copy the Application ID" done={Boolean(data?.app_id)}>
             <p className="set-desc">On <b>General Information</b>, copy <b>Application ID</b>. It is not a secret.</p>
             <Field label="Application ID" htmlFor="discord-app-id">
-              <input id="discord-app-id" inputMode="numeric" autoComplete="off" placeholder="123456789012345678" value={appId} onChange={(e) => { setAppId(e.target.value); setAppIdNote(null); }} aria-invalid={Boolean(appIdNote && !appIdNote.ok)} />
+              <input id="discord-app-id" inputMode="numeric" autoComplete="off" placeholder="123456789012345678" value={appId} onChange={(e) => { setAppId(e.target.value); setAppIdNote(''); }} aria-invalid={Boolean(appIdNote)} />
             </Field>
             <IntegrationActions>
               <button type="button" className="btn primary" disabled={busy || appId.trim() === (data?.app_id ?? '')} onClick={() => void saveAppId()}>Save ID</button>
             </IntegrationActions>
-            {appIdNote && <p className={appIdNote.ok ? 'set-desc' : 'error'} role={appIdNote.ok ? 'status' : 'alert'}>{appIdNote.text}</p>}
+            {appIdNote && <p className="error" role="alert">{appIdNote}</p>}
           </Step>
           <Step n={3} title="Paste the bot token" done={saved}>
             <p className="set-desc">Open <b>Bot</b>, choose <b>Reset Token</b>, confirm, and copy the token. Discord shows it once.</p>
@@ -191,7 +194,7 @@ export function DiscordSettings({ source }: { source: Source }) {
                   </div>
                 ) : (
                   <IntegrationActions>
-                    <button type="button" className="btn outline" disabled={busy} onClick={() => { setEditing(true); setNotice(null); }}>Replace</button>
+                    <button type="button" className="btn outline" disabled={busy} onClick={() => { setEditing(true); setNotice(''); }}>Replace</button>
                     <button type="button" className="btn danger" disabled={busy} onClick={() => setConfirmRemove(true)}>Remove</button>
                   </IntegrationActions>
                 )}
@@ -223,7 +226,8 @@ export function DiscordSettings({ source }: { source: Source }) {
             {!saved && <p className="set-desc">Paste the bot token in step 3 first.</p>}
           </Step>
         </ol>
-        {notice && <p className={notice.ok ? 'set-desc' : 'error'} role={notice.ok ? 'status' : 'alert'}>{notice.text}</p>}
+        {notice && <p className="error" role="alert">{notice}</p>}
+        <Toast of={toast} />
         {saved && status?.state === 'error' && <p className="error" role="alert">{status.last_error} {status.recovery}</p>}
         {saved && status?.state === 'connected' && <p className="set-desc">{status.detail}{status.note ? `. ${status.note}` : ''}</p>}
       </IntegrationCard>

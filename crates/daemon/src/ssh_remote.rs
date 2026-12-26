@@ -385,7 +385,10 @@ cd "$d" 2>/dev/null || exit 97
 top=$(git rev-parse --show-toplevel 2>/dev/null) || exit 90
 rel=$(git rev-parse --show-prefix 2>/dev/null)
 base=$(git -C "$top" rev-parse --verify -q "${{4:-HEAD}}^{{commit}}") || exit 91
-b=${{5:-$(git -C "$top" symbolic-ref --short -q HEAD)}}
+on() {{ git -C "$top" symbolic-ref --short -q HEAD; }}
+b=${{5:-$(on)}}; c=$?
+[ "$c" -gt 1 ] && {{ b=$(on); c=$?; }}
+[ "$c" -gt 1 ] && exit 95
 [ -n "$b" ] || exit 92
 git -C "$top" show-ref --verify --quiet "refs/heads/$3" && exit 93
 wt="$HOME/.noyce/worktrees/checkouts/$2/$(basename "$top")"
@@ -633,6 +636,10 @@ pub(crate) fn setup_rows(check: &TargetCheck) -> Vec<serde_json::Value> {
                 }
                 _ => setup.install,
             };
+            let update = found.filter(|_| problem.is_none()).and_then(|a| {
+                noyce_core::agent_cli::find(agent.cli)?
+                    .update_command(noyce_core::agent_cli::TargetOs::Linux, &a.path)
+            });
             let state = match found.map(|a| a.signed_in.as_deref()) {
                 None => "not_installed",
                 Some(_) if problem.is_some() => "broken",
@@ -647,6 +654,7 @@ pub(crate) fn setup_rows(check: &TargetCheck) -> Vec<serde_json::Value> {
                 "state": state,
                 "problem": problem,
                 "install": install,
+                "update": update,
                 "sign_in": setup.sign_in,
                 "status_check": setup.status,
             })
@@ -1701,7 +1709,7 @@ pub(crate) async fn remote_command(db: &Db, request: &Value) -> Value {
             let Some(id) = request.get("session_id").and_then(Value::as_str) else {
                 return json!({"type": "error", "message": "Choose a chat first."});
             };
-            resume(db, id).await
+            resume(db, id, None).await
         }
         "ssh_detach" => {
             let Some(id) = request.get("session_id").and_then(Value::as_str) else {
@@ -2059,6 +2067,15 @@ pub(crate) async fn launch_in(db: &Db, request: &Value, given: Option<Given<'_>>
         if let Err(message) = crate::api::generic_cli::validate(&profile) {
             return refuse("bad_profile", message);
         }
+        if noyce_core::acp::speaks(&profile.command, &profile.args) {
+            return refuse(
+                "acp_here_only",
+                format!(
+                    "{} speaks the Agent Client Protocol, which Noyce uses on this computer and in WSL, not over SSH. For {host}, add an agent whose command leaves the acp part out: it then runs there in its own terminal.",
+                    profile.name
+                ),
+            );
+        }
         if crate::api::generic_cli::is_windows_program(&profile.command) {
             return refuse(
                 "windows_program",
@@ -2403,8 +2420,9 @@ pub(crate) async fn start_client(
         env: Vec::new(),
         mcp: noyce_pty::agent_tools::GenericMcp::Unknown,
         screen_agent: agent.map(str::to_owned),
+        acp: None,
     };
-    noyce_pty::launch_generic_session(id, Path::new(workspace), &launch)
+    noyce_pty::launch_generic_session(id, Path::new(workspace), &launch, None)
         .await
         .map_err(|error| {
             format!("Noyce could not open the terminal for the ssh connection ({error}). Restart Noyce and try again.")
@@ -2794,7 +2812,9 @@ async fn attach(
 }
 
 /// Starts the agent again in the chat's folder, reopening its most recent conversation there.
-async fn resume(db: &Db, id: &str) -> Value {
+/// `worker`: it is a worker's chat, with the model it had. Its task and its notes are in the
+/// folder, so an agent that cannot reopen a conversation starts anew there.
+pub(crate) async fn resume(db: &Db, id: &str, worker: Option<Option<&str>>) -> Value {
     let Some((session, target)) = find_session(db, id).await else {
         return not_remote();
     };
@@ -2811,7 +2831,7 @@ async fn resume(db: &Db, id: &str) -> Value {
             "Noyce does not know how to resume this agent. Start a new chat.",
         );
     };
-    if agent.resume.is_empty() {
+    if agent.resume.is_empty() && worker.is_none() {
         return refuse(
             "no_resume",
             format!(
@@ -2847,6 +2867,9 @@ async fn resume(db: &Db, id: &str) -> Value {
     };
     let tmux = check.tmux.is_some().then(|| tmux_name(id));
     let mut words: Vec<String> = agent.resume.iter().map(|w| (*w).to_owned()).collect();
+    if let Some(model) = worker.flatten().filter(|_| agent.model_flag) {
+        words.extend(["--model".to_owned(), model.to_owned()]);
+    }
     let project = session
         .worktree
         .as_ref()
@@ -4685,6 +4708,7 @@ exec /bin/sh -c "$cmd"
             resumed: false,
             resume_error: None,
             exit_code: code,
+            at_start: false,
         };
         use noyce_pty::ExitReason::{Exited, HostLost, Stopped};
         let later = "2026-12-04T10:05:00+00:00";
@@ -4942,6 +4966,39 @@ exec /bin/sh -c "$cmd"
         .await;
         assert!(timed_out.is_err());
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// Over SSH an agent that speaks ACP is refused with the reason and what to do, before the
+    /// machine is asked anything.
+    #[tokio::test]
+    async fn an_acp_agent_is_refused_on_a_machine_with_the_reason() {
+        let db: super::Db = std::sync::Arc::new(tokio::sync::Mutex::new(
+            noyce_store::Database::open_in_memory().expect("db"),
+        ));
+        {
+            let guard = db.lock().await;
+            guard
+                .conn_execute_pref(
+                    "ssh_targets",
+                    r#"[{"id":"vm","host":"vm.example","cwd":"/srv/app"}]"#,
+                )
+                .expect("machine");
+            guard
+                .save_generic_cli_profiles(&[serde_json::json!({
+                    "id": "cli-1", "name": "Mine", "command": "mine", "args": ["--acp"]
+                })])
+                .expect("profile");
+        }
+        let reply = super::launch(
+            &db,
+            &serde_json::json!({"type": "ssh_launch", "target_id": "vm", "agent": "cli:cli-1"}),
+        )
+        .await;
+        let text = reply.to_string();
+        assert!(
+            text.contains("Mine speaks the Agent Client Protocol"),
+            "{text}"
+        );
     }
 
     #[test]

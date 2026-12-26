@@ -6,6 +6,7 @@
 //! - Cross-device quota pool sync (`quota_pool_sync`).
 //! - HMAC-SHA256 privacy-preserving project key generation (`SPEC §3.15.D`).
 
+use crate::account_devices::lost;
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, KeyInit, Mac};
 use noyce_store::Database;
@@ -365,13 +366,34 @@ pub fn spawn_cloud_sync(
                 let mut devices_ticker = tokio::time::interval(Duration::from_secs(5));
                 devices_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 let mut backoff_secs = 0u64;
+                let mut push_backoff_secs = 0u64;
+                let mut next_push = tokio::time::Instant::now();
                 loop {
                     tokio::select! {
                         _ = devices_ticker.tick() => {},
                         () = remote.devices.changed() => {},
                     }
                     match poll_devices(&client, &db, &remote).await {
-                        Ok(()) => backoff_secs = 0,
+                        Ok(paired) => {
+                            backoff_secs = 0;
+                            let now = tokio::time::Instant::now();
+                            let Some((auth, devices)) = paired.filter(|_| now >= next_push) else {
+                                continue;
+                            };
+                            // Notices wait on their own. When they cannot be sent, a lost device
+                            // is still shut out, and a new one let in, at the next look.
+                            match push_notifications(&client, &db, &auth, &devices).await {
+                                Ok(()) => push_backoff_secs = 0,
+                                Err(error) => {
+                                    push_backoff_secs = (push_backoff_secs * 2).clamp(5, 60);
+                                    next_push = now + Duration::from_secs(push_backoff_secs);
+                                    tracing::warn!(
+                                        "Notices for phones not sent (retry in {push_backoff_secs}s): {}",
+                                        loggable(&*error)
+                                    );
+                                }
+                            }
+                        }
                         Err(error) => {
                             // Back off so a rejected login or an outage is not retried every 5s.
                             backoff_secs = (backoff_secs * 2).clamp(5, 60);
@@ -472,13 +494,31 @@ fn loggable(error: &(dyn std::error::Error + Send + Sync + 'static)) -> String {
     }
 }
 
+/// One look at the account's devices. Answers with the sign-in and the devices when notices may go
+/// to the phones.
 async fn poll_devices(
     client: &reqwest::Client,
     db: &Arc<Mutex<Database>>,
     remote: &crate::remote::RemoteManager,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+) -> Result<Option<(CloudAuth, Value)>, Box<dyn std::error::Error + Send + Sync>> {
     let path = noyce_platform::noyce_home().join("session.json");
-    if let Some(auth) = read_cloud_auth(client, &path).await? {
+    let auth = match read_cloud_auth(client, &path).await {
+        Ok(auth) => auth,
+        Err(error) => {
+            remote.devices.unanswered().await;
+            return Err(error);
+        }
+    };
+    // Whether a device was lost comes first: nobody is let in before the account has said so.
+    let auth = match auth {
+        Some(auth) if !remote.devices.learn(client, &auth, db).await? => {
+            end_cloud_session(&path, &auth.access_token).await?;
+            None
+        }
+        auth => auth,
+    };
+    if let Some(auth) = auth {
+        remote.devices.settle(client, &auth, db).await?;
         remote.devices.poll(client, &auth, db.clone()).await?;
         let devices = remote.devices.view().await;
         let desktop_remote_enabled = {
@@ -489,12 +529,13 @@ async fn poll_devices(
             && devices["account_access"] == true
             && devices["remote_enabled"] == true
         {
-            push_notifications(client, db, &auth, &devices).await?;
+            return Ok(Some((auth, devices)));
         }
     } else {
         remote.devices.disconnect().await?;
+        lost::tell_ended(&path, db).await;
     }
-    Ok(())
+    Ok(None)
 }
 
 async fn push_notifications(
@@ -533,7 +574,8 @@ async fn push_notifications_to_url(
                     || jake && notice.conversation_id == noyce_store::JAKE
                     || crate::remote_scope::chat_visible_to_remote(&guard, &notice.conversation_id)
                 {
-                    send.push(notice);
+                    let said = said_in(&guard, &notice)?;
+                    send.push((notice, said));
                 } else {
                     // Settled without sending, so it never goes out later either.
                     guard.mark_notice_pushed(&notice.id)?;
@@ -549,11 +591,20 @@ async fn push_notifications_to_url(
     // A phone that was removed has no say any more.
     let paired = devices["devices"].as_array();
     keys.retain(|key| paired.is_some_and(|all| all.iter().any(|it| it["id"] == *key.device)));
-    for notice in pending {
+    let desktop = devices["desktop_id"].as_str().unwrap_or_default();
+    // Once Jake is in the account, his words are sealed only with the keys phones handed over
+    // under his key.
+    let his = crate::jake::sealed::push_keys(&keys);
+    for (notice, said) in pending {
+        let to = if notice.conversation_id == noyce_store::JAKE {
+            &his
+        } else {
+            &keys
+        };
         let response = client
             .post(format!("{base_url}/api/push/send"))
             .bearer_auth(&auth.access_token)
-            .json(&push_body(&notice, &keys))
+            .json(&push_body(&notice, said.as_ref(), desktop, to))
             .send()
             .await?;
         let status = response.status();
@@ -573,31 +624,124 @@ async fn push_notifications_to_url(
     Ok(())
 }
 
-/// The push request for one notice: its id, event and agent, the chat to open, and its words,
-/// which only the phones can read.
-fn push_body(notice: &noyce_store::PendingPushNotice, keys: &[noyce_store::PushKey]) -> Value {
+/// The message a notice is about, for the phone to show before it has reached this computer.
+fn said_in(
+    db: &Database,
+    notice: &noyce_store::PendingPushNotice,
+) -> Result<Option<noyce_store::FinishedMessage>, noyce_store::Error> {
+    use noyce_core::notifications::NotificationEventKind::TurnFinished;
+    let now = chrono::Utc::now();
+    if notice.conversation_id == noyce_store::JAKE {
+        // Only what he said is in his conversation; an error of his is not.
+        let id = match notice.id.strip_prefix("jake-said:") {
+            Some(id) => id,
+            None if notice.id.starts_with("reminder-") || notice.id.starts_with("morning-") => {
+                &notice.id
+            }
+            None => return Ok(None),
+        };
+        return Ok(Some(noyce_store::FinishedMessage {
+            id: id.to_owned(),
+            agent: noyce_store::JAKE.to_owned(),
+            text: notice.message.clone(),
+            at: now,
+        }));
+    }
+    match &notice.payload {
+        Some(about) if about.event == TurnFinished => {
+            db.finished_message(&notice.conversation_id, now - crate::automation::JUST_NOW)
+        }
+        _ => Ok(None),
+    }
+}
+
+/// The push request for one notice: its id, event and agent, the computer and the chat to open,
+/// and its words, which only the phones can read.
+fn push_body(
+    notice: &noyce_store::PendingPushNotice,
+    said: Option<&noyce_store::FinishedMessage>,
+    desktop: &str,
+    keys: &[noyce_store::PushKey],
+) -> Value {
     let mut body = json!({"event_id": notice.id, "kind": "agent_event"});
+    let his = notice.conversation_id == noyce_store::JAKE;
     if let Some(payload) = &notice.payload {
         body["event"] = json!(payload.event);
         body["agent"] = json!(payload.agent);
-    } else if notice.conversation_id == noyce_store::JAKE {
+    } else if his {
         body["event"] = json!("jake");
     }
     if !notice.conversation_id.is_empty() {
         body["conversation_id"] = json!(notice.conversation_id);
     }
-    let words = json!({
-        "title": notice.title,
-        "body": noyce_core::notifications::excerpt(&notice.message),
-    });
+    // The account knows its computers by this id. Jake is the same one on all of them.
+    if !his && !desktop.is_empty() {
+        body["desktop_id"] = json!(desktop);
+    }
+    let words = push_words(notice, said, desktop).to_string();
     let sealed: serde_json::Map<String, Value> = keys
         .iter()
-        .filter_map(|key| Some((key.kid.clone(), json!(sealed(key, &words.to_string())?))))
+        .filter_map(|key| Some((key.kid.clone(), json!(sealed(key, &words)?))))
         .collect();
     if !sealed.is_empty() {
         body["sealed"] = Value::Object(sealed);
     }
     body
+}
+
+/// What the server takes for one device is 2600 characters of base64: 1950 bytes, of which the
+/// nonce and the tag are 28. With the plain fields around it that fits the 4 KB of a push service.
+const MAX_PUSH_WORDS: usize = 1950 - 28;
+
+/// The words of a notice and, as far as there is room, the message it is about.
+fn push_words(
+    notice: &noyce_store::PendingPushNotice,
+    said: Option<&noyce_store::FinishedMessage>,
+    desktop: &str,
+) -> Value {
+    let mut words = json!({
+        "title": notice.title,
+        "body": noyce_core::notifications::excerpt(&notice.message),
+    });
+    if let Some(said) = said {
+        let mut whole = words.clone();
+        whole["desktop"] = json!(desktop);
+        whole["chat"] = json!(notice.conversation_id);
+        whole["message"] =
+            json!({"id": said.id, "agent": said.agent, "at": said.at, "text": "", "cut": false});
+        let room = MAX_PUSH_WORDS.saturating_sub(whole.to_string().len());
+        let text = fits(&said.text, room);
+        // An excerpt ends in the sign for more.
+        let cut = text.len() < said.text.len() || text.ends_with('\u{2026}');
+        if !text.is_empty() {
+            whole["message"]["text"] = json!(text);
+            whole["message"]["cut"] = json!(cut);
+            words = whole;
+        }
+    }
+    words
+}
+
+/// The start of `text` that takes at most `room` bytes in JSON, up to a whole word.
+fn fits(text: &str, room: usize) -> &str {
+    let mut taken = 0;
+    for (at, letter) in text.char_indices() {
+        taken += match letter {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+            it if it < ' ' => 6,
+            it => it.len_utf8(),
+        };
+        if taken > room {
+            let start = &text[..at];
+            let word = start.rfind(char::is_whitespace);
+            // A language without spaces, or one long line, is cut where the room ends.
+            return match word.filter(|it| it * 2 > at) {
+                Some(end) => start[..end].trim_end(),
+                None => start.trim_end(),
+            };
+        }
+    }
+    text
 }
 
 fn sealed(key: &noyce_store::PushKey, words: &str) -> Option<String> {
@@ -631,6 +775,15 @@ async fn push_snapshot(
     })
     .await??;
     snapshot["remote_offer"] = Value::Null;
+    // It can be hundreds of kilobytes, and most minutes nothing in it changed.
+    let print = (format!("{user_id}/{desktop}"), snapshot_print(&snapshot));
+    let mut last = LAST_SNAPSHOT.lock().await;
+    if let Some((sent, at)) = &*last
+        && *sent == print
+        && at.elapsed() < SNAPSHOT_AGAIN
+    {
+        return Ok(true);
+    }
     client
         .patch(format!(
             "{base_url}/rest/v1/spawnt_desktops?user_id=eq.{user_id}&id=eq.{desktop}"
@@ -644,7 +797,37 @@ async fn push_snapshot(
         .send()
         .await?
         .error_for_status()?;
+    *last = Some((print, tokio::time::Instant::now()));
     Ok(true)
+}
+
+/// An unchanged snapshot is sent again after this long, so it never looks abandoned.
+const SNAPSHOT_AGAIN: Duration = Duration::from_secs(600);
+type SentSnapshot = ((String, u64), tokio::time::Instant);
+/// Whose snapshot was sent last, what was in it, and when.
+static LAST_SNAPSHOT: Mutex<Option<SentSnapshot>> = Mutex::const_new(None);
+
+/// What is in a snapshot, without the time it was made and what is only worked out from that time.
+fn snapshot_print(snapshot: &Value) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::hash::DefaultHasher::new();
+    for (key, value) in snapshot.as_object().into_iter().flatten() {
+        match (key.as_str(), value) {
+            ("generated_at", _) => {}
+            ("quota", Value::Array(limits)) => {
+                for limit in limits {
+                    let mut limit = limit.clone();
+                    if let Some(pace) = limit["pace"].as_object_mut() {
+                        pace.remove("delta_pct");
+                        pace.remove("pace_remaining_pct");
+                    }
+                    limit.to_string().hash(&mut hasher);
+                }
+            }
+            _ => (key, value.to_string()).hash(&mut hasher),
+        }
+    }
+    hasher.finish()
 }
 
 const USAGE_SYNC_BATCH: usize = 500;
@@ -1056,16 +1239,64 @@ pub(crate) async fn save_cloud_session(
     let _guard = AUTH_REFRESH_LOCK.lock().await;
     let _file_guard = credential_lock(path).await?;
     noyce_platform::write_private_file(path, &serde_json::to_vec(&stored_auth_session(session))?)?;
+    lost::clear_ended(path);
     Ok(())
 }
 
 pub(crate) async fn remove_cloud_session(path: &std::path::Path) -> Result<(), std::io::Error> {
     let _guard = AUTH_REFRESH_LOCK.lock().await;
     let _file_guard = credential_lock(path).await?;
+    lost::clear_ended(path);
     match tokio::fs::remove_file(path).await {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         result => result,
     }
+}
+
+/// The account ended this sign-in. It is forgotten here unless the person signed in again since.
+async fn end_cloud_session(path: &std::path::Path, token: &str) -> Result<(), std::io::Error> {
+    let _guard = AUTH_REFRESH_LOCK.lock().await;
+    let _file_guard = credential_lock(path).await?;
+    let still = std::fs::read(path)
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .is_some_and(|session| session["access_token"] == token);
+    if still {
+        forget_ended(path)?;
+    }
+    Ok(())
+}
+
+/// Call it with the locks of the session file held.
+fn forget_ended(path: &std::path::Path) -> Result<(), std::io::Error> {
+    std::fs::remove_file(path)?;
+    lost::note_ended(path);
+    tracing::info!("the account ended this computer's sign-in");
+    Ok(())
+}
+
+/// Whether the sign-in service refused to renew because the sign-in does not exist any more. An
+/// outage, too many requests or a wrong project key are not that.
+fn sign_in_ended(status: reqwest::StatusCode, body: &Value) -> bool {
+    let code = body["error_code"]
+        .as_str()
+        .or_else(|| body["code"].as_str());
+    let gone = matches!(
+        code,
+        Some(
+            "refresh_token_not_found"
+                | "refresh_token_already_used"
+                | "session_not_found"
+                | "session_expired"
+                | "user_not_found"
+        )
+    );
+    // Older versions of the service have one word for it and say the rest in a sentence.
+    let older = body["error"] == "invalid_grant"
+        && body["error_description"]
+            .as_str()
+            .is_some_and(|it| it.starts_with("Invalid Refresh Token"));
+    status.is_client_error() && status != reqwest::StatusCode::TOO_MANY_REQUESTS && (gone || older)
 }
 
 pub(crate) async fn read_cloud_auth(
@@ -1101,15 +1332,25 @@ pub(crate) async fn read_cloud_auth(
             return Ok(None);
         };
         let refresh_url = format!("{base_url}/auth/v1/token?grant_type=refresh_token");
-        let refreshed: Value = client
+        let answer = client
             .post(refresh_url)
             .header("apikey", &public_key)
             .json(&json!({ "refresh_token": refresh_token }))
             .send()
-            .await?
-            .error_for_status()?
-            .json()
             .await?;
+        let status = answer.status();
+        let refused = answer.error_for_status_ref().err();
+        let refreshed: Value = match refused {
+            None => answer.json().await?,
+            Some(error) => {
+                let body = answer.json().await.unwrap_or_default();
+                if sign_in_ended(status, &body) {
+                    forget_ended(session_path)?;
+                    return Ok(None);
+                }
+                return Err(error.into());
+            }
+        };
         if refreshed
             .get("access_token")
             .and_then(Value::as_str)
@@ -1196,6 +1437,64 @@ pub(crate) fn cloud_config() -> (String, String) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_sign_in_that_is_gone_ends_here() {
+        use reqwest::StatusCode as Status;
+        use serde_json::json;
+        let code = |code: &str| json!({"code": 400, "error_code": code, "msg": "x"});
+        for gone in [
+            "refresh_token_not_found",
+            "refresh_token_already_used",
+            "session_not_found",
+            "session_expired",
+            "user_not_found",
+        ] {
+            assert!(super::sign_in_ended(Status::BAD_REQUEST, &code(gone)));
+            assert!(super::sign_in_ended(
+                Status::FORBIDDEN,
+                &json!({"code": gone})
+            ));
+        }
+        let older = json!({"error": "invalid_grant", "error_description": "Invalid Refresh Token: Refresh Token Not Found"});
+        assert!(super::sign_in_ended(Status::BAD_REQUEST, &older));
+        // An outage, a limit, a wrong project key or an answer from something in between.
+        for (status, body) in [
+            (Status::BAD_GATEWAY, code("refresh_token_not_found")),
+            (Status::TOO_MANY_REQUESTS, code("over_request_rate_limit")),
+            (Status::UNAUTHORIZED, json!({"message": "Invalid API key"})),
+            (Status::FORBIDDEN, json!({})),
+            (Status::BAD_REQUEST, code("validation_failed")),
+        ] {
+            assert!(!super::sign_in_ended(status, &body), "{status} {body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_the_account_ended_goes_unless_a_new_one_took_its_place() {
+        use crate::account_devices::lost;
+        let folder = tempfile::tempdir().expect("folder");
+        let path = folder.path().join("session.json");
+        let session =
+            serde_json::json!({"access_token": "new", "refresh_token": "r", "user": {"id": "u"}});
+        super::save_cloud_session(&path, &session)
+            .await
+            .expect("save");
+        super::end_cloud_session(&path, "old").await.expect("kept");
+        assert!(path.exists() && lost::ended_at(&path).is_none());
+        super::end_cloud_session(&path, "new").await.expect("ended");
+        assert!(!path.exists() && lost::ended_at(&path).is_some());
+        // Signing in again, or out by oneself, clears the note.
+        super::save_cloud_session(&path, &session)
+            .await
+            .expect("save");
+        assert_eq!(lost::ended_at(&path), None);
+        super::end_cloud_session(&path, "new").await.expect("ended");
+        super::remove_cloud_session(&path)
+            .await
+            .expect("signed out");
+        assert_eq!(lost::ended_at(&path), None);
+    }
+
     #[tokio::test]
     async fn logged_sync_errors_leave_out_account_ids() {
         let port = std::net::TcpListener::bind("127.0.0.1:0")
@@ -1260,6 +1559,21 @@ mod tests {
         assert_eq!(saved["access_token"], "account");
         assert_eq!(saved["user"]["id"], "user-1");
         assert!(!saved.to_string().contains("must-not-copy"));
+    }
+
+    #[test]
+    fn a_snapshot_counts_as_the_same_when_only_the_time_went_on() {
+        let made = |at: &str, pace: f64, left: i64, title: &str| {
+            snapshot_print(&json!({
+                "generated_at": at,
+                "quota": [{"remaining_pct": left, "pace": {"delta_pct": pace, "pace_remaining_pct": pace, "verdict": "behind"}}],
+                "sessions": [{"title": title}],
+            }))
+        };
+        let first = made("10:00", 1.0, 40, "a");
+        assert_eq!(first, made("10:01", 1.5, 40, "a"));
+        assert_ne!(first, made("10:01", 1.5, 39, "a"), "a limit moved");
+        assert_ne!(first, made("10:01", 1.5, 40, "b"), "a chat changed");
     }
 
     #[test]
@@ -1896,6 +2210,169 @@ mod tests {
                 .is_empty()
         );
         server.abort();
+    }
+
+    /// What one phone reads after its own key opened the box.
+    fn opened(sealed: &Value) -> Value {
+        use aes_gcm::aead::{Aead, KeyInit, Payload};
+        let bytes = crate::plugins::decode_base64(sealed.as_str().expect("a box")).expect("base64");
+        let (nonce, secret) = bytes.split_at(12);
+        let payload = Payload {
+            msg: secret,
+            aad: b"noyce-push-v1",
+        };
+        let nonce: [u8; 12] = nonce.try_into().expect("nonce");
+        let text = aes_gcm::Aes256Gcm::new(&[7; 32].into())
+            .decrypt(&nonce.into(), payload)
+            .expect("opens");
+        serde_json::from_slice(&text).expect("json")
+    }
+
+    /// Runs one push pass against a stand-in server and answers what it was sent.
+    async fn pushed_from(db: Database, desktop: &str) -> Vec<Value> {
+        use axum::{Json, Router, extract::State, routing::post};
+        type Sent = Arc<std::sync::Mutex<Vec<Value>>>;
+        let sent = Sent::default();
+        let app = Router::new()
+            .route(
+                "/api/push/send",
+                post(
+                    |State(sent): State<Sent>, Json(body): Json<Value>| async move {
+                        sent.lock().expect("sent").push(body);
+                        Json(json!({"ok":true}))
+                    },
+                ),
+            )
+            .with_state(sent.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let base = format!("http://{}", listener.local_addr().expect("addr"));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+        let auth = CloudAuth {
+            user_id: "u1".to_owned(),
+            access_token: "tok".to_owned(),
+            base_url: base.clone(),
+            public_key: "pk".to_owned(),
+        };
+        push_notifications_to_url(
+            &reqwest::Client::new(),
+            &Arc::new(Mutex::new(db)),
+            &auth,
+            &base,
+            &json!({"desktop_id": desktop, "devices": [{"id": "phone"}]}),
+        )
+        .await
+        .expect("push");
+        server.abort();
+        sent.lock().expect("sent").clone()
+    }
+
+    #[tokio::test]
+    async fn a_push_says_which_computer_and_carries_the_message_for_the_phone_alone() {
+        use noyce_core::notifications::NotificationEventKind as Kind;
+        const DESK: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        // Longest in bytes for its letters, and with everything JSON has to escape.
+        let long = "\u{1f6d2} \"empty\" \\ cart\n".repeat(400);
+        for (text, whole) in [("The cart keeps its items.", true), (long.as_str(), false)] {
+            let mut db = Database::open_in_memory().expect("db");
+            let now = Utc::now();
+            let project = Project::from_origin(None, "/work/shop", None);
+            let session = Session {
+                id: "codex:said".into(),
+                agent: AgentId::Codex,
+                surface: Surface::Cli,
+                project_id: project.id.clone(),
+                parent_session_id: None,
+                model: None,
+                title: Some("Empty carts".into()),
+                state: SessionState::Idle,
+                pid: None,
+                started_at: now,
+                last_event_at: now,
+            };
+            let read = SourceCheckpoint {
+                file_path: "said".into(),
+                last_read_offset: 0,
+                file_size: 0,
+                fingerprint: String::new(),
+                last_ingested_at: now,
+            };
+            let said = noyce_core::ChatEvent {
+                event_id: "said:1".into(),
+                session_id: session.id.clone(),
+                turn_index: 1,
+                role: noyce_core::ChatRole::Assistant,
+                content: text.into(),
+                tool_name: None,
+                status: None,
+                created_at: now,
+            };
+            db.commit_batch_with_chat(&[project], &[session], &[], &[], &[], &read, &[said])
+                .expect("chat");
+            db.set_conversation_remote_exposed("codex:said", true)
+                .expect("share");
+            db.save_push_key(noyce_store::PushKey {
+                device: "phone".into(),
+                kid: "a1".into(),
+                key: "07".repeat(32),
+            })
+            .expect("key");
+            crate::remote_scope::save_settings(
+                &db,
+                &crate::remote_scope::DesktopRemoteSettings {
+                    enabled: true,
+                    auto_on_lock: false,
+                },
+            )
+            .expect("remote on");
+            for (id, chat, event) in [
+                ("n:done", "codex:said", Kind::TurnFinished),
+                ("n:asks", "codex:said", Kind::ApprovalWaiting),
+                ("n:limit", "", Kind::LimitLow),
+            ] {
+                let about = noyce_core::notifications::RedactedNotificationPayload {
+                    event,
+                    agent: "Codex".into(),
+                    session_title: "Empty carts".into(),
+                };
+                db.automation_notice_with_push(id, chat, None, "Codex is done.", &about)
+                    .expect("notice");
+            }
+
+            let bodies = pushed_from(db, DESK).await;
+            assert_eq!(bodies.len(), 3);
+            for body in &bodies {
+                assert_eq!(body["desktop_id"], DESK);
+                assert!(!body.to_string().contains("cart"), "{body}");
+                let sealed = body["sealed"]["a1"].as_str().expect("sealed");
+                assert!(sealed.len() <= 2600, "{} letters", sealed.len());
+            }
+            let words = opened(&bodies[0]["sealed"]["a1"]);
+            assert_eq!(words["body"], "Codex is done.");
+            assert_eq!(words["desktop"], DESK);
+            assert_eq!(words["chat"], "codex:said");
+            assert_eq!(words["message"]["id"], "said:1");
+            assert_eq!(words["message"]["agent"], "codex");
+            assert_eq!(words["message"]["cut"], !whole);
+            let got = words["message"]["text"].as_str().expect("text");
+            assert!(if whole {
+                got == text
+            } else {
+                text.starts_with(got) && got.len() > 1000
+            });
+            // The other kinds are about no message.
+            assert!(opened(&bodies[1]["sealed"]["a1"]).get("message").is_none());
+        }
+    }
+
+    #[test]
+    fn a_message_is_cut_between_words_and_inside_none_of_its_letters() {
+        assert_eq!(fits("one two three", 100), "one two three");
+        assert_eq!(fits("one two three", 9), "one two");
+        assert_eq!(fits("\u{e4}\u{e4}\u{e4}", 5), "\u{e4}\u{e4}");
+        assert_eq!(fits("a\nb", 3), "a");
+        assert_eq!(fits("word", 0), "");
     }
 
     #[tokio::test]

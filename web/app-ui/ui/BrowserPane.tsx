@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Chat, Source } from '../data/source';
+import { useChatCopies } from './ChatCopies';
 import {
   AGENT_GRACE_MS, allowedBrowserUrl, bookmarkFor, browserAddress, browserViewBounds, classifyBrowserError,
   aboveNotices, clearCutoff, dedupeRecentSites, downloadStatus, groupHistory, moveBrowserTab, paneCovered,
@@ -9,8 +10,10 @@ import { Icon } from './Icon';
 import { useViewportMenu } from './use-viewport-menu';
 import { usePopoverFocus } from './popover-focus';
 import { onMenuKey } from './roving';
+import { RUN_SHORTCUT, shortcutFor } from './shortcuts';
 import { createPortal } from 'react-dom';
-import { SlowNotice, useSlowLoading } from './Skeleton';
+import { EmptyState } from './Primitives';
+import { LoadError, SkRows, SlowNotice, useSlowLoading } from './Skeleton';
 import { AnnotateBar, AnnotateButton, AnnotateTray, useAnnotate, type AnnotateBridge, type AnnotateState } from './AnnotateTray';
 import { revealActiveTab } from './tabStrip';
 
@@ -171,7 +174,8 @@ export function BrowserPane({
   const [clearing, setClearing] = useState(false);
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
   const [recentSites, setRecentSites] = useState<Visit[]>([]);
-  const [localServers, setLocalServers] = useState<LocalServer[]>([]);
+  const [localServers, setLocalServers] = useState<LocalServer[] | null>(null);
+  const [serversError, setServersError] = useState('');
   const [serversLoading, setServersLoading] = useState(false);
   const [barOn, setBarOn] = useState(() => { try { return localStorage.getItem(barKey) !== 'off'; } catch { return true; } });
   const [info, setInfo] = useState<Record<string, TabInfo>>({});
@@ -197,11 +201,12 @@ export function BrowserPane({
   const loadLocalServers = () => {
     setServersLoading(true);
     source.command({ type: 'local_ports' }, 'local_ports', 4000)
-      .then((reply) => setLocalServers([
+      .then((reply) => { setServersError(''); setLocalServers([
         ...(Array.isArray(reply.servers) ? reply.servers as LocalServer[] : []),
         ...(Array.isArray(reply.other) ? (reply.other as LocalServer[]).map((srv) => ({ ...srv, other: true })) : []),
-      ]))
-      .catch(() => setLocalServers([]))
+      ]); })
+      // The last list may no longer run, so it is not kept under an error.
+      .catch((cause: Error) => { setLocalServers(null); setServersError(cause.message || 'no answer'); })
       .finally(() => setServersLoading(false));
   };
 
@@ -540,11 +545,11 @@ export function BrowserPane({
     {notice && <p className="error browser-message" role="alert">{notice}</p>}
     {page === 'history' && <HistoryPanel library={library} onOpen={openHere} onClear={() => setClearing(true)} onBack={() => setPage('page')} />}
     {page === 'downloads' && <DownloadsPanel bridge={bridge} profileId={resolvedProfileId} onBack={() => setPage('page')} />}
-    {clearing && <ClearDataDialog library={library} bridge={bridge} profileId={resolvedProfileId} onDone={(message) => { setClearing(false); setNotice(''); setAgentStatus(message); void loadRecentSites(); }} onCancel={() => setClearing(false)} />}
-    {!active && <div className="empty"><button type="button" className="btn" onClick={add}>Open a tab</button></div>}
+    {clearing && <ClearDataDialog source={source} library={library} bridge={bridge} profileId={resolvedProfileId} onDone={(message) => { setClearing(false); setNotice(''); setAgentStatus(message); void loadRecentSites(); }} onCancel={() => setClearing(false)} />}
+    {!active && page === 'page' && <EmptyState size="fill" icon={<Icon name="globe" size={28} />} title="No tabs open" action={<button type="button" className="btn primary" onClick={add}>Open a tab</button>} />}
     {model.tabs.map((tab) => <BrowserTab key={`${resolvedProfileId}:${tab.id}`} tab={tab} restored={restored.has(tab.id)} nativeId={nativeId(tab.id)}
       visible={tab.id === model.active && !switcher && !hidden} native={page === 'page'} bridge={bridge} source={source} chat={chat}
-      profileId={resolvedProfileId} localServers={localServers} serversLoading={serversLoading} onRefreshServers={loadLocalServers}
+      profileId={resolvedProfileId} localServers={localServers} serversError={serversError} serversLoading={serversLoading} onRefreshServers={loadLocalServers}
       recentSites={dedupeRecentSites(recentSites, 8)} onRemoveBookmark={(u) => void removeBookmarkByUrl(u)}
       onVisited={() => { void loadRecentSites(); }} onShortcut={handleShortcut} focusAddressSeq={focusAddressSeq} onToast={onToast}
       library={library} bookmarks={bookmarks} onBookmark={(title, favicon) => void toggleBookmark(tab, title, favicon)}
@@ -558,9 +563,9 @@ export function BrowserPane({
   </section>;
 }
 
-function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, chat, profileId, localServers, serversLoading, onRefreshServers, recentSites, onRemoveBookmark, onVisited, onShortcut, focusAddressSeq, onUrl, agent, agentActive, finishAgent, onAgentStop, library, bookmarks, onBookmark, navigation: pending, onNewTab, onInfo, tools, onToast }: {
+function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, chat, profileId, localServers, serversError, serversLoading, onRefreshServers, recentSites, onRemoveBookmark, onVisited, onShortcut, focusAddressSeq, onUrl, agent, agentActive, finishAgent, onAgentStop, library, bookmarks, onBookmark, navigation: pending, onNewTab, onInfo, tools, onToast }: {
   tab: Tab; restored: boolean; nativeId: string; visible: boolean; native: boolean; bridge?: BrowserBridge; source: Source; chat?: Chat;
-  profileId: string; localServers: LocalServer[]; serversLoading: boolean; onRefreshServers: () => void; recentSites: Visit[];
+  profileId: string; localServers: LocalServer[] | null; serversError: string; serversLoading: boolean; onRefreshServers: () => void; recentSites: Visit[];
   onRemoveBookmark: (url: string) => void; onVisited: () => void;
   onShortcut: (action: 'new-tab' | 'close-tab' | 'focus-address') => void; focusAddressSeq: number;
   onUrl: (url: string) => void; onToast?: (message: string) => void;
@@ -613,8 +618,8 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
       else if (event.kind === 'find') { setFindOpen(true); window.setTimeout(() => findInput.current?.select(), 0); }
       else if (event.kind === 'annotate') annotateToggle.current();
       else if (event.kind === 'shortcut') shortcutRef.current(event.action);
-      // The page had the keyboard: hand the shortcut to the app's own palette handler.
-      else if (event.kind === 'palette') window.dispatchEvent(new KeyboardEvent('keydown', { key: event.mode === 'search' ? 'k' : 'p', ctrlKey: true, shiftKey: event.mode === 'commands', bubbles: true, cancelable: true }));
+      // The page had the keyboard: hand the action to the app's own palette handler.
+      else if (event.kind === 'palette') window.dispatchEvent(new CustomEvent(RUN_SHORTCUT, { detail: event.mode }));
       else { setNote(event.message); setNoteInfo(event.tone === 'info'); }
     }
   });
@@ -860,6 +865,7 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
       if (started.current && bridge) { event.preventDefault(); void act(() => bridge.history('reload', nativeId)); }
       return;
     }
+    if (chat && shortcutFor(event.nativeEvent, ['annotate'])) { event.preventDefault(); annotateToggle.current(); return; }
     if (event.altKey && !(event.ctrlKey || event.metaKey)) {
       if (event.key === 'ArrowLeft' && bridge && navigation.canGoBack) { event.preventDefault(); void act(() => bridge.history('back', nativeId)); }
       else if (event.key === 'ArrowRight' && bridge && navigation.canGoForward) { event.preventDefault(); void act(() => bridge.history('forward', nativeId)); }
@@ -867,7 +873,6 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
     }
     if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
     const keyName = event.key.toLowerCase();
-    if (keyName === 'a' && event.shiftKey && chat) { event.preventDefault(); annotateToggle.current(); return; }
     if (keyName === 'r' && bridge && started.current) { event.preventDefault(); void act(() => bridge.history('reload', nativeId)); }
     else if (keyName === 'f') { event.preventDefault(); openFind(); }
     else if (keyName === '=' || keyName === '+') { event.preventDefault(); zoom('in'); }
@@ -977,6 +982,7 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
         <BrowserStartPage
           bookmarks={bookmarks}
           localServers={localServers}
+          serversError={serversError}
           serversLoading={serversLoading}
           onRefreshServers={onRefreshServers}
           recentSites={recentSites}
@@ -987,7 +993,7 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
           }}
         />
       ) : !bridge && !error && (
-        <p className="empty">This device cannot embed the page because it lacks the isolated desktop browser. Open it in the system browser or use Noyce Desktop.</p>
+        <EmptyState size="fill" icon={<Icon name="globe" size={28} />} title="Pages open in Noyce Desktop" reason="This device cannot embed the page because it lacks the isolated desktop browser. Open it in the system browser or use Noyce Desktop." />
       )}
     </div>
     {chat && <AnnotateTray annotate={annotate} chat={chat} />}
@@ -997,6 +1003,7 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
 function BrowserStartPage({
   bookmarks,
   localServers,
+  serversError,
   serversLoading,
   onRefreshServers,
   recentSites,
@@ -1005,7 +1012,8 @@ function BrowserStartPage({
   onSearch,
 }: {
   bookmarks: Bookmark[];
-  localServers: LocalServer[];
+  localServers: LocalServer[] | null;
+  serversError: string;
   serversLoading: boolean;
   onRefreshServers: () => void;
   recentSites: Visit[];
@@ -1014,8 +1022,8 @@ function BrowserStartPage({
   onSearch: (input: string) => void;
 }) {
   const [query, setQuery] = useState('');
-  const previews = localServers.filter((srv) => !srv.other);
-  const others = localServers.filter((srv) => srv.other);
+  const previews = (localServers ?? []).filter((srv) => !srv.other);
+  const others = (localServers ?? []).filter((srv) => srv.other);
   return (
     <div className="browser-start-page">
       <div className="browser-start-inner">
@@ -1051,7 +1059,9 @@ function BrowserStartPage({
             </button>
           </div>
           {previews.length === 0 ? (
-            <p className="browser-start-empty">No project previews running. Start a dev server from a chat or terminal in Noyce and it shows up here.</p>
+            serversError ? <LoadError what="the project previews" reason={serversError} onRetry={onRefreshServers} compact />
+              : localServers === null ? <SkRows n={2} />
+                : <EmptyState size="inline" title="No project previews running." reason="Start a dev server from a chat or terminal in Noyce and it shows up here." />
           ) : (
             <div className="browser-start-grid">
               {previews.map((srv) => (
@@ -1069,7 +1079,7 @@ function BrowserStartPage({
           {others.length > 0 && (
             <details className="browser-start-other">
               <summary>Other local ports ({others.length})</summary>
-              <p className="browser-start-empty">Started outside Noyce. Many of these are not web pages.</p>
+              <p className="faint small">Started outside Noyce. Many of these are not web pages.</p>
               <ul>
                 {others.map((srv) => (
                   <li key={srv.port}>
@@ -1087,7 +1097,7 @@ function BrowserStartPage({
             <h3>Bookmarks</h3>
           </div>
           {bookmarks.length === 0 ? (
-            <p className="browser-start-empty">Bookmark a page with the star button to pin it here.</p>
+            <EmptyState size="inline" title="No bookmarks yet." reason="Bookmark a page with the star button to pin it here." />
           ) : (
             <div className="browser-start-grid">
               {bookmarks.map((bm) => (
@@ -1287,8 +1297,8 @@ function HistoryPanel({ library, onOpen, onClear, onBack }: { library: Library; 
     <div className="browser-toolbar"><input className="browser-address" type="search" aria-label="Search history" placeholder="Search history by title or address" value={query} onChange={(event) => setQuery(event.target.value)} /></div>
     <div className="browser-page-body">
       {problem && <p className="error browser-message" role="alert">{problem} <button type="button" className="btn sm" onClick={() => setAttempt(attempt + 1)}>Retry</button></p>}
-      {!problem && entries === null && <p className="empty" role="status">Loading history...</p>}
-      {!problem && entries?.length === 0 && <p className="empty">{query ? 'No pages match this search. Try a different word or part of the address.' : 'No history yet. Pages you open in the browser appear here.'}</p>}
+      {!problem && entries === null && <SkRows n={6} />}
+      {!problem && entries?.length === 0 && <EmptyState size="fill" title={query ? 'No pages match this search' : 'No history yet'} reason={query ? 'Try a different word or part of the address.' : 'Pages you open in the browser show here.'} />}
       {groups.map((group) => <div key={group.label} className="browser-history-group">
         <h3 className="label">{group.label}</h3>
         {group.entries.map((entry) => <button key={entry.id} type="button" className="menu-item browser-history-row" onClick={() => onOpen(entry.url)}>
@@ -1302,7 +1312,8 @@ function HistoryPanel({ library, onOpen, onClear, onBack }: { library: Library; 
 }
 
 function DownloadsPanel({ bridge, profileId, onBack }: { bridge?: BrowserBridge; profileId: string; onBack: () => void }) {
-  const [items, setItems] = useState<Download[]>([]);
+  const [read, setItems] = useState<Download[] | null>(null);
+  const items = read ?? [];
   const [problem, setProblem] = useState('');
   useEffect(() => {
     if (!bridge?.downloads) return;
@@ -1319,8 +1330,9 @@ function DownloadsPanel({ bridge, profileId, onBack }: { bridge?: BrowserBridge;
     </PageHeader>
     <div className="browser-page-body">
       {problem && <p className="error browser-message" role="alert">{problem}</p>}
-      {!bridge?.downloads && <p className="empty">Downloads need Noyce Desktop. Open this page in the desktop app to save files.</p>}
-      {bridge?.downloads && items.length === 0 && !problem && <p className="empty">No downloads yet. Files you save from a page appear here with their progress.</p>}
+      {!bridge?.downloads && <EmptyState size="fill" title="Downloads need Noyce Desktop" reason="Open this page in the desktop app to save files." />}
+      {bridge?.downloads && read === null && !problem && <SkRows n={3} />}
+      {read?.length === 0 && !problem && <EmptyState size="fill" title="No downloads yet" reason="Files you save from a page show here with their progress." />}
       {items.map((item) => <div key={item.id} className="browser-download" role="group" aria-label={item.name}>
         <div className="grow">
           <div className="browser-suggest-title">{item.name}</div>
@@ -1336,13 +1348,14 @@ function DownloadsPanel({ bridge, profileId, onBack }: { bridge?: BrowserBridge;
   </section>;
 }
 
-function ClearDataDialog({ library, bridge, profileId, onDone, onCancel }: { library: Library; bridge?: BrowserBridge; profileId: string; onDone: (message: string) => void; onCancel: () => void }) {
+function ClearDataDialog({ source, library, bridge, profileId, onDone, onCancel }: { source: Source; library: Library; bridge?: BrowserBridge; profileId: string; onDone: (message: string) => void; onCancel: () => void }) {
   const [range, setRange] = useState<'hour' | 'day' | 'week' | 'all'>('hour');
   const [history, setHistory] = useState(true);
   const [cookies, setCookies] = useState(false);
   const [cache, setCache] = useState(false);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
+  const inCopies = Boolean(useChatCopies(source.desktop).status?.copies.length);
   const cancel = useRef<HTMLButtonElement>(null);
   // A ref, so a new onCancel from the parent does not move focus back to Cancel.
   const cancelled = useRef(onCancel);
@@ -1378,7 +1391,7 @@ function ClearDataDialog({ library, bridge, profileId, onDone, onCancel }: { lib
       <div className="browser-ranges" role="group" aria-label="Time range">
         {ranges.map(([value, text]) => <button key={value} type="button" className="btn sm outline" aria-pressed={range === value} onClick={() => setRange(value)}>{text}</button>)}
       </div>
-      {toggle('Browsing history', history, setHistory, 'Pages you visited and their titles.')}
+      {toggle('Browsing history', history, setHistory, `Pages you visited and their titles.${inCopies ? ' Older ones may still be in the copies of your chats, which you can delete in Settings > About.' : ''}`)}
       {toggle('Cookies and site data', cookies, setCookies, bridge?.clearData ? 'Signs you out of sites. Sign-ins from before this version cannot be limited to a time range and stay unless you pick All time.' : 'Needs Noyce Desktop.', !bridge?.clearData)}
       {toggle('Cached files', cache, setCache, bridge?.clearData ? 'Saved copies of pages and images. Any range clears the whole cache.' : 'Needs Noyce Desktop.', !bridge?.clearData)}
       {problem && <p className="error" role="alert">{problem}</p>}

@@ -4,9 +4,12 @@
 import { createChannel, generateKeyPair } from '../../lib/remote-crypto.mjs';
 import { deviceProof, enrollmentDevice, forgetDevice, rememberDevice, savedDevice, type DeviceOffer } from '../../lib/remote-device';
 import { remoteRequestParts } from '../../lib/remote-upload.mjs';
+import { forgetPushKid } from '../../lib/notifications';
 import { supabase } from '../../lib/supabase';
-import { hostPaused, parseHostCapabilities, pickActiveHost, type HostCapabilities, type PairedHost } from './host-selection';
+import { finishLost, lostComputers, lostEntry, lostMarker } from './lost-device';
+import { hostPaused, otherHostsOnline, parseHostCapabilities, pickActiveHost, type HostCapabilities, type PairedHost, type SwitchOffer } from './host-selection';
 import { offlineChatStore } from './offline-history';
+import { clearOutbox } from './outbox';
 import { ago } from '../ui/format';
 import { REMOTE_SWITCH_PLACE } from '../ui/remote-toggle';
 import { CommandError } from './source';
@@ -29,6 +32,16 @@ export const HELLO_MS = 500;
 /** A start, a return to the app or a drop is not "offline" yet: it gets this long to come back. */
 export const QUIET_MS = 15000;
 
+/**
+ * How long the selected computer may stay silent before another one is offered. A normal reconnect
+ * is over long before: a drop is back within QUIET_MS (15 s), and two full tries, the slowest that
+ * still work, take 8 s, 2 s of waiting and 20 s. Noyce starting again after an update fits too.
+ */
+export const NOT_ANSWERING_MS = 45000;
+/** Nothing to offer yet: how soon it looks again. */
+export const LOOK_AGAIN_MS = 10000;
+/** Said while the relay does not answer: no computer can be reached, so none is offered. */
+export const REMOTE_UNREACHABLE = 'Remote cannot be reached right now, so none of your computers can be. This connects on its own once it is back.';
 /** How long a connection may take from a fresh start to ready before it is abandoned and retried. */
 const HANDSHAKE_MS = 20000;
 /** The first attempt after a cold open is cut short: a quiet relay then is retried at once, not after 20 s. */
@@ -57,14 +70,17 @@ export interface RemoteDeps {
   createChannel: typeof createChannel;
   generateKeyPair: typeof generateKeyPair;
   openSocket: (url: string) => WebSocket;
+  lostEntry: typeof lostEntry;
 }
-const defaultDeps: RemoteDeps = { supabase, savedDevice, enrollmentDevice, forgetDevice, rememberDevice, deviceProof, createChannel, generateKeyPair, openSocket: (url) => new WebSocket(url) };
+const defaultDeps: RemoteDeps = { lostEntry, supabase, savedDevice, enrollmentDevice, forgetDevice, rememberDevice, deviceProof, createChannel, generateKeyPair, openSocket: (url) => new WebSocket(url) };
 
 type LastLink = { owner: string; desktop: string };
 function readLastLink(): LastLink | null {
   try {
     const v = JSON.parse(localStorage.getItem(LAST_LINK_KEY) || 'null');
-    return v && typeof v.owner === 'string' && typeof v.desktop === 'string' ? v : null;
+    // The chats saved here keep theirs in the same place, under another name for the computer.
+    const desktop = v?.desktop ?? v?.desktopId;
+    return v && typeof v.owner === 'string' && typeof desktop === 'string' ? { owner: v.owner, desktop } : null;
   } catch { return null; }
 }
 function writeLastLink(v: LastLink | null) {
@@ -86,10 +102,19 @@ export function within<T>(promise: Promise<T>, ms: number): Promise<T> {
   return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
 }
 
+/** Shown with the sign-in button: nobody pressed Sign out here. */
+const SIGNED_OUT_NOTE = 'This device was signed out: from another tab or device, or because its sign-in ran out. That also happens when a lost device is removed everywhere. Messages still waiting here to be sent are then lost.';
+
 const notConnected = (state: LinkState) => new Error(state === 'approving'
   ? 'Your computer has not accepted this device yet. Open Noyce on it and choose Accept.'
   : 'Your desktop is not connected.');
 const LOST = 'Connection lost';
+
+/** A computer this device no longer belongs to leaves nothing here: no saved chats, no waiting messages. */
+async function forgetScope(owner: string, desktopId: string): Promise<void> {
+  await clearOutbox(owner, desktopId);
+  await offlineChatStore.clearScope(owner, desktopId);
+}
 
 const LINK_ID_KEY = 'noyce-link-id';
 /**
@@ -136,11 +161,18 @@ export class RemoteLink {
   state: LinkState = 'finding';
   desktopName = '';
   desktopId = '';
-  /** A desktop the person switched to this session: kept even while it is away. */
+  /** A desktop the person switched to, or was connected to, this session: kept even while it is
+      away, so an open chat never changes computer by itself. */
   private switchedTo = '';
   hosts: PairedHost[] = [];
   capabilities: HostCapabilities | null = null;
+  /**
+   * Set by the account source: answers a request about Jake sealed with his key, or null for one
+   * that is not his (data/jake-sealed.ts). `raw` sends one request as it is.
+   */
+  jake: ((value: Record<string, unknown>, type: string, timeoutMs: number, raw: (value: Record<string, unknown>, type: string, timeoutMs?: number) => Promise<Reply>) => Promise<Reply> | null) | null = null;
   reason = '';
+  signedOutNote = '';
   private listeners = new Set<() => void>();
   protected changeListeners = new Set<(change: { topics: string[]; deleted: string[]; chats?: string[]; cursor?: string }) => void>();
   private terminalListeners = new Set<(frame: { session_id: string; data_b64: string; cols?: number; rows?: number }) => void>();
@@ -160,6 +192,15 @@ export class RemoteLink {
   private quietUntil = 0;
   /** Said to be offline: the tries that follow stay silent until one works or the person asks. */
   private down = false;
+  /** Another computer to ask about; see [`Connection.switchOffer`]. */
+  switchOffer: SwitchOffer | null = null;
+  /** Asked in this outage already; it ends when a computer answers or another one is picked. */
+  private asked = false;
+  private silence: ReturnType<typeof setTimeout> | null = null;
+  private hostsAt = 0;
+  /** The relay this account's computers use, once known, and whether it last failed to answer. */
+  private relay = '';
+  private relayDown = false;
   /** Frames heard so far, to tell a live socket from one that only looks open. */
   private heard = 0;
   private readonly deps: RemoteDeps;
@@ -212,6 +253,79 @@ export class RemoteLink {
     this.failures = 0;
     this.down = false;
     this.quietUntil = Date.now() + QUIET_MS;
+    // Time in the background or without a network says nothing about the computer.
+    if (this.silence) this.waitForAnswer();
+  }
+
+  /** Counts the silence from now; the end of it is `askToSwitch`. */
+  private waitForAnswer(ms = NOT_ANSWERING_MS) {
+    this.stopWaiting();
+    this.silence = setTimeout(() => void this.askToSwitch(), ms);
+  }
+
+  private stopWaiting() {
+    if (this.silence) clearTimeout(this.silence);
+    this.silence = null;
+  }
+
+  /** The selected computer has been silent for long: offers another one, if there is one. */
+  private async askToSwitch() {
+    this.waitForAnswer(LOOK_AGAIN_MS);
+    const waiting = this.silence;
+    // No list of computers since the silence began: this device may be the one without a network.
+    if (navigator.onLine === false || Date.now() - this.hostsAt > NOT_ANSWERING_MS) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    const others = otherHostsOnline(this.hosts, this.desktopId);
+    if (!others.length) return;
+    const known = await Promise.all(others.map((h) => this.approvedOn(h.id))).catch(() => null);
+    // Not known: it looks again, rather than say that a computer has not accepted this device.
+    if (!known || waiting !== this.silence) return;
+    const reached = await this.relayAnswers();
+    if (waiting !== this.silence) return;
+    this.relayDown = !reached;
+    if (!reached) {
+      if (this.state === 'offline') this.set('offline');
+      return;
+    }
+    if (this.reason === REMOTE_UNREACHABLE) this.reason = '';
+    this.stopWaiting();
+    this.asked = true;
+    const at = Math.max(0, known.indexOf(true));
+    const selected = this.hosts.find((h) => h.id === this.desktopId);
+    this.switchOffer = { id: others[at].id, name: others[at].name, approved: known[at], off: Boolean(selected && (!selected.remoteEnabled || hostPaused(selected))) };
+    this.listeners.forEach((fn) => fn());
+  }
+
+  /** Whether the relay takes a connection, tried in a room of its own that nobody else is in. */
+  private async relayAnswers(): Promise<boolean> {
+    if (!this.relay) return true;
+    let ws: WebSocket | undefined;
+    try {
+      ws = this.deps.openSocket(`${this.relay}/reach-${crypto.randomUUID()}?role=phone`);
+      const socket = ws;
+      return await within(new Promise<boolean>((resolve) => {
+        socket.onopen = () => resolve(true);
+        socket.onclose = () => resolve(false);
+      }), 5000);
+    } catch { return false; } finally { ws?.close(); }
+  }
+
+  /** Whether that computer accepted this device, and has not removed it since. */
+  private async approvedOn(desktopId: string): Promise<boolean> {
+    const { data: { session } } = await within(this.deps.supabase.auth.getSession(), 5000);
+    if (!session) return false;
+    const saved = await within(this.deps.savedDevice(session.user.id, desktopId), 5000);
+    if (!saved?.offer.request_id) return false;
+    const { data, error } = await this.deps.supabase.from('spawnt_device_requests').select('id,state,revoked,offer').eq('user_id', session.user.id).eq('desktop_id', desktopId).eq('id', saved.offer.request_id).abortSignal(AbortSignal.timeout(5000));
+    if (error) throw error;
+    this.relay ||= data?.[0]?.offer?.relay?.replace(/\/$/, '') ?? '';
+    return Boolean(data?.[0] && !data[0].revoked && data[0].state === 'approved');
+  }
+
+  /** The person stays with the selected computer. */
+  keepWaiting() {
+    this.switchOffer = null;
+    this.listeners.forEach((fn) => fn());
   }
 
   /** Switches the active paired desktop host and reconnects immediately. */
@@ -224,6 +338,8 @@ export class RemoteLink {
     if (match) this.desktopName = match.name;
     this.capabilities = null;
     this.reason = '';
+    this.switchOffer = null;
+    this.asked = false;
     this.fresh();
     this.listeners.forEach((fn) => fn());
     void this.connect();
@@ -240,7 +356,7 @@ export class RemoteLink {
     const { error } = await this.deps.supabase.from('spawnt_desktops').delete().eq('user_id', owner).eq('id', desktopId);
     if (error) throw new Error('the account service refused the change. Try again in a moment');
     await this.deps.forgetDevice(owner, desktopId).catch(() => undefined);
-    await offlineChatStore.clearScope(owner, desktopId).catch(() => undefined);
+    await forgetScope(owner, desktopId).catch(() => undefined);
     this.shared.delete(`hosts:${owner}`);
     this.hosts = this.hosts.filter((h) => h.id !== desktopId);
     try { if (localStorage.getItem(ACTIVE_HOST_KEY) === desktopId) localStorage.removeItem(ACTIVE_HOST_KEY); } catch { /* storage unavailable */ }
@@ -253,6 +369,15 @@ export class RemoteLink {
   }
 
   private set(state: LinkState) {
+    if (state === 'connecting' || state === 'finding' || state === 'offline') {
+      if (!this.silence && !this.asked) this.waitForAnswer();
+    } else {
+      // It answered, or something else is wrong than a silent computer.
+      this.stopWaiting();
+      this.switchOffer = null;
+      if (state === 'ready') { this.asked = false; this.switchedTo = this.desktopId; }
+    }
+    if (state === 'offline' && this.relayDown && navigator.onLine !== false) this.reason = REMOTE_UNREACHABLE;
     if (state === 'offline') this.down = true;
     else if (this.down && (state === 'connecting' || state === 'finding')) return;
     else this.down = false;
@@ -268,7 +393,7 @@ export class RemoteLink {
     void this.connect();
     // Signing out (or in) on another tab or device must move this link too.
     supabase.auth.onAuthStateChange((event) => {
-      if (event === 'SIGNED_OUT') { this.reason = ''; this.failures = 0; void this.connect(); }
+      if (event === 'SIGNED_OUT') { forgetPushKid(); this.signedOutNote = SIGNED_OUT_NOTE; this.reason = ''; this.failures = 0; void this.connect(); }
     });
     const comeBack = () => {
       const away = this.hiddenAt ? Date.now() - this.hiddenAt : 0;
@@ -321,9 +446,12 @@ export class RemoteLink {
       return new Promise<void>((resolve) => this.writeWaiters.push(resolve)).then(() => this.request(value, type, match, timeoutMs));
     }
     const key = dedupeKey(value, type);
-    const ask = () => this.lane.run(requestPriority(value.type), () => this.dispatch(value, type, match, timeoutMs));
+    const raw = (sent: Record<string, unknown>, as: string, ms?: number) => this.dispatch(sent, as, sent === value ? match : undefined, ms);
+    const ask = () => this.lane.run(requestPriority(value.type), () => this.jake?.(value, type, timeoutMs, raw) ?? this.dispatch(value, type, match, timeoutMs));
     // Sent into a connection that broke: nobody knows whether it arrived.
-    const send = () => !canRepeat(value) ? ask() : ask().catch((error: Error) => {
+    // A computer that keeps receipts knows an action again by its id, so that may be asked twice too.
+    const repeats = canRepeat(value) || (typeof value.once === 'string' && this.capabilities?.features.receipts === true);
+    const send = () => !repeats ? ask() : ask().catch((error: Error) => {
       if (error.message !== LOST) throw error;
       return this.back().then(ask);
     });
@@ -484,16 +612,31 @@ export class RemoteLink {
     waiter.resolve(reply);
   }
 
-  /** Picks the newest desktop with account access on and returns its approved offer. */
-  private async findOffer(owner: string, epoch: number): Promise<{ offer: DeviceOffer; name: string } | 'pending' | 'away' | 'remote-off' | 'paused' | null> {
+  /** Whether a computer is in the account now: one may have been added or removed since the list was read. */
+  async hasHost(desktopId: string): Promise<boolean> {
+    const has = () => this.hosts.some((h) => h.id === desktopId);
+    try {
+      const { data: { session } } = await within(this.deps.supabase.auth.getSession(), 10000);
+      if (!session) throw new Error('Signed out');
+      await this.readHosts(session.user.id);
+    } catch (error) {
+      if (!has()) throw error;
+    }
+    return has();
+  }
+
+  /** The account's computers, the last seen first. */
+  private async readHosts(owner: string): Promise<void> {
     const hosts = await this.share(`hosts:${owner}`, async () => {
       const read = (columns: string) => this.deps.supabase.from('spawnt_desktops').select(columns).eq('user_id', owner).abortSignal(AbortSignal.timeout(10000));
       const withAccepting = await read('id,name,last_seen_at,remote_enabled,accepting');
       // An account directory without the newer column answers without it.
-      return withAccepting.error ? read('id,name,last_seen_at,remote_enabled') : withAccepting;
-    }) as { data: { id: string; name: string; last_seen_at: string; remote_enabled: boolean; accepting?: boolean | null }[] | null; error: unknown };
+      const [answer, lost] = await Promise.all([withAccepting.error ? read('id,name,last_seen_at,remote_enabled') : withAccepting, lostComputers(this.deps.supabase, owner)]);
+      return { ...answer, lost };
+    }) as { lost: (id: string) => boolean; data: { id: string; name: string; last_seen_at: string; remote_enabled: boolean; accepting?: boolean | null }[] | null; error: unknown };
     if (hosts.error) throw new Error('Directory unavailable');
     const nowMs = Date.now();
+    this.hostsAt = nowMs;
     this.hosts = [...(hosts.data || [])]
       .sort((a, b) => Date.parse(b.last_seen_at) - Date.parse(a.last_seen_at))
       .map((h) => ({
@@ -503,7 +646,24 @@ export class RemoteLink {
         online: Number.isFinite(Date.parse(h.last_seen_at)) && nowMs - Date.parse(h.last_seen_at) < ONLINE_WINDOW_MS,
         remoteEnabled: Boolean(h.remote_enabled),
         accepting: typeof h.accepting === 'boolean' ? h.accepting : null,
+        lost: hosts.lost(h.id),
       }));
+  }
+
+  /** An empty list can also be the answer to a sign-in that was ended from another device. */
+  private async signInEnded(): Promise<boolean> {
+    if (await lostMarker(this.deps.supabase).catch(() => null) !== 'ended') return false;
+    await this.deps.supabase.auth.signOut({ scope: 'local' });
+    return true;
+  }
+
+  /** Picks the newest desktop with account access on and returns its approved offer. */
+  private async findOffer(owner: string, epoch: number): Promise<{ offer: DeviceOffer; name: string } | 'pending' | 'away' | 'remote-off' | 'paused' | null> {
+    // A lost device that was removed here while the account could not be reached goes first.
+    if (await finishLost(this.deps.supabase, owner)) this.shared.clear();
+    await this.readHosts(owner);
+    if (!this.hosts.length && await this.signInEnded()) return null;
+    let entry: Awaited<ReturnType<typeof lostEntry>> | undefined;
     let preferredId = this.desktopId;
     if (!preferredId) {
       try { preferredId = localStorage.getItem(ACTIVE_HOST_KEY) || ''; } catch { preferredId = ''; }
@@ -511,13 +671,15 @@ export class RemoteLink {
     const desktop = pickActiveHost(this.hosts, preferredId || null, Boolean(this.switchedTo) && this.switchedTo === preferredId);
     if (!desktop) {
       // Desktops exist but none has Remote on: say so rather than "no desktop is shared".
-      if (!this.hosts.length) return null;
-      this.desktopId = this.hosts[0].id;
-      this.desktopName = this.hosts[0].name;
+      const [first] = this.hosts.filter((h) => !h.lost);
+      if (!first) return null;
+      this.desktopId = first.id;
+      this.desktopName = first.name;
       return 'remote-off';
     }
     this.desktopId = desktop.id;
     this.desktopName = desktop.name || 'Your desktop';
+    if (!desktop.remoteEnabled) return 'remote-off';
     // Its own Remote switch is off: asking it to approve this phone would only repeat until it is on.
     if (hostPaused(desktop)) return 'paused';
     for (let attempt = 0; attempt < 10; attempt++) {
@@ -529,13 +691,13 @@ export class RemoteLink {
       const request = requests.data?.[0];
       if (request?.revoked) {
         await this.deps.forgetDevice(owner, desktop.id);
-        await offlineChatStore.clearScope(owner, desktop.id).catch(() => undefined);
+        await forgetScope(owner, desktop.id).catch(() => undefined);
         continue;
       }
       if (!request) {
         if (!saved.enrollment) {
           await this.deps.forgetDevice(owner, desktop.id);
-          await offlineChatStore.clearScope(owner, desktop.id).catch(() => undefined);
+          await forgetScope(owner, desktop.id).catch(() => undefined);
           saved = await this.deps.enrollmentDevice(owner, desktop.id);
         }
         const kind = matchMedia('(pointer:coarse)').matches ? 'Phone' : 'Browser';
@@ -546,6 +708,16 @@ export class RemoteLink {
       // Waiting here for an approval from a desktop that is away would never end. The request is
       // already filed, so the desktop shows it when it comes back.
       if (!desktop.online) return 'away';
+      // After a lost device the computer waits for a yes: this device's own, or the person's there.
+      // Its own counts within seconds, or not at all: then the person reads what to do.
+      if (entry === undefined) entry = await this.deps.lostEntry(this.deps.supabase, owner, desktop.id, saved.offer.request_id!, saved.enrollment?.publicHex);
+      if (entry === 'anew') {
+        // The yes it had ended, and with it the key that computer knew it by. The messages that wait here stay.
+        entry = undefined;
+        await this.deps.forgetDevice(owner, desktop.id);
+        continue;
+      }
+      this.reason = entry && (!entry.own || attempt > 2) ? `Since you removed a lost device, ${this.desktopName} lets a device in only after your yes. In Noyce there, open Settings, Devices and phone, and choose Let in next to this code: ${entry.code}` : '';
       this.set('approving');
       await new Promise((r) => setTimeout(r, 3000));
     }
@@ -605,7 +777,7 @@ export class RemoteLink {
         early = null;
       }
       if (found === 'pending') {
-        this.reason = 'Your desktop has not approved this phone yet. Open Noyce on it and accept, then it connects on its own.';
+        this.reason ||= 'Your desktop has not approved this phone yet. Open Noyce on it and accept, then it connects on its own.';
         this.set('offline');
         this.retry = setTimeout(() => void this.connect(), 5000);
         return;
@@ -649,8 +821,10 @@ export class RemoteLink {
 
   /** Opens the relay from the saved offer and device key, without waiting for the account. Null when nothing usable is saved. */
   private async openFromCache(epoch: number): Promise<{ owner: string; room: string; key: string; cancel: () => void } | null> {
-    const last = readLastLink();
-    if (!last) return null;
+    const saidLast = readLastLink();
+    if (!saidLast) return null;
+    // Another computer was chosen since: its own saved offer, never the last one's.
+    const last = { owner: saidLast.owner, desktop: this.desktopId || saidLast.desktop };
     let saved: Awaited<ReturnType<RemoteDeps['savedDevice']>>;
     try { saved = await within(this.deps.savedDevice(last.owner, last.desktop), 3000); } catch { return null; }
     if (epoch !== this.epoch) return null;
@@ -668,7 +842,8 @@ export class RemoteLink {
   private async openSocket(epoch: number, owner: string, link: DeviceOffer, savedProof: CryptoKey | null, enrollment: Awaited<ReturnType<typeof generateKeyPair>> | undefined): Promise<WebSocket> {
     let proofKey = savedProof;
     const keys = proofKey ? await this.deps.generateKeyPair() : enrollment!;
-    const ws = this.deps.openSocket(`${link.relay.replace(/\/$/, '')}/${link.room}?role=phone&id=${this.id}`);
+    this.relay = link.relay.replace(/\/$/, '');
+    const ws = this.deps.openSocket(`${this.relay}/${link.room}?role=phone&id=${this.id}`);
     ws.binaryType = 'arraybuffer';
     this.socket = ws;
     // A socket that opens but never finishes the handshake would sit at "connecting" for good.
@@ -678,7 +853,7 @@ export class RemoteLink {
     let helloTimer: ReturnType<typeof setInterval> | undefined;
     const hello = () => { if (ws.readyState === WebSocket.OPEN) ws.send(new TextEncoder().encode(JSON.stringify({ type: 'hello', public_key: keys.publicHex }))); };
     let opened = false;
-    ws.onopen = () => { opened = true; console.info('[remote] relay socket open'); remoteTiming.markSocketOpen(); hello(); helloTimer = setInterval(hello, HELLO_MS); };
+    ws.onopen = () => { opened = true; this.relayDown = false; console.info('[remote] relay socket open'); remoteTiming.markSocketOpen(); hello(); helloTimer = setInterval(hello, HELLO_MS); };
     ws.onmessage = (event) => {
       this.incoming = this.incoming.then(async () => {
         if (ws !== this.socket || epoch !== this.epoch) return;
@@ -716,7 +891,7 @@ export class RemoteLink {
         else if (reply.type === 'resume_rejected') {
           removed = true;
           await this.deps.forgetDevice(owner, link.desktop_id);
-          await offlineChatStore.clearScope(owner, link.desktop_id!).catch(() => undefined);
+          await forgetScope(owner, link.desktop_id!).catch(() => undefined);
           writeLastLink(null);
           ws.close();
         } else this.deliver(reply);

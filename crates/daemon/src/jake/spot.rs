@@ -1,7 +1,7 @@
 //! Where work goes when the person names a computer: a folder of the project on this computer,
 //! inside WSL, or on one of their machines.
 
-use super::tools::project;
+use super::tools::project_anywhere;
 use crate::automation::store;
 use crate::ssh::SshTarget;
 use noyce_core::Project;
@@ -72,7 +72,7 @@ pub(super) async fn spot(
     name: Option<&str>,
     place: Option<&str>,
 ) -> Result<(Project, Spot), String> {
-    let project = project(&*db.lock().await, name)?;
+    let project = project_anywhere(&*db.lock().await, name)?;
     let Some(place) = place else {
         return Ok((project, Spot::Usual));
     };

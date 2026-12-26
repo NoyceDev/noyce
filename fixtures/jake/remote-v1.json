@@ -1,0 +1,11 @@
+{
+  "about": "A phone that has Jake's key asks a computer about him over Remote: made by web/lib/jake-remote.mjs, opened and made again by crates/daemon/src/jake/sealed.rs. The key is of generation 1, with the secret 07 and the names key 08, 32 times each. `ask` and `reply` are base64 of the salt (03 and 04, 16 times each) and what was sealed.",
+  "account": "0f0e0d0c-0b0a-4908-8706-050403020100",
+  "generation": 1,
+  "computer": "00112233445566778899aabbccddeeff",
+  "phone": "0123456789abcdef0000000000000001",
+  "request": "{\"op\":\"thread\",\"type\":\"jake\"}",
+  "ask": "AwMDAwMDAwMDAwMDAwMDA79+Ge72Sho2FJj5vFbgUEH7FVlcS2cAhlyvPOfGw26NPaTOXqbzu3NxDUzMPQRinlJfBQ+zJHVm0wus4Ucu+Q1zNg==",
+  "answer": "{\"messages\":[],\"type\":\"jake\"}",
+  "reply": "BAQEBAQEBAQEBAQEBAQEBJgei+e7kB2zoia4ZNs1M+o84FsjhVdycM0K9q6L//qpGewmOsXU7G3Qb9plbUlPa89Ax06ZHSXP88GadSCN5wlbnw=="
+}

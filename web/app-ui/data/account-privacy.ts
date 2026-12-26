@@ -3,6 +3,8 @@
 import { supabase } from '../../lib/supabase';
 import { disableDeviceNotifications } from '../../lib/notifications';
 import { forgetAllDevices } from '../../lib/remote-device';
+import { clearOutbox } from './outbox';
+import { clearAllOfflineHistory } from './offline-history';
 
 const PAGE = 1000;
 /** A table that was never created holds nothing to export. */
@@ -30,7 +32,7 @@ export async function exportAccountData(now = new Date()): Promise<string> {
   if (error || !data.user) throw new Error('your sign-in has ended; sign in again');
   const user = data.user;
   const id = user.id;
-  const [desktops, devices, sessions, usage, push, deliveries, syncHosts, syncItems] = await Promise.all([
+  const [desktops, devices, sessions, usage, push, deliveries, syncHosts, syncItems, jakeDevices, jakeState, jakeKeys, jakeItems, jakeInbox, jakeClosed, lost] = await Promise.all([
     rows('spawnt_desktops', id, '*', ['id']),
     rows('spawnt_device_requests', id, '*', ['desktop_id', 'id']),
     rows('gnomcode_session_meta', id, '*', ['session_id']),
@@ -41,6 +43,14 @@ export async function exportAccountData(now = new Date()): Promise<string> {
     rows('noyce_credential_hosts', id, '*', ['id']),
     // Envelopes are ciphertext only your hosts can open.
     rows('noyce_credential_items', id, '*', ['item']),
+    // Jake: the devices that may read him, and what he knows as ciphertext only they can open.
+    rows('noyce_jake_devices', id, '*', ['id']),
+    rows('noyce_jake_holder', id, '*', ['user_id']),
+    rows('noyce_jake_keys', id, '*', ['generation', 'recipient']),
+    rows('noyce_jake_items', id, '*', ['name']),
+    rows('noyce_jake_inbox', id, '*', ['id']),
+    rows('noyce_jake_closed', id, '*', ['generation']),
+    rows('noyce_lost', id, '*', ['user_id']),
   ]);
   return JSON.stringify({
     format: 'noyce-account-export',
@@ -59,6 +69,8 @@ export async function exportAccountData(now = new Date()): Promise<string> {
     usage_history_backup: { sessions, usage_records: usage },
     notifications: { push_addresses: push, recent_deliveries: deliveries },
     sign_in_sync: { hosts: syncHosts, encrypted_sign_ins: syncItems },
+    jake: { devices: jakeDevices, state: jakeState, sealed_keys: jakeKeys, sealed_items: jakeItems, waiting_messages: jakeInbox, sealed_closing_lists: jakeClosed },
+    lost_devices: lost,
   }, null, 2);
 }
 
@@ -96,6 +108,8 @@ export async function deleteAccount(email: string): Promise<DeleteResult> {
   await disableDeviceNotifications({ localOnly: true, timeoutMs: 3000 }).catch(() => false);
   await supabase.auth.signOut({ scope: 'local' }).catch(() => undefined);
   await forgetAllDevices().catch(() => undefined);
+  await clearOutbox();
+  await clearAllOfflineHistory().catch(() => undefined);
   clearNoyceStorage();
   return { ok: true };
 }

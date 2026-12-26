@@ -30,7 +30,7 @@ const KEY: &str = "side_chat:";
 const MAX_TITLE_CHARS: usize = 120;
 
 const NO_AGENT: &str = "Noyce does not know which agent or folder this chat used, so it cannot start a side chat for it. Start a new chat in the project instead.";
-const TERMINAL_ONLY: &str = "This chat runs a terminal command from Settings, and Noyce cannot start a second copy of it with this chat's context. Start a side chat from a chat with Claude Code, Codex, Antigravity, OpenCode or a CLI agent picked in the message box.";
+const TERMINAL_ONLY: &str = "This chat runs an agent from its own command, and Noyce cannot start a second copy of it with this chat's context. Start a side chat from a chat with Claude Code, Codex, Antigravity, OpenCode or a CLI agent picked in the message box.";
 const STORE: &str = "Noyce could not read or save this chat's details in its local database. Wait a moment and try again. If it keeps failing, restart Noyce.";
 
 /// The link from a side chat to its main chat, kept in `desktop_preferences`.
@@ -68,7 +68,7 @@ fn plan(db: &Database, id: &str) -> Result<Plan, &'static str> {
             (target.agent, target.repo_root.unwrap_or_default(), None)
         }
     };
-    if agent == "generic-cli" || agent == "generic-cli-resume" {
+    if matches!(agent.as_str(), "generic-cli" | "generic-cli-resume" | "acp") {
         return Err(TERMINAL_ONLY);
     }
     if agent.trim().is_empty() || folder.trim().is_empty() {

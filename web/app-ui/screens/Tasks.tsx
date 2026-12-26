@@ -4,7 +4,8 @@ import { BrandIcon } from '../ui/BrandIcon';
 import { Icon } from '../ui/Icon';
 import { EmptyState, StatusBadge } from '../ui/Primitives';
 import { Select, SelectOption } from '../ui/Select';
-import { SkRows } from '../ui/Skeleton';
+import { LoadError, SkRows } from '../ui/Skeleton';
+import { announceChange } from '../data/changes';
 import { onRovingKey } from '../ui/roving';
 import { explainServiceError } from '../ui/service-error';
 import { REMOTE_AGENTS, type Machine } from '../data/machines';
@@ -75,9 +76,11 @@ function updatedLabel(iso: string): string {
   return jiraUpdated(iso);
 }
 
-export function Tasks({ source, projects, chats, initialProvider, onOpenChat, onOpenSettings, onNotice }: {
+export function Tasks({ source, projects: read, projectsFailed, chats, initialProvider, onOpenChat, onOpenSettings, onNotice }: {
   source: Source;
-  projects: Project[];
+  /** `null` until the list was read. */
+  projects: Project[] | null;
+  projectsFailed?: boolean;
   chats: Chat[] | null;
   initialProvider?: Provider;
   onOpenChat: (id: string) => void;
@@ -91,6 +94,7 @@ export function Tasks({ source, projects, chats, initialProvider, onOpenChat, on
     return saved === 'linear' || saved === 'jira' || saved === 'github' ? saved : 'github';
   });
   // Folders on this computer and in WSL; a task on an SSH machine starts in that machine's folder.
+  const projects = read ?? [];
   const live = projects.filter((p) => !p.archived && p.folder && !isRemoteProject(p));
   const [folder, setFolder] = useState(() => live[0]?.folder || '');
   const [mine, setMine] = useState(true);
@@ -158,7 +162,8 @@ export function Tasks({ source, projects, chats, initialProvider, onOpenChat, on
         setHasMore(false);
         return;
       }
-      if (provider === 'github' && !folder) { setItems([]); setHasMore(false); setUnavailable('Add a project first: GitHub issues come from a project\'s repository.'); return; }
+      // Said below: which of no project, still reading or not connected it is.
+      if (provider === 'github' && !folder) { setItems([]); setHasMore(false); return; }
       const reply = await source.command({
         type: 'tasks', provider, state: stateFilter, query: applied, page, page_size: PAGE, mine,
         ...(provider === 'github' ? { repo_path: folder } : {}),
@@ -281,10 +286,14 @@ export function Tasks({ source, projects, chats, initialProvider, onOpenChat, on
   };
 
   const listLabel = `${SETTINGS[provider]} issues`;
-  const emptyReason = applied
-    ? 'Nothing matches this search. Try another word or key.'
-    : mine ? 'Nothing here is assigned to you. Turn off Assigned to me to see everything.'
-      : stateFilter === 'closed' ? 'Nothing closed yet.' : 'Nothing open here.';
+  const away = source.connection && source.connection.state !== 'ready';
+  const homeless = provider === 'github' && !folder;
+  const noTasks: Parameters<typeof EmptyState>[0] = homeless
+    ? away ? { title: 'Your computer is not connected', reason: 'GitHub issues come from the projects on it.' }
+      : { title: 'No projects yet', reason: "GitHub issues come from a project's repository. A folder becomes a project with its first chat.", action: <a className="btn primary" href="#/home">New chat</a> }
+    : applied ? { title: 'No issues match', reason: 'Try another word or key.', action: <button type="button" className="btn outline" onClick={() => { setQuery(''); setApplied(''); setPage(0); }}>Clear search</button> }
+      : mine ? { title: 'Nothing is assigned to you', action: <button type="button" className="btn outline" onClick={() => { setMine(false); setPage(0); }}>Show every issue</button> }
+        : { title: stateFilter === 'closed' ? 'No closed issues yet' : stateFilter === 'all' ? 'No issues yet' : 'No open issues' };
 
   return (
     <main className="panel page" aria-labelledby={`${uid}-title`}>
@@ -324,10 +333,11 @@ export function Tasks({ source, projects, chats, initialProvider, onOpenChat, on
 
         <div className="tasks-split">
           <div className="tasks-list" aria-label={listLabel} aria-busy={loading}>
-            {items === null && <SkRows n={6} icon={false} />}
+            {(items === null || (homeless && read === null && !projectsFailed && !away)) && <SkRows n={6} icon={false} />}
+            {homeless && projectsFailed && !away && <LoadError what="your projects" onRetry={() => announceChange(source, ['projects'])} />}
             {unavailable && (
               <EmptyState title={`${SETTINGS[provider]} is not connected`} reason={unavailable}
-                action={<button type="button" className="btn sm" onClick={() => onOpenSettings(SETTINGS[provider])}>Open {SETTINGS[provider]} settings</button>} />
+                action={<button type="button" className="btn outline" onClick={() => onOpenSettings(SETTINGS[provider])}>Open {SETTINGS[provider]} settings</button>} />
             )}
             {error && (
               <div className="tasks-error" role="alert">
@@ -338,7 +348,7 @@ export function Tasks({ source, projects, chats, initialProvider, onOpenChat, on
                 </div>
               </div>
             )}
-            {items && items.length === 0 && !unavailable && !error && !loading && <EmptyState title="No tasks" reason={emptyReason} />}
+            {items && items.length === 0 && !unavailable && !error && !loading && (!homeless || away || read !== null) && <EmptyState {...noTasks} />}
             {(items || []).map((item) => (
               <button key={`${item.provider}:${item.key}`} type="button" className="tasks-row" aria-pressed={selected?.key === item.key} onClick={() => {
                 setSelected(item);
@@ -362,7 +372,7 @@ export function Tasks({ source, projects, chats, initialProvider, onOpenChat, on
             )}
           </div>
 
-          <aside ref={previewRef} className="tasks-preview" aria-label="Task preview">
+          {(selected || (items && items.length > 0)) && <aside ref={previewRef} className="tasks-preview" aria-label="Task preview">
             {selected ? (
               <>
                 <div className="tasks-row-top">
@@ -424,7 +434,7 @@ export function Tasks({ source, projects, chats, initialProvider, onOpenChat, on
                 </div>
               </>
             ) : <p className="set-desc">Select a task to see it here.</p>}
-          </aside>
+          </aside>}
         </div>
       </div>
     </main>

@@ -97,13 +97,13 @@ Noyce runs the official CLIs you have installed. What works for each depends on 
 
 <p align="center"><b>Claude Code</b> &middot; <b>Codex</b> &middot; <b>Antigravity</b> &middot; <b>OpenCode</b> &middot; any CLI agent on your PATH</p>
 
-| Agent | Sessions, usage, limits | Launch and resume | Remote approvals | Handoff target |
-| :--- | :--- | :--- | :--- | :--- |
-| **Claude Code** | Yes | Yes | Yes | Yes |
-| **Codex** | Yes | Yes | Opt-in protocol mode | Yes |
-| **Antigravity** | Yes | Yes | Opt-in protocol mode | Yes |
-| **OpenCode** | Log adapter | Launcher | Not covered | Not covered |
-| **Any other CLI** | No | Terminal agent in its own worktree | No | No |
+| Agent | Sessions, usage, limits | Launch and resume | Remote approvals | Handoff target | Suggests your next message |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Claude Code** | Yes | Yes | Yes | Yes | Yes, in the message box |
+| **Codex** | Yes | Yes | Opt-in protocol mode | Yes | Not made by the agent |
+| **Antigravity** | Yes | Yes | Opt-in protocol mode | Yes | Not made by the agent |
+| **OpenCode** | Log adapter | Launcher | Not covered | Not covered | Not covered |
+| **Any other CLI** | No | Terminal agent in its own worktree | No | No | No |
 
 Approvals depend on what the provider exposes. Observing an agent does not prove hosted control, complete history, model switching or limit coverage, so test your own CLI version.
 
