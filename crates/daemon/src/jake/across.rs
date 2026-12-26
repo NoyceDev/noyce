@@ -556,6 +556,27 @@ async fn there(
     Err("That needs too many answers at once. The person does it there.".to_owned())
 }
 
+/// Lists shared chats on the person's other computers, using their Remote visibility.
+pub(super) async fn shared_chats(request: &Value) -> Value {
+    let Some((_, machines)) = super::hop::computers() else {
+        return json!({"type": "jake", "hosts": []});
+    };
+    let query = json!({
+        "page": request["page"],
+        "search": request["search"],
+        "agent": request["agent"],
+    });
+    let hosts: Vec<_> = everyone(machines, "shared_chats", query)
+        .await
+        .into_iter()
+        .map(|(machine, result)| match result {
+            Ok(reply) => json!({"machine": machine, "list": reply["list"]}),
+            Err(error) => json!({"machine": machine, "error": error}),
+        })
+        .collect();
+    json!({"type": "jake", "hosts": hosts})
+}
+
 /// Answers the computer he is on.
 pub(super) async fn asked(db: &Arc<Mutex<Database>>, request: &Value) -> Result<Value, String> {
     let read = |key: &str| request[key].clone();
@@ -578,6 +599,26 @@ pub(super) async fn asked(db: &Arc<Mutex<Database>>, request: &Value) -> Result<
             let chat = word(request, "chat").unwrap_or_default();
             trust_folder(db, chat, None).await?;
             Ok(json!({}))
+        }
+        "shared_chats" => {
+            let query = json!({
+                "type": "sessions",
+                "page": read("page"),
+                "search": read("search"),
+                "agent": read("agent"),
+            });
+            let list = Box::pin(crate::remote::dispatch_with_origin(
+                db,
+                query,
+                crate::remote::CommandOrigin::Remote,
+            ))
+            .await;
+            if list["type"] != "sessions" {
+                return Err(word(&list, "message")
+                    .unwrap_or("Shared chats are unavailable.")
+                    .to_owned());
+            }
+            Ok(json!({"list": list}))
         }
         "screen" => {
             let chat = word(request, "chat").unwrap_or_default();

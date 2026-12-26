@@ -63,6 +63,13 @@ async fn answer(
     let word = |key: &str| request.get(key).and_then(Value::as_str);
     let flag = |key: &str| request.get(key).and_then(Value::as_bool);
     let op = word("op").unwrap_or("state").to_owned();
+    if op == "shared_chats" {
+        return if origin == CommandOrigin::Local {
+            Ok(super::across::shared_chats(request).await)
+        } else {
+            Err(ONLY_THERE.to_owned())
+        };
+    }
     let since = word("since").and_then(|it| it.parse().ok());
     let phone = origin == CommandOrigin::Remote && !crate::byovm::is_headless_mode();
     // What a device left in the account was sealed with his key there, by a device the person let in.

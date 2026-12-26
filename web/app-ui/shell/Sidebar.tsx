@@ -28,6 +28,9 @@ import { chatMachine, chatMachineLine, isRemoteChat } from '../data/machines';
 import type { MachineInventory } from '../data/machines';
 import { useMachines } from '../data/use-machines';
 import { trustFolder } from '../data/new-chat-place';
+import { askJake } from '../data/jake';
+import { chatFromRow, type RawSession } from '../data/local';
+import { farChatId } from '../data/step-chat';
 
 const PER_PROJECT = 5;
 const PROJECT_PAGE = 12;
@@ -155,6 +158,7 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, phone = false,
   onArchive: (p: Project, archived: boolean) => void;
   onDeleteChats: (chats: Chat[], options?: DeleteChatOptions) => void;
 }) {
+  const [allDevices, setAllDevices] = useState(false);
   const [archivedChats, setArchivedChats] = useState(false);
   const [snoozedChats, setSnoozedChats] = useState(false);
   const [showTemp, setShowTemp] = usePref('show-temp-folders', false);
@@ -275,12 +279,6 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, phone = false,
       <button type="button" className="nav-row" title={collapsed ? "New chat" : undefined} aria-label="New chat" aria-current={view === 'home' ? 'page' : undefined} onClick={() => onNavigate('home')}>
         <Icon name="plus" size={18} /><span className="nav-label">New chat</span>
       </button>
-      {source.kind === 'local' && (
-        <a className="nav-row" href="https://noyce.dev/console#/hosts" target="_blank" rel="noopener noreferrer" data-external
-          title={collapsed ? 'Shared chats' : undefined} aria-label="Shared chats" aria-description="Opens Remote in your browser">
-          <Icon name="computer" size={18} /><span className="nav-label">Shared chats</span><Icon name="external" size={14} />
-        </a>
-      )}
       {phone && <NowOnHome chats={chats} chatId={chatId} machines={machines} conflicts={conflicts} source={source} onOpen={onOpenChat} onChanged={onChanged} />}
       <div className="nav-rows">
         <button type="button" className="nav-row" data-tab title={collapsed ? "Jake" : undefined} aria-label={jakeWaits ? 'Jake, needs you' : 'Jake'} aria-description={jakeLine} aria-current={view === 'jake' ? 'page' : undefined} onClick={() => onNavigate('jake')}><span className="jake-spot" data-waits={jakeWaits || undefined}><JakeFace mood={jakeMood} outfit={jakeOutfit} size={18} close /></span><span className="nav-label">Jake</span></button>
@@ -296,6 +294,10 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, phone = false,
       <div className="sidebar-tree-wrap">
       <div className="section-head">
         <span>{archivedChats ? 'Archived chats' : snoozedChats ? 'Snoozed chats' : 'Projects'}</span>
+        {source.kind === 'local' && (
+          <button type="button" className="btn" aria-label="Include chats from all devices" aria-pressed={allDevices}
+            onClick={() => setAllDevices((value) => !value)}>{allDevices ? 'All devices' : 'This device'}</button>
+        )}
         <button type="button" className="btn" aria-pressed={archivedChats || snoozedChats} onClick={() => { setArchivedChats(!archivedChats && !snoozedChats); setSnoozedChats(false); }}>
           {archivedChats || snoozedChats ? 'Active chats' : 'Archived'}
         </button>
@@ -379,6 +381,10 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, phone = false,
             </div>
           );
         })}
+        {allDevices && <SharedChats key={JSON.stringify([query, agentFilter, stateFilter, archivedChats, snoozedChats, showTemp, showWorkers])}
+          source={source} search={query.trim()} agent={agentFilter} state={stateFilter} showTemp={showTemp}
+          showWorkers={showWorkers} archived={archivedChats} snoozed={snoozedChats} chatId={chatId} onOpen={onOpenChat} />}
+
         {groups.length > listed.length && (
           <button type="button" className="hidden-note" onClick={() => setProjectLimit((n) => n + PROJECT_PAGE)}>Show {Math.min(PROJECT_PAGE, groups.length - listed.length)} more projects</button>
         )}
@@ -413,3 +419,92 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, phone = false,
     </nav>
   );
 });
+
+type SharedHost = {
+  machine: { id: string; name: string };
+  list?: { sessions: RawSession[]; page: number; total_pages: number };
+  error?: string;
+};
+
+function SharedChats({ source, search, agent, state, showTemp, showWorkers, archived, snoozed, chatId, onOpen }: {
+  source: Source;
+  search: string;
+  agent: string;
+  state: string;
+  showTemp: boolean;
+  showWorkers: boolean;
+  archived: boolean;
+  snoozed: boolean;
+  chatId: string | null;
+  onOpen: (id: string) => void;
+}) {
+  const [page, setPage] = useState(1);
+  const [retry, setRetry] = useState(0);
+  const [hosts, setHosts] = useState<SharedHost[] | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let active = true;
+    let pending = false;
+    const load = async () => {
+      if (pending || document.hidden) return;
+      pending = true;
+      try {
+        const reply = await askJake<{ hosts: SharedHost[] }>(source, 'shared_chats', { page, search, agent });
+        if (active) { setHosts(reply.hosts); setError(''); }
+      } catch (failure) {
+        if (active) { setError(failure instanceof Error ? failure.message : 'Shared chats are unavailable.'); setHosts(null); }
+      } finally { pending = false; }
+    };
+    const initial = window.setTimeout(load, search ? 250 : 0);
+    const timer = window.setInterval(load, 20_000);
+    document.addEventListener('visibilitychange', load);
+    return () => {
+      active = false;
+      window.clearTimeout(initial);
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', load);
+    };
+  }, [source, search, agent, page, retry]);
+
+  const pages = Math.max(1, ...(hosts ?? []).map((host) => host.list?.total_pages ?? 1));
+  return (
+    <div role="region" aria-label="Chats on other devices">
+      <LoadingState loading={!hosts && !error} error={error} what="shared chats"
+        onRetry={() => { setError(''); setRetry((value) => value + 1); }}
+        skeleton={<SkRows />} />
+      {hosts?.length === 0 && <EmptyState size="inline" title="No other devices connected" />}
+      {hosts?.map(({ machine, list, error: unavailable }) => {
+        const rows = list?.page === page ? list.sessions.map(chatFromRow).filter((chat) =>
+          shouldShowInSidebar(chat, { archivedChats: archived, showWorkers })
+          && (showTemp || !isHiddenProject(chat.project))
+          && (archived || isSnoozed(chat) === snoozed)
+          && (state === 'all' || chat.state === state)) : [];
+        return (
+          <div key={machine.id}>
+            <div className="folder-row"><div className="folder">
+              <Icon name="computer" /><span className="title ellipsis grow">{machine.name}</span>
+            </div></div>
+            {unavailable && <EmptyState size="inline" title="Shared chats unavailable" reason={unavailable} />}
+            {!unavailable && rows.length === 0 && list?.page === page && <EmptyState size="inline" title="No shared chats on this page" />}
+            {rows.map((chat) => {
+              const id = farChatId(machine.id, chat.id);
+              return (
+                <div className="chat-row-wrap" key={id}>
+                  <button type="button" className="chat-row" aria-current={chatId === id ? 'page' : undefined} onClick={() => onOpen(id)}>
+                    <span className="title">{workerChatTitle(chat)}</span>
+                    <span className="when">{ago(chat.lastAt)}</span>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        );
+      })}
+      {(page > 1 || page < pages) && <div className="section-head">
+        <span>Shared chats · Page {page}</span>
+        <button type="button" className="btn" disabled={page === 1} onClick={() => setPage((value) => value - 1)}>Previous</button>
+        <button type="button" className="btn" disabled={page >= pages} onClick={() => setPage((value) => value + 1)}>Next</button>
+      </div>}
+    </div>
+  );
+}
