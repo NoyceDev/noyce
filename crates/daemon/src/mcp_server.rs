@@ -415,6 +415,11 @@ async fn listed_tools(db: &Arc<AsyncMutex<Database>>, host: Option<&str>) -> Val
             }
         });
         crate::integration_tools::apply_policies(list, &policies);
+        for tool in list.iter_mut().filter(|_| jake) {
+            if crate::jake::REACHES.iter().any(|it| tool["name"] == *it) {
+                tool["inputSchema"]["properties"]["on"] = crate::jake::on_field();
+            }
+        }
     }
     tools
 }
@@ -527,6 +532,53 @@ async fn instructions(db: &Arc<AsyncMutex<Database>>, host: Option<&str>) -> Str
     .unwrap_or_else(|_| INSTRUCTIONS.to_owned())
 }
 
+/// Hands a call of the chat `host` to the running Noyce, which holds Jake's cards and writes his
+/// files.
+async fn ask_jake(name: &str, args: &Value, host: Option<&str>, daemon: DaemonFinder<'_>) -> Value {
+    let payload = json!({
+        "type": "jake_agent",
+        "session_id": host.unwrap_or_default(),
+        "tool": name,
+        "args": args,
+    });
+    // The running Noyce holds Jake's cards and writes his files.
+    let reply = match daemon() {
+        // He may ask the person first.
+        Some(endpoint) => {
+            let secs = crate::integration_tools::WRITE_HOLD_SECS + 60;
+            call_daemon_within(&endpoint, &payload, "Jake's", secs).await
+        }
+        None => json!({"message": "Noyce is not running. Ask the person to open it."}),
+    };
+    let text = reply["text"].as_str().map(str::to_owned);
+    let mut answer = tool_text(text.ok_or_else(|| {
+        let why = reply["message"].as_str();
+        why.unwrap_or("Noyce did not answer. Try again.").to_owned()
+    }));
+    let picture = &reply["picture"];
+    if let (Some(content), Some(data)) =
+        (answer["content"].as_array_mut(), picture["data"].as_str())
+    {
+        content.push(json!({"type": "image", "data": data, "mimeType": picture["kind"]}));
+    }
+    answer
+}
+
+/// What a tool answers when no chat of this computer asks: Jake's computer does.
+pub(crate) async fn said(
+    db: &Arc<AsyncMutex<Database>>,
+    name: &str,
+    args: &Value,
+) -> Result<String, String> {
+    let answer = call_tool(db, name, args, None, &Endpoint::from_daemon_info).await;
+    let text = answer["content"][0]["text"].as_str().unwrap_or_default();
+    if answer["isError"] == true {
+        Err(text.to_owned())
+    } else {
+        Ok(text.to_owned())
+    }
+}
+
 async fn call_tool(
     db: &Arc<AsyncMutex<Database>>,
     name: &str,
@@ -540,6 +592,14 @@ async fn call_tool(
         && db.lock().await.jake_speaks_in(host).unwrap_or(false)
     {
         return tool_err("Jake does not have that tool. Give the work to an agent as a task.");
+    }
+    // Jake can ask another computer: the running Noyce has the line to it.
+    if let Some(host) = host
+        && args["on"].is_string()
+        && crate::jake::REACHES.contains(&name)
+        && db.lock().await.jake_speaks_in(host).unwrap_or(false)
+    {
+        return ask_jake(name, args, Some(host), daemon).await;
     }
     match name {
         "ask_question" => ask_question(db, args, host, daemon()).await,
@@ -610,35 +670,7 @@ async fn call_tool(
         | "noyce_chat"
         | "noyce_app"
         | "noyce_calendar"
-        | "noyce_mail" => {
-            let payload = json!({
-                "type": "jake_agent",
-                "session_id": host.unwrap_or_default(),
-                "tool": name,
-                "args": args,
-            });
-            // The running Noyce holds Jake's cards and writes his files.
-            let reply = match daemon() {
-                // He may ask the person first.
-                Some(endpoint) => {
-                    let secs = crate::integration_tools::WRITE_HOLD_SECS + 60;
-                    call_daemon_within(&endpoint, &payload, "Jake's", secs).await
-                }
-                None => json!({"message": "Noyce is not running. Ask the person to open it."}),
-            };
-            let text = reply["text"].as_str().map(str::to_owned);
-            let mut answer = tool_text(text.ok_or_else(|| {
-                let why = reply["message"].as_str();
-                why.unwrap_or("Noyce did not answer. Try again.").to_owned()
-            }));
-            let picture = &reply["picture"];
-            if let (Some(content), Some(data)) =
-                (answer["content"].as_array_mut(), picture["data"].as_str())
-            {
-                content.push(json!({"type": "image", "data": data, "mimeType": picture["kind"]}));
-            }
-            answer
-        }
+        | "noyce_mail" => ask_jake(name, args, host, daemon).await,
         "noyce_record_decision" => tool_text(crate::context_tool::record_decision(
             &*db.lock().await,
             host,
@@ -3003,6 +3035,21 @@ mod tests {
         let his = list(Arc::clone(&db), Some("jakes")).await;
         let has = |name: &str| his.iter().any(|tool| tool["name"] == name);
         assert!(has("noyce_jake") && has("noyce_linear") && !has("noyce_worktree"));
+        // His own list of chats has those of every computer; this one only of the one he is on.
+        assert!(!has("noyce_session_status"));
+        // He can ask another computer, which only the running Noyce has a line to.
+        let takes = |tools: &[Value], name: &str| {
+            let tool = tools.iter().find(|tool| tool["name"] == name);
+            tool.is_some_and(|it| it["inputSchema"]["properties"]["on"].is_object())
+        };
+        let theirs = list(Arc::clone(&db), Some(host)).await;
+        for name in crate::jake::REACHES {
+            assert!(takes(&his, name) && !takes(&theirs, name), "{name}");
+        }
+        assert!(takes(&his, "noyce_app") && takes(&his, "noyce_chat"));
+        let far = json!({"kind": "agents", "on": "my laptop"});
+        let far = call_tool(&db, "noyce_targets", &far, Some("jakes"), &|| None).await;
+        assert!(far.to_string().contains("Noyce is not running"), "{far}");
         // What is not on his list does not run when he calls it anyway.
         let args = json!({"action": "pane_open", "pane": "terminal"});
         let refused = call_tool(&db, "noyce_workspace", &args, Some("jakes"), &|| None).await;

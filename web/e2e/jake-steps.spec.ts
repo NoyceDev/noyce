@@ -140,3 +140,27 @@ test('a slow line is not asked again before it answered', async ({ page }) => {
   await page.waitForTimeout(7000);
   expect(most).toBeLessThan(3);
 });
+
+test('a chat on another computer opens from his message, over the line to that computer', async ({ page }) => {
+  const at = new Date().toISOString();
+  const asked: Record<string, unknown>[] = [];
+  await page.route('**/api/v1/command', async (route) => {
+    const request = route.request().postDataJSON() as { type?: string; op?: string; request?: Record<string, unknown> };
+    if (request.type !== 'jake') return route.fallback();
+    if (request.op === 'step_chat') {
+      asked.push(request);
+      const row = { id: 'codex:oven', agent: 'codex', title: 'Oven plan', project_name: 'bakery', state: 'idle', started_at: at, last_event_at: at, managed: true, hosted_id: 'run-9' };
+      const events = [{ event_id: 'a', role: 'assistant', content: 'Two more asked.', tool_name: null, created_at: at, turn_index: 1, status: null }];
+      const reply = request.request!.type === 'sessions' ? { type: 'sessions', sessions: [row] } : request.request!.type === 'chat' ? { type: 'chat', session_id: 'codex:oven', events } : null;
+      return route.fulfill({ json: reply ? { type: 'jake', reply } : { type: 'error', message: 'Not here.' } });
+    }
+    const reply = await route.fetch();
+    const state = await reply.json();
+    state.messages?.push({ id: 'news-900', mine: false, text: 'Done: Oven plan.', at, about: 'sent', task_id: null, chat_id: 'codex:oven', chat_on: 'mini', error: null, reply_to: null, reactions: [], starred: false, several: false });
+    return route.fulfill({ response: reply, json: state });
+  });
+  await open(page);
+  await page.getByRole('button', { name: 'Open its chat' }).last().click();
+  await expect(page.getByText('Two more asked.')).toBeVisible();
+  expect(asked[0]).toMatchObject({ machine: 'mini', chat: 'codex:oven' });
+});

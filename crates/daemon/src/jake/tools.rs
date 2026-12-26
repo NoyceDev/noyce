@@ -128,7 +128,6 @@ pub(crate) fn needs(tool: &str) -> bool {
             | "noyce_automation"
             | "noyce_quota_status"
             | "noyce_targets"
-            | "noyce_session_status"
             | "noyce_pr_status"
             | "noyce_running"
     ) || only_his(tool)
@@ -180,10 +179,10 @@ pub(super) async fn run(
         remembering(db, args, his, folder, agent).await?
     } else if tool == TELL {
         tell(db, host, launch.is_some(), args).await?
-    } else if his && tool == "noyce_chat" {
-        Box::pin(super::chats::work(db, host, args)).await?
-    } else if his && tool == "noyce_app" {
-        Box::pin(super::app::work(db, host, args)).await?
+    } else if his
+        && (matches!(tool, "noyce_chat" | "noyce_app") || super::across::REACHES.contains(&tool))
+    {
+        Box::pin(super::across::run(db, host, tool, args)).await?
     } else if his && !matches!(tool, "noyce_jake" | "noyce_steps") {
         super::desk::work(db, tool, args).await?
     } else if his {
@@ -195,7 +194,13 @@ pub(super) async fn run(
     let mut names: Vec<String> = machines.into_iter().map(|it| it.name).collect();
     names.push(crate::bot_lease::machine_name());
     let mut answer = redact_chat_content_but(&answer, &names);
-    if let Some((end, _)) = answer.char_indices().nth(MAX_ANSWER) {
+    // As long as on the computer he is on.
+    let most = if super::across::REACHES.contains(&tool) {
+        MAX_ANSWER * 10
+    } else {
+        MAX_ANSWER
+    };
+    if let Some((end, _)) = answer.char_indices().nth(most) {
         answer.truncate(end);
         answer.push_str("\n(There is more.)");
     }
@@ -603,7 +608,7 @@ pub(super) fn project_anywhere(
         return found;
     }
     Err(format!(
-        "{why}. One that is only on another computer is known here a few minutes after it was used there, if it has a Git address. Without one, you have to be on that computer to work on it."
+        "{why}. One that is only on another computer is known here a few minutes after it was used there, if it has a Git address. Without one, open a chat there: noyce_chat open, with on."
     ))
 }
 

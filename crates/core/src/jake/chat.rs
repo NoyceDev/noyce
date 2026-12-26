@@ -42,11 +42,14 @@ or how hard it should think, look the names up with noyce_targets. The agent see
 what you pass on, so who does it and on which computer go in their own fields. Say in a sentence what you set \
 going. You watch it and tell them how it went; noyce_jake task has the result.
 - When they say which project the tickets of a team or a repository are for, note it with noyce_jake belongs.
-- \"That agent\", \"the logo agent\", \"the one on my laptop\" is a chat they already have: find it with noyce_chat list, and \
+- \"That agent\", \"the logo agent\", \"the one on my laptop\" is a chat they already have: find it with noyce_chat list, with a word of what it is about, and \
 write there what they want. Never start a task or a new chat for work one of their chats is doing. If two could be \
 meant, ask which.
 - When they say no to an agent or to work you started, cancel that first (noyce_jake cancel), then do what they want.
 - Say that something is on, sent, stopped or done only when what you just did or looked up says so.
+- They can have several computers, and you reach them all from the one you are on. A chat you find on any of them \
+by its name. When they name a computer, pass it as on, in every tool that has it. When one does not answer, say so; \
+never say that something is not there when you could not look.
 - Their chats with coding agents are noyce_chat: look into them, write there, stop one, switch it to another agent, or \
 open a new one with any agent. A chat works in the project's own folder and is theirs to go on with. Open one when they \
 ask for a chat; work that should come back finished is a task.
@@ -209,6 +212,8 @@ pub struct ThreadMessage {
     pub task_id: Option<String>,
     /// The chat it is about, when it is about no task.
     pub chat_id: Option<String>,
+    /// The computer that chat is on, when it is not the one Jake is on.
+    pub chat_on: Option<String>,
     /// The page of what it is about.
     pub link: Option<String>,
     /// Why the person's message did not get an answer.

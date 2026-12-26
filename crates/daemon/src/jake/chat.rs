@@ -1049,6 +1049,7 @@ pub(super) fn news_messages(news: Vec<BriefItemRow>) -> Vec<ThreadMessage> {
                 text,
                 task_id: None,
                 chat_id: None,
+                chat_on: None,
                 link: None,
                 several: true,
                 ..first
@@ -1065,6 +1066,9 @@ pub(super) fn place(event: &JakeEvent) -> Option<&str> {
 }
 
 fn news_message(it: BriefItemRow) -> ThreadMessage {
+    let chat = super::chats::chat_of(&it.event.external_id);
+    let chat = chat.map(|(id, on)| (id.to_owned(), on.map(str::to_owned)));
+    let (chat_id, chat_on) = chat.unzip();
     ThreadMessage {
         id: format!("news-{}", it.id),
         mine: false,
@@ -1076,7 +1080,8 @@ fn news_message(it: BriefItemRow) -> ThreadMessage {
         },
         at: it.created_at,
         about: Some(it.kind.as_str().to_owned()),
-        chat_id: super::chats::chat_of(&it.event.external_id),
+        chat_id,
+        chat_on: chat_on.flatten(),
         link: it.event.url,
         task_id: it.task_id,
         ..ThreadMessage::default()

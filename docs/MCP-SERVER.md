@@ -123,14 +123,20 @@ The server exposes the Noyce tools below, plus one typed tool for each connected
   a check that wanted changes twice; `hand` gives a step to somebody else the user named. No field
   sets permissions: a step gets what Jake's steps may do on the computer it runs on, never Skip all.
 - `noyce_chat`: Only in the chat that speaks as Jake: `list`, `read`, `open`, `write`, `stop` and
-  `switch` for the user's chats, with every agent. `open` takes the project, the agent and, when the
-  user names one, the computer or WSL (`on`). An agent it starts or wakes never gets Skip all
-  permissions, and it does not write to a chat that has them.
+  `switch` for the user's chats, with every agent, on every computer that reads Jake. `list` covers
+  all of them, finds a chat by its title, project or folder, or else by what was said in it, and
+  names a computer that did not answer. `on` keeps a call to one computer or WSL; `open` needs it for
+  another computer. An agent it starts or wakes never gets Skip all permissions, and it writes to a
+  chat that has them only after the user said yes for that chat.
 - `noyce_app`: Only in the chat that speaks as Jake: runs a command of the app (`command`, and its
   fields in `with`; `help` lists them), such as making a folder, cloning a repository, git and
-  worktree actions, and renaming or archiving a chat. Pushing, opening, readying or merging a pull
+  worktree actions, and renaming or archiving a chat. `on` runs it on another of the user's computers,
+  and a chat named in `with` is found on whichever has it. Pushing, opening, readying or merging a pull
   request, throwing changes away and deleting a chat ask the user first, every time. Permissions,
   sign-ins and terminals are not among them.
+- In that chat `noyce_running`, `noyce_targets`, `noyce_quota_status`, `noyce_pr_status` and
+  `noyce_automation` take `on` too. The other computer does the work itself with what it allows; what
+  needs a yes is asked in Jake's conversation. Both need Remote on.
 - `noyce_calendar`, `noyce_mail`: Only in the chat that speaks as Jake: the calendars and mailboxes the
   user connected in Settings > Jake. Reading leaves no trace. An event or a mail is written down
   and waits for the user's yes; a mail always does.

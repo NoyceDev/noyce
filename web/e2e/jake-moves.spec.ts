@@ -8,6 +8,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { expect, test } from '@playwright/test';
 import { binaryPath } from './daemon';
 import { type Account, OWNER, startAccount } from './jake-account';
@@ -74,6 +75,12 @@ class Computer {
   async say(what: string) {
     const said = await this.jake('say', { id: what.replaceAll(' ', '-'), text: `This is ${what}.` });
     expect(said.type, JSON.stringify(said)).not.toBe('error');
+  }
+  /** Turns Remote on, as Settings does. */
+  async remote() {
+    const reply = await fetch(`${this.base}/api/v1/remote/devices`, { method: 'POST', headers: { Authorization: `Bearer ${this.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'enable_account_access', remote_access_confirmed: true }) });
+    expect(await reply.json()).toMatchObject({ account_access: true });
+    expect(await this.ask({ type: 'remote_toggle_set', enabled: true, auto_on_lock: false })).toMatchObject({ enabled: true });
   }
   /** How often it knows a message. */
   async knows(id: string) { return ((await this.jake('thread')).messages ?? []).filter((it) => it.text === `This is ${id}.`).length; }
@@ -266,5 +273,66 @@ test('what the person wrote arrives once, although a device was removed while it
     await wait(12_000);
     expect([await one.knows('in the account'), await one.knows('kept there')]).toEqual([1, 1]);
     expect(account.sql('select count(*) from public.noyce_jake_inbox where taken_at is null;')).toBe('0');
+  } finally { await clean(); }
+});
+
+test('he finds a chat on the other computer, does what was asked there, and brings its answer from wherever he is', async () => {
+  test.setTimeout(240_000);
+  const { one, two, clean } = await together();
+  const write = (it: Computer, run: (db: DatabaseSync) => void) => {
+    const db = new DatabaseSync(path.join(it.home, 'state.db'));
+    try { db.exec('PRAGMA busy_timeout = 10000'); run(db); } finally { db.close(); }
+  };
+  const at = (seconds: number) => new Date(Date.now() + seconds * 1_000).toISOString();
+  const says = (it: Computer, id: string, title: string, text: string, when: string) => write(it, (db) => {
+    db.prepare("INSERT OR IGNORE INTO project(id, canonical_key, repo_root, name) VALUES ('bakery', 'bakery', '/work/bakery', 'bakery')").run();
+    db.prepare("INSERT INTO session(id, agent, surface, project_id, title, state, started_at, last_event_at) VALUES (?, 'codex', 'cli', 'bakery', ?, 'idle', ?, ?) ON CONFLICT(id) DO UPDATE SET last_event_at = excluded.last_event_at").run(id, title, when, when);
+    db.prepare("INSERT INTO chat_event(event_id, session_id, turn_index, role, content, created_at) VALUES (?, ?, ?, 'assistant', ?, ?)").run(`${id}-${when}`, id, Date.parse(when), text, when);
+  });
+  try {
+    says(two, 'codex:oven', 'Oven plan', 'Compare the sourdough suppliers.', at(-60));
+    says(two, 'codex:shelf', 'Shelf plan', 'Two shelves.', at(-50));
+    write(one, (db) => db.prepare("INSERT INTO jake_session(run_id, kind, agent, started_at) VALUES ('his', 'chat', 'codex', ?)").run(at(0)));
+    const uses = async (tool: string, args: Record<string, unknown>) => {
+      const reply = await one.ask({ type: 'jake_agent', session_id: 'his', tool, args }) as Reply & { text?: string };
+      return reply.text ?? `error: ${reply.message}`;
+    };
+    const { list } = (await one.jake('state')).machines! as { list: { id: string; name: string }[] };
+    const there = list[1]!;
+    // Without Remote there is no line between them, and he says so.
+    expect(await uses('noyce_chat', { op: 'list', text: 'oven' })).toContain(`cannot reach ${there.name} directly. Turn on Remote on both.`);
+    for (const it of [one, two]) await it.remote();
+    const line = await seconds('a line to the other computer', async () => !(await uses('noyce_chat', { op: 'list', text: 'oven' })).includes('missing in this list'), 60);
+    test.info().annotations.push({ type: 'a line', description: `${line.toFixed(1)} s` });
+    // By name, and by what was said in it.
+    for (const text of ['oven', 'sourdough']) {
+      const found = await uses('noyce_chat', { op: 'list', text });
+      expect(found).toContain('codex:oven');
+      expect(found).toContain(`runs on ${there.name}`);
+      expect(found).not.toContain('Shelf plan');
+    }
+    expect(await uses('noyce_chat', { op: 'read', chat: 'Oven plan' })).toContain('Compare the sourdough suppliers.');
+    expect(await uses('noyce_app', { command: 'chat_presentation', with: { session_id: 'Shelf plan', action: 'rename', title: 'Two shelves' } })).not.toContain('error');
+    expect(await uses('noyce_chat', { op: 'list', on: there.name })).toContain('Two shelves');
+    expect(await uses('noyce_running', { on: there.name })).not.toContain('error');
+
+    // An answer to come, as he leaves it when he wrote there.
+    const waits = (it: Computer, chat: string, title: string) => write(it, (db) => {
+      const { lastInsertRowid: id } = db.prepare("INSERT INTO jake_event(source, kind, external_id, title, labels_json, payload_redacted, updated_at, seen_at) VALUES ('local', 'approval_waiting', ?, ?, '[]', 'Codex', ?, ?)").run(`chat:${chat}?on=${there.id}`, title, at(0), at(0));
+      db.prepare("INSERT INTO jake_brief_item(event_id, kind, created_at) VALUES (?, 'working', ?)").run(id, at(0));
+    });
+    const told = async (it: Computer, text: string) => ((await it.jake('thread')).messages ?? []).filter((m) => m.text === text).length;
+    waits(one, 'codex:oven', 'Oven plan');
+    says(two, 'codex:oven', 'Oven plan', 'Two more compared.', at(1));
+    await seconds('the answer from the other computer', async () => await told(one, 'Done: Oven plan.\n\nTwo more compared.') === 1, 30);
+    // He moves to the computer the chat is on, and still knows whose answer he waits for.
+    waits(one, 'codex:shelf', 'Two shelves');
+    await one.say('last');
+    await seconds('the last word to be on the other computer', async () => await two.knows('last') === 1, 15);
+    await one.end('SIGTERM');
+    await seconds('him to be on the other computer', () => two.has(), 30);
+    says(two, 'codex:shelf', 'Two shelves', 'Three now.', at(1));
+    await seconds('the answer where he is now', async () => await told(two, 'Done: Two shelves.\n\nThree now.') === 1, 30);
+    expect(await told(two, 'Done: Oven plan.\n\nTwo more compared.')).toBe(1);
   } finally { await clean(); }
 });

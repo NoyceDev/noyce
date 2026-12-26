@@ -168,6 +168,11 @@ async fn answer(
             return Ok(json!({"type": "jake"}));
         }
         "step_chat" => {
+            // A chat of the person's on one of his computers, or the one of a step.
+            if let Some((on, chat)) = word("machine").zip(word("chat")) {
+                let asked = request["request"].clone();
+                return super::across::screen(db, on, chat, asked, phone).await;
+            }
             let step = word("step").ok_or("Say which step.")?;
             let reach = super::hop::reach(db);
             let asked = request["request"].clone();

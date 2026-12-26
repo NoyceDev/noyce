@@ -9,10 +9,13 @@
 
 ### Improvements
 
+- Jake works with the chats on all your computers, not only on the one he is on. He finds one by its name, its project or what was said in it, reads it, writes there, opens and stops chats, and brings the answer back. Name a computer and he does the rest of Noyce there too. A computer that does not answer he names, instead of saying that a chat does not exist. Both computers need Remote on and this version.
 - Agents reach for Noyce's tools by themselves more often. They are now told when each one fits, such as the browser for checking a page or your limits before long work, so you do not have to name them.
 
 ### Fixes
 
+- "My laptop" no longer means the server Jake happens to be on.
+- "Open its chat" under Jake's message opens a chat on another computer, on the desktop and on the phone.
 - An agent keeps your browser, with your tabs and sign-ins, while you look at another chat or minimize Noyce. Before, it was given a hidden, empty browser without a word. When it does work in the hidden one, because no Noyce window is open, it is told so.
 - A page that reloads itself on the first visit, as Reddit does, no longer counts as "did not load" when an agent opens it.
 - A GitHub command line tool that hangs no longer keeps every bot at "Starting" for two minutes.

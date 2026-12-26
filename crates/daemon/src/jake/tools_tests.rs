@@ -125,7 +125,7 @@ async fn he_uses_the_chats_of_the_person_and_tells_what_came_back() {
     let open = json!({"op":"open","project":"shop","text":"Look at it"});
     assert!(chat(open).await.unwrap_err().contains("Pass agent"));
 
-    super::chats::follow(&db, "codex:cart", "Empty carts", "Codex")
+    super::chats::follow(&db, "codex:cart", None, "Empty carts", "Codex")
         .await
         .unwrap();
     let news = async || {
@@ -196,7 +196,7 @@ async fn he_writes_in_a_chat_with_full_access_after_one_yes_that_can_be_taken_ba
     }
     let chat = json!({"id":"claude-code:release","title":"2.6.0"});
     let may = async || {
-        let mut asked = None;
+        let mut asked = super::across::Asking::default();
         super::chats::may_write(&db, "his-write", &chat, "Is it done?", &mut asked).await
     };
     let decided = async |decision| {
