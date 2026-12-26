@@ -281,6 +281,74 @@ test('a page that reloads itself while an agent opens it counts as open', async 
   await expect(page.getByRole('region', { name: 'Browser preview' }).getByText(/did not load/)).toHaveCount(0);
 });
 
+test('an agent keeps its browser while the person is somewhere else, and the chat shows it again', async ({ page, openApp, daemon }) => {
+  await prepareBrowser(page);
+  await page.addInitScript(() => {
+    const seen: string[] = [];
+    const bridge = (window as unknown as { noyceDesktop: { browser: Record<string, (...args: never[]) => Promise<unknown>> } }).noyceDesktop.browser;
+    for (const name of ['open', 'close'] as const) {
+      const real = bridge[name];
+      bridge[name] = async (...args) => { seen.push(name); return real(...args); };
+    }
+    Object.assign(window, { __browserSeen: seen });
+  });
+  const seen = () => page.evaluate(() => (window as unknown as { __browserSeen: string[] }).__browserSeen.join(' '));
+  await openApp();
+  const poll = page.waitForRequest((request) => request.method() === 'POST'
+    && request.url().endsWith('/api/v1/command') && request.postDataJSON().type === 'browser_poll');
+  await page.locator('.chat-row').first().click();
+  const sessionId = (await poll).postDataJSON().session_id;
+  const chatUrl = page.url();
+  const agent = (action: object) => page.request.post(`${daemon.base}/api/v1/command`, {
+    headers: { Authorization: `Bearer ${daemon.token}` },
+    data: { type: 'browser_agent', session_id: sessionId, ...action },
+  }).then((response) => response.json());
+
+  // Never opened a browser here, and the person is on Home: the agent still gets the person's own.
+  await page.evaluate(() => { window.location.hash = '#/home'; });
+  await expect(page.locator('.composer-chat, [data-pane="chat"]')).toHaveCount(0);
+  const opened = await agent({ action: 'open', url: 'http://localhost:4175/demo' });
+  expect(opened).toMatchObject({ type: 'browser_agent', result: { url: 'http://localhost:4175/demo' } });
+  expect(opened.result.browser).toBeUndefined();
+  const tab = opened.result.tab_id;
+  expect(await browserShown(page)).toBe(false);
+
+  // Into the chat and out again: the same tab, the same page, never closed or loaded anew.
+  await page.evaluate((url) => { window.location.href = url; }, chatUrl);
+  const address = page.getByRole('region', { name: 'Browser preview' }).getByRole('textbox', { name: 'Address or search' });
+  await expect(address).toHaveValue('http://localhost:4175/demo');
+  await expect.poll(() => browserShown(page)).toBe(true);
+  await page.evaluate(() => { window.location.hash = '#/home'; });
+  const listed = await agent({ action: 'list' });
+  expect(listed.result.tabs).toContainEqual(expect.objectContaining({ id: tab }));
+  expect(await agent({ action: 'text', tab_id: tab })).toMatchObject({ type: 'browser_agent' });
+  // Longer than a page waits for its next pane.
+  await page.waitForTimeout(3500);
+  expect((await seen()).split(' ').filter((name) => name === 'open')).toHaveLength(1);
+  expect(await seen()).not.toContain('close');
+});
+
+test('a minimized window still takes what an agent asks of the browser', async ({ page, openApp, daemon }) => {
+  await prepareBrowser(page);
+  await openApp();
+  const poll = page.waitForRequest((request) => request.method() === 'POST'
+    && request.url().endsWith('/api/v1/command') && request.postDataJSON().type === 'browser_poll');
+  await page.locator('.chat-row').first().click();
+  const sessionId = (await poll).postDataJSON().session_id;
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { get: () => true, configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.waitForTimeout(1000);
+  const reply = await page.request.post(`${daemon.base}/api/v1/command`, {
+    headers: { Authorization: `Bearer ${daemon.token}` },
+    data: { type: 'browser_agent', session_id: sessionId, action: 'open', url: 'http://localhost:4175/demo' },
+  });
+  const { result } = await reply.json();
+  expect(result).toMatchObject({ url: 'http://localhost:4175/demo' });
+  expect(result.browser).toBeUndefined();
+});
+
 test('the New tab button sits right after the last tab and stays in view when the tabs overflow', async ({ page, openApp }) => {
   await prepareBrowser(page);
   await openApp();

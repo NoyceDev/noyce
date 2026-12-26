@@ -5337,3 +5337,5 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
 .keys-warn { color: var(--warn); }
 @media (pointer: coarse) { .keys-controls .btn { min-height: 44px; min-width: 44px; } }
 @media (max-width: 760px) { .palette-keys { display: none; } }
+/* The browser of a chat that is not on screen, for its agent. */
+.kept-browser { position: fixed; left: -4000px; top: 0; width: 1280px; height: 860px; visibility: hidden; pointer-events: none; }

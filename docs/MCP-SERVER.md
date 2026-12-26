@@ -72,10 +72,12 @@ The server exposes the Noyce tools below, plus one typed tool for each connected
   whether or not the pane is on screen, and while it runs in a chat the user is not looking
   at, the app says so and offers to open that chat. Click and type actions follow
   Settings > Agents > Let agents control the browser pane (on by default), and a request
-  waits up to 30 seconds once claimed by Noyce Desktop. If no Desktop pane claims the
-  request within 1.5 seconds (such as on Phone, background bots, or headless hosts), Noyce
-  falls back to an isolated per-profile headless Chromium worker (`NOYCE_HEADLESS_BROWSER=0`
-  disables fallback). Browser cookies and storage are isolated per profile in both Desktop
+  waits up to 30 seconds once claimed by Noyce Desktop. The chat does not have to be on
+  screen: an open Noyce Desktop window keeps its browser for ten minutes after the agent last
+  used it, and has 5 seconds to take a request. Without such a window (Phone only, background
+  bots, headless hosts) Noyce falls back after 1.5 seconds to an isolated per-profile headless
+  Chromium worker, and the result says so in `browser` (`NOYCE_HEADLESS_BROWSER=0` disables
+  the fallback). Browser cookies and storage are isolated per profile in both Desktop
   (`persist:noyce-profile-<id>`) and headless mode (`<NOYCE_HOME>/profiles/<id>/browser-data`).
 - `noyce_session_status`: Lists active and recent sessions: `session_id`, `agent`, `model`,
   `state`, `title`, and the API-equivalent `cost_usd` with its `cost_basis` trust label.

@@ -64,7 +64,8 @@ import {
 } from '../ui/workspace-layout';
 import { registerLinkHost } from '../ui/links';
 import { isPaneAgentRequest, observePanes, planSplit, resolveAgentPane, type PaneAgentRequest } from '../ui/pane-agent';
-import { BrowserPane, desktopBrowser, useBrowserStatus, type BrowserReply, type BrowserRequest } from '../ui/BrowserPane';
+import { BrowserPane, desktopBrowser, useBrowserStatus, type BrowserReply } from '../ui/BrowserPane';
+import { agentUsedBrowser, useAgentRequests, workspaceResourcesKey } from '../ui/agent-browser';
 import { DevicePane } from '../ui/DevicePane';
 import { ANNOTATE_TOGGLE, notesLabel } from '../ui/annotate';
 import { allowedBrowserUrl, hideBrowserView, showBrowserView, type BrowserView } from '../ui/browser-tabs.mjs';
@@ -1566,7 +1567,6 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   const [terminal, setTerminalKind] = useState<null | 'agent'>(chat.agent === 'generic-cli' ? 'agent' : null);
   // A closed browser pane stays in this list, hidden, so reopening it brings its tabs back.
   const [browserViews, setBrowserViews] = useState<BrowserView[]>([]);
-  const [browserAgent, setBrowserAgent] = useState<BrowserRequest | null>(null);
   const [terminalViews, setTerminalViews] = useState<{ id: string; chat: ChatT; workspace: boolean }[]>([]);
   const [agentChoices, setAgentChoices] = useState<ChatT[]>([]);
   const [models, setModels] = useState<Model[]>([]);
@@ -1788,7 +1788,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
       })
       .finally(() => { shellOpening.current = false; });
   };
-  const resourceKey = `noyce-workspace-resources:${chat.id}`;
+  const resourceKey = workspaceResourcesKey(chat.id);
   const [restoringResources, setRestoringResources] = useState(true);
   useEffect(() => {
     let alive = true;
@@ -1914,30 +1914,13 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   // Web links anywhere in the console open in this chat's Browser pane (desktop app only).
   useEffect(() => registerLinkHost((url) => revealBrowser.current(url)), []);
   const browserSession = chat.hostedId || chat.id;
-  useEffect(() => {
-    if (restoringResources || source.kind !== 'local' || !desktopBrowser()) return;
-    let alive = true;
-    let timer = 0;
-    const poll = async () => {
-      if (document.hidden) {
-        timer = window.setTimeout(poll, 500);
-        return;
-      }
-      try {
-        const reply = await source.command({ type: 'browser_poll', session_id: browserSession }, 'browser_poll', 3000);
-        if (!alive) return;
-        const queued = reply.request as BrowserRequest | PaneAgentRequest | null;
-        // Pane actions are answered here and never take over the browser pane.
-        if (isPaneAgentRequest(queued)) { void paneAgent.current(queued); return void (timer = window.setTimeout(poll, 500)); }
-        const pending = queued as BrowserRequest | null;
-        if (pending) revealBrowser.current();
-        setBrowserAgent((current) => pending ?? (current?.id === reply.active_id ? current : null));
-      } catch { /* Keep browsing while the daemon reconnects. */ }
-      if (alive) timer = window.setTimeout(poll, 500);
-    };
-    timer = window.setTimeout(poll, 500);
-    return () => { alive = false; clearTimeout(timer); };
-  }, [source, browserSession, restoringResources]);
+  const { agent: browserAgent, reply: replyToBrowserAgent } = useAgentRequests(source, browserSession, !restoringResources && source.kind === 'local' && Boolean(desktopBrowser()), (request) => {
+    // Pane actions are answered here and never take over the browser pane.
+    if (isPaneAgentRequest(request)) { void paneAgent.current(request); return true; }
+    agentUsedBrowser(chat.id);
+    revealBrowser.current();
+    return false;
+  }, () => setToast('Could not return the agent action because its request expired or the daemon is offline. Request it again in this chat.'));
   // noyce_workspace: report, open and resize panes for an agent. It never closes a pane or
   // resets the layout, and it answers with the layout read back from the window.
   const workspaceRoot = useRef<HTMLDivElement | null>(null);
@@ -2002,11 +1985,6 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   paneAgent.current = async (request: PaneAgentRequest) => {
     const reply = await runPaneAgent(request);
     void source.command({ type: 'browser_reply', session_id: browserSession, id: request.id, ...reply }, 'browser_reply', 3000).catch(() => undefined);
-  };
-  const replyToBrowserAgent = (id: string, reply: BrowserReply) => {
-    setBrowserAgent((current) => current?.id === id ? null : current);
-    void source.command({ type: 'browser_reply', session_id: browserSession, id, ...reply }, 'browser_reply', 3000)
-      .catch(() => setToast('Could not return the agent action because its request expired or the daemon is offline. Request it again in this chat.'));
   };
   const remoteChat = isRemoteChat(chat);
   // The machine's own name (Settings > Machines), not its ssh host alias.

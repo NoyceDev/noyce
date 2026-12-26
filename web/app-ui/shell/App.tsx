@@ -30,6 +30,7 @@ import { drafts } from '../ui/drafts';
 import { draftFor, startText, type PullRequest } from '../data/pull-requests';
 import { seedComposer } from './Composer';
 import { BrowserPane, desktopBrowser } from '../ui/BrowserPane';
+import { AgentBrowsers, type BrowserJob, useBrowserJobs } from '../ui/AgentBrowsers';
 import { OPEN_SPOTIFY_PANE, useSpotify } from '../ui/useSpotify';
 import { playOnThisComputer } from '../ui/spotify';
 import { syncNativeBars } from '../../lib/theme';
@@ -255,27 +256,10 @@ function hashGo(view: string, id?: string) {
  * not looking at, and takes them there to watch or stop it. The action runs whether or not its
  * pane is on screen; this replaced a full-width banner that pushed every pane down.
  */
-function BrowserUseChip({ source, chats, activeChat, onOpen }: { source: Source; chats: ChatItem[] | null; activeChat: string | null; onOpen: (id: string) => void }) {
-  const [busy, setBusy] = useState<{ session_id: string; action?: string }[]>([]);
-  useEffect(() => {
-    if (source.kind !== 'local' || !desktopBrowser()) return;
-    let live = true;
-    let inFlight = false;
-    const load = () => {
-      if (inFlight || document.hidden) return;
-      inFlight = true;
-      source.command({ type: 'browser_waiting' }, 'browser_waiting', 3000)
-        .then((reply) => { if (live) setBusy(Array.isArray(reply.waiting) ? reply.waiting as { session_id: string }[] : []); })
-        .catch(() => { /* The pane keeps working while the daemon reconnects. */ })
-        .finally(() => { inFlight = false; });
-    };
-    load();
-    const timer = window.setInterval(load, 2000);
-    return () => { live = false; window.clearInterval(timer); };
-  }, [source]);
+function BrowserUseChip({ jobs, chats, activeChat, onOpen }: { jobs: BrowserJob[]; chats: ChatItem[] | null; activeChat: string | null; onOpen: (id: string) => void }) {
   // The chat being looked at shows the agent on its own pane already, under any of its ids.
   const active = chats?.find((chat) => chat.id === activeChat);
-  const elsewhere = busy.filter((job) => job.session_id !== activeChat && job.session_id !== active?.hostedId);
+  const elsewhere = jobs.filter((job) => job.session_id !== activeChat && job.session_id !== active?.hostedId);
   if (!elsewhere.length) return null;
   const first = elsewhere[0];
   const chat = chats?.find((c) => c.id === first.session_id || c.hostedId === first.session_id);
@@ -915,6 +899,7 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chats, link, hisChats.current]);
   const jakeMood = moodOfAll(jake.state, chats);
+  const browserJobs = useBrowserJobs(source, link === 'ready');
   usePhoneStatus(source, ownChats, jake.state);
   useWidgets(source, ownChats, jake.state);
   const found = route.chatId ? (chats || []).flatMap((c) => [c, ...c.subagents]).find((c) => chatMatches(c, route.chatId!)) : null;
@@ -1307,8 +1292,9 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
           </>
         )}
       </div>
+      <AgentBrowsers source={source} chats={chats} activeChat={route.view === 'chat' ? route.chatId || null : null} jobs={browserJobs} />
       <StatusBar source={source} spotify={spotify} limits={limits} origin={openChatOrigin} onOpenInsights={() => { setSettingsOpen(false); go('insights'); }} onReport={() => openSettings('Report a problem')}
-        extra={link === 'ready' ? <BrowserUseChip source={source} chats={chats} activeChat={route.chatId} onOpen={(id) => go('chat', id)} /> : null} />
+        extra={link === 'ready' ? <BrowserUseChip jobs={browserJobs} chats={chats} activeChat={route.chatId} onOpen={(id) => go('chat', id)} /> : null} />
 
       {/* Inside a chat the phone gives the tabs' height to the conversation; Show sidebar brings them back. */}
       <nav className="tabs" aria-label="Main" data-in-chat={route.view === 'chat' && !sidebarOpen && !settingsOpen ? 'true' : undefined}>

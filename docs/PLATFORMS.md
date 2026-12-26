@@ -232,7 +232,7 @@ Stop is offered for a container only while it runs and only when its Compose, De
 
 ## Browser pane and headless Playwright fallback
 
-- **Desktop & headless parity (Windows, macOS, Linux):** Noyce Desktop isolates browser cookies and site storage per unified profile via Electron `persist:noyce-profile-<id>` partitions. When no Desktop chat pane claims an agent `browser_agent` action within 1.5 seconds (for example on Remote/Phone, CLI `noyce browser`, or background bots), the daemon runs the request via Node + Playwright headless Chromium (`<NOYCE_HOME>/profiles/<id>/browser-data/`), supporting all 12 actions plus console error and failed fetch/XHR logging. Sets `NOYCE_HEADLESS_BROWSER=0` to require a visible Desktop pane, or `NOYCE_HEADLESS=1` to skip waiting for Desktop. Requires Node plus Playwright/Chromium (falls back to system Chrome or Edge when `playwright-core` is present).
+- **Desktop & headless parity (Windows, macOS, Linux):** Noyce Desktop isolates browser cookies and site storage per unified profile via Electron `persist:noyce-profile-<id>` partitions. When no Noyce Desktop window takes an agent `browser_agent` action (within 5 seconds while one is open, else 1.5; for example on Remote/Phone, CLI `noyce browser`, or background bots), the daemon runs the request via Node + Playwright headless Chromium (`<NOYCE_HOME>/profiles/<id>/browser-data/`), supporting all 12 actions plus console error and failed fetch/XHR logging. Sets `NOYCE_HEADLESS_BROWSER=0` to require a visible Desktop pane, or `NOYCE_HEADLESS=1` to skip waiting for Desktop. Requires Node plus Playwright/Chromium (falls back to system Chrome or Edge when `playwright-core` is present).
 
 ## Headless Linux / BYOVM
 

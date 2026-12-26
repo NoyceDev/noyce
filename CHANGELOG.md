@@ -13,6 +13,9 @@
 
 ### Fixes
 
+- An agent keeps your browser, with your tabs and sign-ins, while you look at another chat or minimize Noyce. Before, it was given a hidden, empty browser without a word. When it does work in the hidden one, because no Noyce window is open, it is told so.
+- A page that reloads itself on the first visit, as Reddit does, no longer counts as "did not load" when an agent opens it.
+- A GitHub command line tool that hangs no longer keeps every bot at "Starting" for two minutes.
 - A computer that is closed in the second after another one was added now hands Jake over at once.
 - On a Mac, two worker plans could get the same number, and their workers were then mixed up. Every plan and every profile now gets a number of its own.
 - The open chat in the sidebar has one rounded highlight that includes its menu, and chats no longer stick together.
