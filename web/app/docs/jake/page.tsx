@@ -163,7 +163,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Are my projects ready there?"}</h2>
-        <p>{"The computer he lives on and the next one keep your most recent projects with a remote ready, cloned into Noyce's own folder. Never into a folder of yours, without running setup scripts, at most five, up to 2 GB each and only while the disk has 10 GB left. A project that cannot be prepared is named with the reason. Turn it off in Settings > Jake, where you can also remove the copies. Uncommitted work travels directly between your computers while both are on; if it did not arrive, he says so and asks whether to wait or start again."}</p>
+        <p>{"The computer he lives on and the next one keep your most recent projects with a remote ready, cloned into Noyce's own folder. Never into a folder of yours, without running setup scripts, at most five, up to 2 GB each and only while the disk has 10 GB left. A project that cannot be prepared is named with the reason. Turn it off in Settings > Jake, where you can also remove the copies. Uncommitted work travels directly between your computers while both are on; if it did not arrive, he says so and asks whether to wait or start again. Ask for work on a project that is only on another computer, and he copies it to his own first, then starts. A project without a Git address stays where it is: put Jake on that computer to work on it."}</p>
       </section>
       <section>
         <h2>{"What if I lose a device?"}</h2>
