@@ -232,6 +232,18 @@ fn launched_level(host: &str) -> Option<Level> {
         })
 }
 
+/// Notes in `record` what a host starts with. The first one on a computer starts before the folder
+/// of the sessions is there.
+fn note_start(record: &Path, level: &str) {
+    let written = record
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(record, level));
+    if let Err(error) = written {
+        tracing::warn!(%error, "could not note the trust a host started with");
+    }
+}
+
 /// Second line of a launch record [`unwatched_env`] wrote: nobody was watching that start.
 const UNWATCHED_MARK: &str = "unwatched";
 
@@ -248,9 +260,7 @@ fn launch_level(host: &str, agent: &str, repo: &Path) -> Option<String> {
         return None;
     }
     let level = level_for(repo);
-    if let Err(error) = std::fs::write(launch_record(host), level.as_str()) {
-        tracing::debug!(%error, "could not note the trust a host started with");
-    }
+    note_start(&launch_record(host), level.as_str());
     level.trusted().then(|| level.as_str().to_owned())
 }
 
@@ -272,9 +282,7 @@ pub(crate) fn note_unattended(host: &str, agent: &str, env: &[(String, String)])
         // Read only: nothing it asks for is answered for the person.
         _ => Level::Ask,
     };
-    if let Err(error) = std::fs::write(launch_record(host), level.as_str()) {
-        tracing::debug!(%error, "could not note the trust a host started with");
-    }
+    note_start(&launch_record(host), level.as_str());
 }
 
 tokio::task_local! {
@@ -347,9 +355,7 @@ pub(crate) fn unwatched_env(host: &str, agent: &str, repo: &Path) -> Vec<(String
         level => level,
     };
     let record = format!("{}\n{UNWATCHED_MARK}", level.as_str());
-    if let Err(error) = std::fs::write(launch_record(host), record) {
-        tracing::debug!(%error, "could not note the trust a host started with");
-    }
+    note_start(&launch_record(host), &record);
     if level.trusted() {
         vec![(
             noyce_pty::PROJECT_TRUST_ENV.to_owned(),
@@ -624,7 +630,10 @@ pub(crate) fn started_skipping_all(host: &str) -> bool {
 /// [`started_skipping_all`], also for a chat on an SSH machine: its start is not noted here, so
 /// the level its project has now counts.
 pub(crate) fn skips_all(db: &Database, host: &str, repo: &str) -> bool {
+    // Without a note a running one counts as its project does: rather a question too many.
+    let lost = || launched_level(host).is_none() && noyce_pty::session_file_path(host).exists();
     started_skipping_all(host)
+        || level_for(Path::new(repo)) == Level::SkipAll && lost()
         || repo.starts_with("ssh://")
             && level_for(Path::new(&crate::ssh_remote::trust_folder(db, host, repo)))
                 == Level::SkipAll
@@ -1237,6 +1246,32 @@ mod tests {
         let _ = std::fs::remove_file(launch_record(host));
         assert!(skips_all(&db, "over-ssh", there));
         assert!(!skips_all(&db, "over-ssh", "ssh://me@vm/srv/other"));
+    }
+
+    /// The first chat on a new computer starts before the folder of the sessions is there.
+    #[test]
+    fn what_the_first_chat_started_with_is_noted_too() {
+        let home = tempfile::tempdir().expect("home");
+        let record = home.path().join("sessions").join("first.trust");
+        note_start(&record, "skip_all");
+        let noted = std::fs::read_to_string(&record).expect("noted");
+        assert_eq!(noted, "skip_all");
+    }
+
+    #[tokio::test]
+    async fn a_running_chat_without_a_note_counts_as_its_project_does() {
+        let _turn = SHARED.lock().await;
+        *cache().write().unwrap() = vec![entry("/p/skip-lost", Level::SkipAll)];
+        let sessions = noyce_pty::sessions_dir();
+        std::fs::create_dir_all(&sessions).expect("sessions");
+        let db = Database::open_in_memory().expect("db");
+        let host = "lost-its-note";
+        assert!(!skips_all(&db, host, "/p/skip-lost"), "it does not run");
+        let running = sessions.join(format!("{host}.json"));
+        std::fs::write(&running, "{}").expect("host");
+        assert!(skips_all(&db, host, "/p/skip-lost"));
+        assert!(!skips_all(&db, host, "/p/else"));
+        let _ = std::fs::remove_file(running);
     }
 
     #[tokio::test]

@@ -724,7 +724,7 @@ async fn settings(
         _ => Map::new(),
     };
     let request = if his {
-        let theirs = ["machines", "trusted", "met"];
+        let theirs = ["machines", "trusted", "met", "writes_in"];
         if theirs.iter().any(|it| change.contains_key(*it)) {
             return Err("The person changes that in your settings.".to_owned());
         }
@@ -1018,7 +1018,7 @@ async fn cloned(db: &Arc<Mutex<Database>>, mut reply: Value) -> Result<Value, St
 }
 
 /// Asks the person in their chat with him.
-async fn yes(
+pub(super) async fn yes(
     db: &Arc<Mutex<Database>>,
     host: &str,
     summary: &str,

@@ -263,7 +263,7 @@ fn sent(db: &Database) -> Vec<Sent> {
 }
 
 /// Of the words alone: an agent's transcript may change line ends and spaces.
-fn digest(text: &str) -> String {
+pub(crate) fn digest(text: &str) -> String {
     let words = noyce_core::redact::redact_chat_content(text)
         .split_whitespace()
         .collect::<Vec<_>>()

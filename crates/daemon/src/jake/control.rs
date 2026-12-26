@@ -325,7 +325,16 @@ async fn answer(
                     *slot.ok_or_else(|| format!("Jake has no setting called {key}."))? =
                         value.clone();
                 }
-                *settings = serde_json::from_value(all).map_err(|e| e.to_string())?;
+                let new: JakeSettings = serde_json::from_value(all).map_err(|e| e.to_string())?;
+                // Taken back here, given only on the card he shows for that chat.
+                if !new
+                    .writes_in
+                    .iter()
+                    .all(|it| settings.writes_in.contains(it))
+                {
+                    return Err("Jake asks for that when he wants to write there.".to_owned());
+                }
+                *settings = new;
                 Ok(())
             })?;
             if change.contains_key("mappings") {

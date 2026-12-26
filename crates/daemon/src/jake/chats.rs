@@ -7,9 +7,12 @@ use crate::automation::store;
 use crate::remote::dispatch;
 use chrono::{DateTime, Utc};
 use noyce_core::approval::Approval;
-use noyce_core::jake::{BriefKind, EventKind, EventSource};
+use noyce_core::jake::{BriefKind, EventKind, EventSource, WritesIn};
+use noyce_core::place::Place;
 use noyce_core::redact::redact_chat_content;
+use noyce_core::{ChatEvent, ChatRole};
 use noyce_store::Database;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -52,7 +55,11 @@ pub(super) fn definition() -> Value {
     })
 }
 
-pub(super) async fn work(db: &Arc<Mutex<Database>>, args: &Value) -> Result<String, String> {
+pub(super) async fn work(
+    db: &Arc<Mutex<Database>>,
+    host: &str,
+    args: &Value,
+) -> Result<String, String> {
     match word(args, "op").unwrap_or_default() {
         "list" => list(db, args).await,
         "read" => read(db, args).await,
@@ -60,7 +67,12 @@ pub(super) async fn work(db: &Arc<Mutex<Database>>, args: &Value) -> Result<Stri
         "write" => {
             let text = word(args, "text").ok_or("Pass text: what to write.")?;
             let chat = find(db, args).await?;
-            write(db, &chat, text).await
+            let mut asked = None;
+            let said = write(db, host, &chat, text, &mut asked).await;
+            if let Some(what) = asked {
+                late(db, host, &what, said.as_ref().err().map(String::as_str)).await;
+            }
+            said
         }
         "stop" => {
             let chat = find(db, args).await?;
@@ -159,8 +171,12 @@ async fn list(db: &Arc<Mutex<Database>>, args: &Value) -> Result<String, String>
         return Ok("There is no such chat.".to_owned());
     }
     let zone = store(db, Database::zone).await?;
+    let here = super::spot::own_name(&*db.lock().await);
+    let more = chats.len().saturating_sub(MOST);
+    chats.truncate(MOST);
+    let jobs = jobs(db, &chats).await;
     let mut out = String::new();
-    for it in chats.iter().take(MOST) {
+    for it in &chats {
         let part = |key: &str| it[key].as_str().unwrap_or("unknown").to_owned();
         let at = it["last_event_at"].as_str().unwrap_or_default();
         let at = DateTime::parse_from_rfc3339(at).map_or_else(
@@ -172,23 +188,75 @@ async fn list(db: &Arc<Mutex<Database>>, args: &Value) -> Result<String, String>
         );
         let _ = writeln!(
             out,
-            "- {} (id {}): {}, {}, {}{at}{}",
+            "- {} (id {}): {}, {}{at}, {}",
             name(it),
             part("id"),
             part("project_name"),
             part("agent"),
-            part("state"),
-            if it["remote_exposed"] == true {
-                ", on their phone"
-            } else {
-                ""
-            },
+            standing_of(db, it, &jobs, &here).await,
         );
     }
-    if chats.len() > MOST {
-        let _ = writeln!(out, "{} more.", chats.len() - MOST);
+    if more > 0 {
+        let _ = writeln!(out, "{more} more.");
     }
     Ok(out)
+}
+
+/// What a chat does now and where it runs, for him to read. `machine`: the SSH machine it is on.
+pub(super) fn standing(chat: &Value, jobs: usize, here: &str, machine: Option<&str>) -> String {
+    let state = chat["state"].as_str().unwrap_or("unknown");
+    let mut out = match (state, jobs) {
+        ("idle", 1) => "waits for a job it runs in the background".to_owned(),
+        ("idle", 2..) => format!("waits for {jobs} jobs it runs in the background"),
+        _ => state.to_owned(),
+    };
+    let repo = chat["repo_path"].as_str().unwrap_or_default();
+    let on = if repo.starts_with("ssh://") {
+        machine.unwrap_or("another machine")
+    } else {
+        here
+    };
+    let _ = write!(out, ", runs on {on}");
+    if let Place::Wsl { distro } = Place::of_folder(repo) {
+        let _ = write!(out, " in WSL {distro}");
+    }
+    if chat["remote_exposed"] == true {
+        out.push_str(", can also be opened on their phone");
+    }
+    out
+}
+
+async fn standing_of(
+    db: &Arc<Mutex<Database>>,
+    chat: &Value,
+    jobs: &BTreeMap<String, usize>,
+    here: &str,
+) -> String {
+    let id = chat["id"].as_str().unwrap_or_default();
+    let hosted = chat["hosted_id"].as_str().unwrap_or(id);
+    let machine = crate::running::machine_of(&*db.lock().await, hosted);
+    let jobs = jobs.get(id).copied().unwrap_or_default();
+    standing(chat, jobs, here, machine.as_deref())
+}
+
+/// How many background jobs still run in each of these chats whose turn is over. A log that takes
+/// long to read says nothing this time.
+async fn jobs(db: &Arc<Mutex<Database>>, chats: &[Value]) -> BTreeMap<String, usize> {
+    // An older log says nothing about what runs now.
+    let since = Utc::now() - chrono::Duration::seconds(noyce_core::running::QUIET_LOG_SECS);
+    let lately = |it: &Value| {
+        let at = it["last_event_at"].as_str().unwrap_or_default();
+        DateTime::parse_from_rfc3339(at).is_ok_and(|at| at > since)
+    };
+    let idle = chats
+        .iter()
+        .filter(|it| it["state"] == "idle" && lately(it));
+    let idle: Vec<String> = idle
+        .filter_map(|it| it["id"].as_str().map(str::to_owned))
+        .collect();
+    let read = crate::running::jobs_running(db, idle);
+    let read = tokio::time::timeout(std::time::Duration::from_secs(3), read);
+    read.await.unwrap_or_default()
 }
 
 async fn read(db: &Arc<Mutex<Database>>, args: &Value) -> Result<String, String> {
@@ -220,11 +288,13 @@ async fn read(db: &Arc<Mutex<Database>>, args: &Value) -> Result<String, String>
         lines.push(format!("{who}: {line}"));
     }
     lines.reverse();
+    let here = super::spot::own_name(&*db.lock().await);
+    let jobs = jobs(db, std::slice::from_ref(&chat)).await;
     Ok(format!(
         "{} ({}, {})\n\n{}",
         name(&chat),
         chat["agent"].as_str().unwrap_or("unknown"),
-        chat["state"].as_str().unwrap_or("unknown"),
+        standing_of(db, &chat, &jobs, &here).await,
         if lines.is_empty() {
             "Nothing was said yet.".to_owned()
         } else {
@@ -301,18 +371,66 @@ async fn open(db: &Arc<Mutex<Database>>, args: &Value) -> Result<String, String>
     ))
 }
 
-async fn write(db: &Arc<Mutex<Database>>, chat: &Value, text: &str) -> Result<String, String> {
+/// Whether the person lets him write in this chat, whose agent does everything without asking.
+pub(super) fn writes_in(db: &Database, chat: &Value) -> bool {
+    let known = db.jake_settings().unwrap_or_default().writes_in;
+    known.iter().any(|it| chat["id"] == *it.chat)
+}
+
+/// Asks the person once whether he may write in a chat with full access. He reads mail, tickets
+/// and pages of others, so without their yes nothing of that may reach such an agent.
+pub(super) async fn may_write(
+    db: &Arc<Mutex<Database>>,
+    host: &str,
+    chat: &Value,
+    text: &str,
+    asked: &mut Option<String>,
+) -> Result<(), String> {
+    if writes_in(&*db.lock().await, chat) {
+        return Ok(());
+    }
+    let title = name(chat);
+    let question = format!("Let me write in \u{201c}{title}\u{201d}?");
+    let detail = format!(
+        "{text}\n\nThe agent there does everything without asking. After your yes I can write there on my own. You can take it back in my settings."
+    );
+    super::app::yes(db, host, &question, &detail, asked).await?;
+    super::control::update(&*db.lock().await, |settings| {
+        let id = chat["id"].as_str().unwrap_or_default();
+        settings.writes_in.retain(|it| it.chat != id);
+        settings.writes_in.push(WritesIn {
+            chat: id.to_owned(),
+            title: title.to_owned(),
+            since: Utc::now(),
+        });
+        Ok(())
+    })?;
+    crate::changes::notify(&["jake"], Vec::new());
+    Ok(())
+}
+
+async fn write(
+    db: &Arc<Mutex<Database>>,
+    his: &str,
+    chat: &Value,
+    text: &str,
+    asked: &mut Option<String>,
+) -> Result<String, String> {
     let id = chat["id"].as_str().unwrap_or_default().to_owned();
     let host = chat["hosted_id"].as_str().unwrap_or(&id);
     let repo = chat["repo_path"].as_str().unwrap_or_default();
     if crate::project_trust::skips_all(&*db.lock().await, host, repo) {
-        return Err("The agent in that chat does everything without asking, so only the person writes there. Open a new chat instead.".to_owned());
+        may_write(db, his, chat, text, asked).await?;
     }
     if chat["can_prompt"] == false && chat["can_continue_here"] == true {
         let wake = json!({"type": "continue_here", "session_id": id});
         act(db, &id, wake).await?;
     }
+    let at = Utc::now();
     let status = send(db, &id, text).await?;
+    if let Err(error) = wrote(&*db.lock().await, &id, text, at) {
+        tracing::warn!(%error, "could not note what Jake wrote in a chat");
+    }
     let agent = chat["agent"].as_str().unwrap_or_default();
     let agent = crate::commit_writer::agent_name(&*db.lock().await, agent);
     follow(db, &id, name(chat), &agent).await?;
@@ -320,6 +438,70 @@ async fn write(db: &Arc<Mutex<Database>>, chat: &Value, text: &str) -> Result<St
         "{status}: {}. The person gets the answer when it is there.",
         name(chat)
     ))
+}
+
+/// `ChatEvent::status` of a user message that Jake wrote for the person.
+pub(crate) const FROM_JAKE: &str = "from_jake";
+/// What he wrote where: a digest of the words, never the words.
+const WROTE_KEY: &str = "jake_wrote";
+/// How many of them are remembered.
+const WROTE_KEPT: usize = 500;
+/// How long a message of his may wait in a chat's queue and still be known as his, in seconds.
+const WAITS_SECS: i64 = 6 * 60 * 60;
+
+#[derive(Serialize, Deserialize)]
+struct Wrote {
+    chat: String,
+    digest: String,
+    at: i64,
+}
+
+fn all_he_wrote(db: &Database) -> Vec<Wrote> {
+    let raw = db.conn_query_pref(WROTE_KEY).ok().flatten();
+    raw.and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+pub(super) fn wrote(
+    db: &Database,
+    chat: &str,
+    text: &str,
+    at: DateTime<Utc>,
+) -> Result<(), noyce_store::Error> {
+    let mut all = all_he_wrote(db);
+    all.push(Wrote {
+        chat: chat.to_owned(),
+        digest: crate::lead::digest(text),
+        at: at.timestamp(),
+    });
+    let old = all.len().saturating_sub(WROTE_KEPT);
+    let raw = serde_json::to_string(&all[old..]).unwrap_or_default();
+    db.conn_execute_pref(WROTE_KEY, &raw)
+}
+
+/// Marks the messages in `chat` that he wrote: the first with these words since he sent them.
+pub(crate) fn mark(db: &Database, chat: &str, events: &mut [(i64, ChatEvent)]) {
+    let mut his = all_he_wrote(db);
+    his.retain(|it| it.chat == chat);
+    for (_, event) in events {
+        if event.role != ChatRole::User {
+            continue;
+        }
+        if event.status.as_deref() == Some(FROM_JAKE) {
+            event.status = None;
+        }
+        if his.is_empty() {
+            continue;
+        }
+        let at = event.created_at.timestamp();
+        let digest = crate::lead::digest(noyce_core::redact::display_user_text(&event.content));
+        // An agent's clock may be a little behind.
+        let is = |it: &Wrote| it.digest == digest && (-5..WAITS_SECS).contains(&(at - it.at));
+        if let Some(found) = his.iter().position(is) {
+            his.remove(found);
+            event.status = Some(FROM_JAKE.to_owned());
+        }
+    }
 }
 
 /// Runs a command that may start or wake the agent of a chat: never with more than the project

@@ -73,7 +73,9 @@ test('what happens to the files is said before it happens', () => {
 
 test('messages of an earlier version read like those of the chat', () => {
   const event = { event_id: 'e', role: 'system', content: 'Hm', tool_name: null, created_at: at(0), status: 'thinking' };
-  assert.deepEqual({ ...messageFromEvent(event) }, { id: 'e', role: 'assistant', text: 'Hm', tool: null, at: at(0), thought: true, fromLead: undefined });
+  assert.deepEqual({ ...messageFromEvent(event) }, { id: 'e', role: 'assistant', text: 'Hm', tool: null, at: at(0), thought: true, fromLead: undefined, fromJake: undefined });
+  const said = (role, status) => messageFromEvent({ ...event, role, status }).fromJake;
+  assert.deepEqual([said('user', 'from_jake'), said('assistant', 'from_jake'), said('user', 'from_lead')], [true, undefined, undefined]);
 });
 
 test('looking shares answers and going back never does', () => {

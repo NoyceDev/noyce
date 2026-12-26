@@ -129,6 +129,7 @@ export function messageFromEvent(e: RawEvent): Message {
     at: e.created_at,
     thought: e.status === 'thinking' || undefined,
     fromLead: (e.role === 'user' && e.status === 'from_lead') || undefined,
+    fromJake: (e.role === 'user' && e.status === 'from_jake') || undefined,
     ...(typeof e.seq === 'number' ? { seq: e.seq } : {}),
   };
 }

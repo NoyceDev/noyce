@@ -54,6 +54,7 @@ const settings: [string, string, string][] = [
   ["Tickets and projects", "Which project a team's tickets are for, and whether he does them, has them checked or only looks into them.", "None"],
   ["Starts without asking", "Rules for tickets or failed checks, and the most in a day.", "No rules"],
   ["Sends without asking", "Kinds of things he may send by himself.", "Nothing"],
+  ["Writes in chats with full access", "Chats whose agent does everything without asking, and in which you let him write.", "None"],
   ["Advanced", "Claude Code for tickets, jobs at the same time, how much of a limit he leaves, the longest step, and tokens at which he tells you or stops.", "Claude Code off, 1 job, 15%, 45 minutes, no token limits"]
 ];
 
@@ -111,7 +112,7 @@ export default function Page() {
       <section id="permission">
         <h2>{"What does he do without asking?"}</h2>
         <p>{"He can do what you can do in Noyce: open and stop chats, show one on your phone, answer what an agent asks, use a terminal, look after schedules and machines. He asks before he pushes, merges, deletes, comments, sends, types in a terminal or changes what agents may do. Type yes or press the button; if you write something else, he reads that instead. What he finished waits in his chat with its text, ready to send or throw away. In Settings > Jake, under Sends without asking, you can allow single kinds: draft pull requests, pull requests for review, comments on pull requests, comments on tickets, and calendar entries. Mail and invitations always wait for your yes."}</p>
-        <p>{"Permissions, passwords and sign-ins stay with you, and nothing runs in a terminal without your yes. He never uses an agent's mode that skips all permissions, and never writes to a chat that has it."}</p>
+        <p>{"Permissions, passwords and sign-ins stay with you, and nothing runs in a terminal without your yes. He never uses an agent's mode that skips all permissions. The first time he is to write in a chat that has it, he asks you once for that chat; you can take it back in Settings > Jake."}</p>
       </section>
       <section id="cannot">
         <h2>{"What can he not do?"}</h2>
