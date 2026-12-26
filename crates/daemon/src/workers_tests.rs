@@ -1779,7 +1779,10 @@ async fn the_main_chat_hears_once_that_a_worker_waits_for_the_person() {
     know_lead(&rig).await;
     let worker = rig.start().await;
     let waiting = rig
-        .until(&worker.id, "the question", |w| w.waiting.is_some())
+        // The question can be on the screen before the agent has its task.
+        .until(&worker.id, "the question", |w| {
+            w.waiting.is_some() && w.state != WorkerState::Starting
+        })
         .await;
     assert_eq!(waiting.state, WorkerState::Running);
     for _ in 0..3 {
