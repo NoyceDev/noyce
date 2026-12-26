@@ -2,7 +2,7 @@
 import { CHAT_PAGE, modelCatalogOf, type ModelCatalog, insightsFrom, reportCost, type DeleteChatOptions, type ActivityFeedPage, type ActivityFeedQuery, type ActivityDismissRequest, activityDismissBody, type ProviderModels, type Agent, type Approval, type ApprovalWire, approvalFromWire, type QuestionAnswer, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust, nothingToStop, CommandError, ReadFailure, type HandoffPrepare, type HandoffSummaryResult, type PreparedHandoff, type SwitchResult } from './source';
 import { projectsFromRows, type ProjectRow } from './new-chat-place';
 import { doOnce } from './once';
-import { HIGH, NORMAL, requestPriority, RequestLane } from './request-lane';
+import { HIGH, NORMAL, RequestLane } from './request-lane';
 
 function token(): string {
   try {
@@ -46,14 +46,17 @@ async function fetchWithin(path: string, init: RequestInit, timeoutMs: number): 
 
 /**
  * A window has six connections to one address, and one of them always waits for news. Opening a chat
- * asks for about thirty things, some of which take seconds (Git, pull requests, worker plans): only
- * three of those at a time, so there is room for the chat itself and for what the person sends.
+ * asks for about thirty things: the ones that take long (pull requests, stashes, the plans of all
+ * workers, the model list) go two at a time, so the chat and everything else quick finds one free.
+ * The changes take long too, of the chat left behind and of the new one, but they do not wait: the
+ * browser pane gets its address from them.
+ * Nothing else waits here, so a machine that does not answer holds up only its own question.
  */
-const lane = new RequestLane(3);
+const slow = new RequestLane(2);
+const SLOW = new Set(['git_pr_status', 'orchestration_list', 'workers_list', 'git_repo_state', 'git_stashes']);
 
-/** The chats, their messages and the approvals never wait behind the rest. */
 const get = <T,>(path: string, timeoutMs?: number): Promise<T> =>
-  lane.run(/^\/api\/v1\/(approvals|sessions(\?|\/[^/]+\/chat\?))/.test(path) ? HIGH : NORMAL, () => getNow<T>(path, timeoutMs));
+  (path.startsWith('/api/v1/model-catalog') ? slow.run(NORMAL, () => getNow<T>(path, timeoutMs)) : getNow<T>(path, timeoutMs));
 
 async function getNow<T>(path: string, timeoutMs = 15000): Promise<T> {
   const response = await fetchWithin(path, {
@@ -649,7 +652,7 @@ export class LocalSource implements Source {
 
   async command(request: Record<string, unknown>, reply: string, timeoutMs?: number): Promise<Reply> {
     const answer = await doOnce(request, async (asked) => {
-      const got = await lane.run(requestPriority(asked.type), () => send<Reply>('/api/v1/command', 'POST', asked, timeoutMs));
+      const got = await slow.run(SLOW.has(String(asked.type)) ? NORMAL : HIGH, () => send<Reply>('/api/v1/command', 'POST', asked, timeoutMs));
       if (got.type === 'error') throw new CommandError(got);
       return got;
     });

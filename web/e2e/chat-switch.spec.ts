@@ -11,7 +11,7 @@ import { expect, test } from './fixtures';
 const FIRST = '44444444-4444-4444-8444-444444444444';
 const SECOND = '55555555-5555-4555-8555-555555555555';
 const PIXEL = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
-const SLOW = ['git_pr_status', 'session_changes', 'orchestration_list', 'git_repo_state', 'git_stashes', 'worktree_status', 'workers_list', 'conflicts'];
+const SLOW = ['git_pr_status', 'session_changes', 'orchestration_list', 'git_repo_state', 'git_stashes', 'workers_list'];
 const SLOW_MS = 3000;
 
 const logOf = (home: string, session: string) => path.join(home, 'claude', 'projects', '-workspace-shop', `${session}.jsonl`);

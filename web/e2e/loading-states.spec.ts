@@ -5,7 +5,8 @@ const fail = (route: import('@playwright/test').Route, error: string, delay = 40
 
 test('insights shows a shaped skeleton while loading, then the reason and a styled Retry that recovers', async ({ page, openApp }) => {
   let attempt = 0;
-  await page.route(/\/api\/v1\/report\?/, (route) => {
+  await page.route('**/api/v1/command', (route) => {
+    if (route.request().postDataJSON()?.type !== 'insights') return route.continue();
     attempt += 1;
     return attempt === 1 ? fail(route, 'database busy') : route.continue();
   });

@@ -14,10 +14,10 @@ test('a chat is read at once while slow side reads are under way', async (t) => 
     open.push({ type, answer: (json) => resolve(new Response(JSON.stringify(json))) });
   }));
   const source = new LocalSource();
-  const slow = ['git_pr_status', 'session_changes', 'orchestration_list', 'git_repo_state', 'git_stashes', 'workers_list', 'conflicts'];
+  const slow = ['git_pr_status', 'workers_list', 'orchestration_list', 'git_repo_state', 'git_stashes'];
   const reads = slow.map((type) => source.command({ type, session_id: 'a' }, type));
   await new Promise((done) => setImmediate(done));
-  assert.ok(open.length <= 3, `${open.length} slow reads hold a connection`);
+  assert.ok(open.length <= 2, `${open.length} slow reads hold a connection`);
 
   const chat = source.messages('claude-code:b');
   const sent = source.command({ type: 'prompt', session_id: 'b', text: 'go on' }, 'prompt_ack');
@@ -35,4 +35,13 @@ test('a chat is read at once while slow side reads are under way', async (t) => 
     await new Promise((done) => setImmediate(done));
   }
   await Promise.all([...reads, sent]);
+});
+
+test('machines that do not answer hold up nothing else', async (t) => {
+  const asked = [];
+  t.mock.method(globalThis, 'fetch', (path, init) => new Promise(() => { asked.push(init?.body ? JSON.parse(init.body).type : String(path)); }));
+  const source = new LocalSource();
+  for (const type of ['wsl_distros', 'ssh_targets', 'android_devices', 'session_changes', 'agent_graph']) source.command({ type }, type).catch(() => undefined);
+  await new Promise((done) => setImmediate(done));
+  assert.deepEqual(asked, ['wsl_distros', 'ssh_targets', 'android_devices', 'session_changes', 'agent_graph']);
 });

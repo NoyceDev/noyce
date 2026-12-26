@@ -47,6 +47,8 @@ test('every account with limits gets a footer chip, with dashes for missing numb
 test('a cost with no known price is never shown as zero, and a partly priced one says so', async ({ page, openApp }) => {
   let timeline = { total_tokens: 1200, total_cost_usd: 0, priced_turns: 0, unpriced_turns: 3, cost_basis: 'unknown', providers: [] as unknown[] };
   await page.route(/\/api\/v1\/report\?range=/, (route) => route.fulfill({ json: { timeline, roi_by_provider: [] } }));
+  await page.route('**/api/v1/command', (route) => (route.request().postDataJSON()?.type === 'insights'
+    ? route.fulfill({ json: { type: 'insights', timeline, roi_by_provider: [] } }) : route.continue()));
   await openApp();
   await expect(page.getByTestId('today-cost')).toHaveAttribute('title', 'Today: Cost not known, 1.2K tokens');
 
