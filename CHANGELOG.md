@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- On a Mac, two worker plans could get the same number, and their workers were then mixed up. Every plan and every profile now gets a number of its own.
+- A computer on which Jake is off, such as a server that only runs agents, no longer puts its unused Jake in your account before the one you talk to.
+- The database step for accounts also works when it is pasted on Windows.
+- Jake names a computer whose name looks like a key, instead of hiding it.
+
 ## 2.6.0 - 2026-12-26
 
 Jake lives in your account and goes on when a computer goes off. Go back in a chat, watch replies while they are written, and let workers finish their work.

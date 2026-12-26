@@ -325,6 +325,13 @@ pub fn strip_bypass_flags(raw: &str) -> String {
 /// without truncating the message length.
 #[must_use]
 pub fn redact_chat_content(raw: &str) -> String {
+    redact_chat_content_but(raw, &[])
+}
+
+/// [`redact_chat_content`], but a word that is one of `names` (of the person's computers) stays: a
+/// long random computer name looks like a key. After `Bearer`, `--password` and so on it goes too.
+#[must_use]
+pub fn redact_chat_content_but(raw: &str, names: &[String]) -> String {
     let mut output = String::with_capacity(raw.len());
     let mut mask_next = false;
     let mut previous = String::new();
@@ -361,7 +368,8 @@ pub fn redact_chat_content(raw: &str) -> String {
         } else if let Some((key, value)) = trimmed.split_once('=') {
             sensitive_assignment(key, value).then(|| format!("{key}=<REDACTED>"))
         } else {
-            looks_like_secret_token(trimmed).then(|| "<REDACTED>".to_owned())
+            (looks_like_secret_token(trimmed) && !names.iter().any(|it| it == trimmed))
+                .then(|| "<REDACTED>".to_owned())
         };
         if let Some(redacted) = redacted {
             let start = raw_word.len() - raw_word.trim_start_matches(punctuation).len();
@@ -719,6 +727,18 @@ only data"
         ] {
             assert_eq!(redact_chat_content(kept), kept);
         }
+    }
+
+    #[test]
+    fn a_computer_whose_name_looks_like_a_key_keeps_it() {
+        let name = "Sat12-bq145-0F3A9C1D-7B52-4E66-9A10-C4D2E8F01B37".to_owned();
+        let text = format!("idle, runs on {name}, codex");
+        assert!(redact_chat_content(&text).contains("<REDACTED>"));
+        let names = [name.clone()];
+        assert_eq!(super::redact_chat_content_but(&text, &names), text);
+        let secret = format!("--password {name} sk-ant-REDACTED");
+        let said = super::redact_chat_content_but(&secret, &names);
+        assert_eq!(said, "--password <REDACTED> <REDACTED>");
     }
 
     #[test]

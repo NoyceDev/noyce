@@ -157,7 +157,8 @@ do $$
 declare
   was text;
 begin
-  select pg_catalog.pg_get_functiondef(p.oid) into was from pg_catalog.pg_proc p
+  -- Pasted on Windows, the function is stored with CRLF line ends.
+  select replace(pg_catalog.pg_get_functiondef(p.oid), E'\r', '') into was from pg_catalog.pg_proc p
     where p.oid = to_regprocedure('public.noyce_jake_home(bytea)') and position('noyce_signed_in' in p.prosrc) = 0;
   if was is null then
     return;

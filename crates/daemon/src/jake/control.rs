@@ -341,7 +341,7 @@ async fn answer(
                 super::intake::placed(&db, Utc::now()).map_err(|error| error.to_string())?;
             }
             drop(db);
-            if change.contains_key("stay") {
+            if change.contains_key("stay") || change.contains_key("enabled") {
                 super::hop::reordered(db_of).await;
             }
         }

@@ -664,7 +664,7 @@ impl Computer {
         let it = Self::start(db, line, world).await;
         it.change(|db| {
             let mut settings = db.jake_settings().unwrap();
-            settings.met = true;
+            (settings.met, settings.enabled) = (true, true);
             db.jake_set_settings(&settings).unwrap();
         })
         .await;
