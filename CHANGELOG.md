@@ -98,6 +98,7 @@ Jake lives in your account and goes on when a computer goes off. Go back in a ch
 - He said a chat runs on your phone when it was only shown there. He says which computer it runs on now, WSL and SSH machines too.
 - He took a question without a question mark for a statement.
 - He called a chat idle while its agent waited for jobs in the background.
+- The first chat ever started on a computer, when it had full access, did not count as one, so he could write in it without asking.
 - What is stopped, sent or failed was still listed under Working on.
 - Merge conflicts and failed checks stayed in the brief after they were solved.
 - Newsletters and automatic mail were shown as people waiting for an answer.
