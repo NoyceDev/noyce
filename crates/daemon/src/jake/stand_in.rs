@@ -369,7 +369,11 @@ pub(super) struct Line {
     /// Noyce is killed with the request after so many, before or after the account did it.
     pub dies: StdMutex<Option<(usize, bool)>>,
     pub dead: Notify,
+    /// What the account goes through right after the next items were read.
+    pub then: StdMutex<Option<Then>>,
 }
+
+type Then = Box<dyn FnOnce(&mut Kept) + Send>;
 
 impl Line {
     pub(super) fn new(cloud: &Arc<Cloud>, who: u8) -> Arc<Self> {
@@ -380,6 +384,7 @@ impl Line {
             loses: StdMutex::default(),
             dies: StdMutex::default(),
             dead: Notify::new(),
+            then: StdMutex::default(),
         })
     }
 
@@ -415,6 +420,10 @@ impl Line {
             let done = work(&mut kept);
             if done.is_err() {
                 *kept = before;
+            }
+            let then = self.then.lock().unwrap().take_if(|_| name == "items");
+            if let Some(then) = then {
+                then(&mut kept);
             }
             done
         };

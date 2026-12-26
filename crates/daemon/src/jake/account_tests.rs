@@ -257,6 +257,14 @@ async fn a_newer_and_an_older_noyce_together_lose_nothing() {
         cloud.kept().items.iter().any(|it| it.1 == newer),
         "it is as it was"
     );
+    // The newer one writes the message in a way this one cannot read. It stays here as it was.
+    let before = one.rows().await;
+    cloud.write(name, Some(&row), 2);
+    let there = cloud.read();
+    assert!(one.pull().await.newer);
+    assert!(before.contains_key("jake_message/m1") && one.rows().await == before);
+    one.push().await.unwrap();
+    assert_eq!(cloud.read()[name], there[name]);
 }
 
 /// The same computer once the next key is there and nothing older is read any more.
@@ -460,8 +468,23 @@ async fn what_none_of_the_persons_devices_wrote_changes_nothing_here() {
         .unwrap()
         .1
         .clone();
+    let seen = Seen::of(&now, true);
+    let content = json!({"name": "row/jake_message/m2", "value": {"text": "x"}}).to_string();
+    let named = ring(1).write_item(
+        OWNER,
+        "row/jake_message/m1",
+        Some(&seen),
+        1,
+        [7; 16],
+        Some(content.as_bytes()),
+    );
+    let named = named.unwrap().0;
     type Lie<'a> = Box<dyn Fn(&mut Item) + 'a>;
-    let lies: [(&str, Lie<'_>); 5] = [
+    let lies: [(&str, Lie<'_>); 6] = [
+        (
+            "one that says it is another message",
+            Box::new(|it| *it = named.clone()),
+        ),
         (
             "an older version again",
             Box::new(|it| *it = good(&names[0])),
@@ -650,6 +673,36 @@ async fn a_computer_that_was_off_for_long_learns_of_deletions_that_were_cleared_
         assert!(!pulled.missing && !pulled.wrong);
         assert!(it.rows().await.contains_key("jake_message/m2"));
     }
+}
+
+/// Something is deleted, and the account clears that away, between two parts of a first reading.
+#[tokio::test]
+async fn what_is_cleared_away_while_it_is_read_does_not_stay_here() {
+    if !on_its_own("jake::account::tests::what_is_cleared_away_while_it_is_read_does_not_stay_here")
+    {
+        return;
+    }
+    let cloud = Cloud::new(3, 1);
+    let one = Side::new(&cloud, 1);
+    one.hears("m1").await;
+    one.hears("m2").await;
+    one.push().await.unwrap();
+    let before = cloud.kept().clone();
+    one.with(|db| db.jake_drop_row("jake_message/m2").unwrap())
+        .await;
+    one.push().await.unwrap();
+    let mut after = std::mem::replace(&mut *cloud.kept(), before);
+    let gone = after.items.iter().filter(|it| it.1.deleted);
+    after.swept = gone.map(|it| it.0).max().unwrap();
+    after.items.retain(|it| !it.1.deleted);
+    let new = Side::new(&cloud, 3);
+    *new.line.then.lock().unwrap() = Some(Box::new(move |kept| *kept = after));
+    for _ in 0..2 {
+        let pulled = new.pull().await;
+        assert!(!pulled.missing && !pulled.wrong);
+    }
+    assert_eq!(new.rows().await, one.rows().await);
+    assert!(!new.rows().await.contains_key("jake_message/m2"));
 }
 
 /// Whoever has the newest key can write anything with it. That ends when it is removed.
