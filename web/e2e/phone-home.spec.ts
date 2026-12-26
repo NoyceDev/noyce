@@ -1,7 +1,7 @@
 import { AxeBuilder, expect, test } from './fixtures';
 
 // A phone opens on Home: who waits, what works, the last chats, and New chat under the thumb.
-test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 }, claudeInstalled: true });
 
 type Row = Record<string, unknown>;
 
