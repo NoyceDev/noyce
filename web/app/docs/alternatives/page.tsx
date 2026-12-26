@@ -14,7 +14,7 @@ const tools: Array<{ name: string; href: string; platforms: string; phone: strin
     name: "Noyce",
     href: "https://github.com/NoyceDev/noyce",
     platforms: "Windows, macOS and Linux. Apache-2.0.",
-    phone: "Android app or a phone browser, included. It needs a Noyce account, and the desktop must be online.",
+    phone: "Android app or a phone browser, included. It needs a Noyce account, and the desktop must be online. You can also text Jake, its assistant, through your own Slack or Discord bot.",
     handoff: "A brief built on your machine; a short chat goes over whole. You start it, or Noyce suggests or makes the switch when a limit runs out.",
   },
   {
@@ -49,8 +49,8 @@ const tools: Array<{ name: string; href: string; platforms: string; phone: strin
     name: "Orca",
     href: "https://github.com/stablyai/orca",
     platforms: "macOS, Windows and Linux. MIT.",
-    phone: "iOS and Android apps.",
-    handoff: "Its README documents a coordinator agent giving parts of a task to workers, and does not document moving a chat to another agent.",
+    phone: "iOS and Android apps. Its docs also describe bots you can ask from Slack, Discord or Telegram.",
+    handoff: "Its docs describe Hand off to agent, which gives a chat's work to another agent, and a coordinator agent that gives parts of a task to workers.",
   },
   {
     name: "T3 Code",
@@ -79,10 +79,10 @@ export default function Page() {
   return (
     <DocPage
       path={path}
-      updated="2026-12-19"
+      updated="2026-12-26"
       published="2026-12-18"
       title="Alternatives to Conductor, Paradev, cmux and Vibe Kanban"
-      answer="These are the tools people compare when they want to run several AI coding agents side by side. The table says where each one runs, its licence, how a phone reaches it and what it documents about handing a task from one agent to another. Every fact was checked on the project's own site or repository on 18 December 2026."
+      answer="These are the tools people compare when they want to run several AI coding agents side by side. The table says where each one runs, its licence, how a phone reaches it and what it documents about handing a task from one agent to another. Every fact was checked on the project's own site or repository on 18 December 2026, and Orca's again on 26 December."
     >
       <section>
         <h2>The tools side by side</h2>
@@ -97,7 +97,7 @@ export default function Page() {
             ))}
           </tbody>
         </table>
-        <p>Checked on 18 December 2026. &quot;Does not document&quot; means the README or docs page linked here does not describe it on that date. The project may still have it, and all of these change often, so check the project before you rely on a row.</p>
+        <p>Checked on 18 December 2026, and Orca on 26 December. &quot;Does not document&quot; means the README or docs page linked here does not describe it on that date. The project may still have it, and all of these change often, so check the project before you rely on a row.</p>
       </section>
 
       <section>
