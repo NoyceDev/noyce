@@ -45,7 +45,7 @@ for (const width of [1200, 390]) {
     });
     await page.goto(origin);
     if (width === 390) {
-      await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+      await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Home' }).click();
     }
     await page.locator('.chat-row').first().click();
     const trigger = page.getByRole('button', { name: 'Preview ports' });

@@ -225,7 +225,7 @@ for (const [name, width] of [['384px pane', 384], ['390px phone', 390]] as const
       return route.continue();
     });
     await openApp();
-    if (name.includes('phone')) await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+    if (name.includes('phone')) await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Home' }).click();
     await page.locator('.chat-row').first().click();
     await page.getByRole('region', { name: 'Session Git toolbar' }).locator('.st-git-btn').click();
     const gitPane = page.locator('[data-pane="git"]');

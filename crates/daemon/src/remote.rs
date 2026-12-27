@@ -4500,7 +4500,13 @@ fn conversation_sessions_inner(
             .map(|record| record.repo_path.clone())
             .or_else(|| launch.as_ref().map(|launch| launch.repo.clone()))
             .filter(|path| !path.trim().is_empty());
-        if row["project_id"].as_str() == Some(attachment_folder_project_id(host_id).as_str())
+        let unassigned_project = row["project_id"]
+            .as_str()
+            .and_then(|project| project_names.get(project))
+            .is_some_and(|name| name == noyce_core::UNASSIGNED_NAME)
+            || row["project_name"].as_str() == Some(noyce_core::UNASSIGNED_NAME);
+        if (row["project_id"].as_str() == Some(attachment_folder_project_id(host_id).as_str())
+            || unassigned_project)
             && let Some(repo) = chat_repo
         {
             row["project_id"] = json!(folder_project(&repo).id);
@@ -4857,7 +4863,8 @@ fn attachment_folder_project_id(host_id: &str) -> String {
 }
 
 /// For a chat listed under the folder `project_name`: when that folder is the chat's own
-/// attachment folder (named after its host), the project and folder the chat runs in.
+/// attachment folder (named after its host) or unassigned (`unknown`), the project and folder
+/// the chat runs in.
 pub(crate) fn attachment_folder_chat_project(
     db: &Database,
     id: &str,
@@ -4868,7 +4875,7 @@ pub(crate) fn attachment_folder_chat_project(
         .ok()
         .flatten()
         .map_or_else(|| id.to_owned(), |(host, _, _)| host);
-    if project_name != host_id {
+    if project_name != host_id && project_name != noyce_core::UNASSIGNED_NAME {
         return None;
     }
     let repo = db
@@ -7605,23 +7612,32 @@ mod tests {
         assert_eq!(own(&delta, "sessions"), ["s-delta-1"]);
 
         // Chat delta: unchanged cursor returns empty, older cursor with after_turn filters
-        let chat_full = dispatch(
-            &db,
-            json!({"type":"chat","session_id":"s-delta-1","limit":50}),
-        )
-        .await;
-        let chat_cursor = chat_full["cursor"]
-            .as_str()
-            .expect("chat cursor")
-            .to_owned();
-        assert_eq!(chat_full["events"].as_array().unwrap().len(), 2);
-        let chat_empty = dispatch(
-            &db,
-            json!({"type":"chat","session_id":"s-delta-1","since":chat_cursor,"after_turn":2}),
-        )
-        .await;
-        assert_eq!(chat_empty["delta"], true);
-        assert_eq!(chat_empty["events"], json!([]));
+        // Tests beside this one move the cursor too, and then the last turn is sent again: ask until
+        // nothing came between the two questions.
+        let mut quiet = None;
+        for _ in 0..200 {
+            let chat_full = dispatch(
+                &db,
+                json!({"type":"chat","session_id":"s-delta-1","limit":50}),
+            )
+            .await;
+            assert_eq!(chat_full["events"].as_array().unwrap().len(), 2);
+            let cursor = chat_full["cursor"]
+                .as_str()
+                .expect("chat cursor")
+                .to_owned();
+            let again = dispatch(
+                &db,
+                json!({"type":"chat","session_id":"s-delta-1","since":cursor,"after_turn":2}),
+            )
+            .await;
+            assert_eq!(again["delta"], true);
+            if again["events"] == json!([]) {
+                quiet = Some(cursor);
+                break;
+            }
+        }
+        let chat_cursor = quiet.expect("an unchanged cursor brings no events");
 
         crate::changes::notify_messages(vec!["s-delta-1".into()]);
         let chat_delta = dispatch(
@@ -8700,6 +8716,24 @@ mod remote_sharing_tests {
     #[tokio::test]
     async fn remote_search_lists_and_counts_only_shared_chats() {
         let db = fixture();
+        {
+            // Exactly the private one. Counted first: every list asked for below also takes in the
+            // hosted chats that other tests of this process save.
+            let db = db.lock().await;
+            let sessions = db.list_active_sessions(usize::MAX).expect("sessions");
+            let ask = json!({"limit":50});
+            let list = super::build_sessions_page(
+                &db,
+                &sessions,
+                &[],
+                &ask,
+                None,
+                "",
+                CommandOrigin::Remote,
+            )
+            .expect("page");
+            assert_eq!(list["unshared_count"], 1, "{list}");
+        }
         let local = dispatch(&db, json!({"type":"search","query":"deploy"})).await;
         assert_eq!(local["total"], 3, "{local}");
         let found = remote(&db, json!({"type":"search","query":"deploy"})).await;
@@ -8749,23 +8783,6 @@ mod remote_sharing_tests {
 
         let list = remote(&db, json!({"type":"sessions","limit":50})).await;
         assert!(list["unshared_count"].as_u64() >= Some(1), "{list}");
-        {
-            // Without the hosted chats other tests of this process save: exactly the private one.
-            let db = db.lock().await;
-            let sessions = db.list_active_sessions(usize::MAX).expect("sessions");
-            let ask = json!({"limit":50});
-            let list = super::build_sessions_page(
-                &db,
-                &sessions,
-                &[],
-                &ask,
-                None,
-                "",
-                CommandOrigin::Remote,
-            )
-            .expect("page");
-            assert_eq!(list["unshared_count"], 1, "{list}");
-        }
         let local_list = dispatch(&db, json!({"type":"sessions","limit":50})).await;
         assert!(local_list.get("unshared_count").is_none(), "{local_list}");
     }
@@ -8835,5 +8852,22 @@ mod device_remote_tests {
             );
         }
         assert!(remote_device_refusal(&json!({"type": "other"})).is_none());
+    }
+
+    #[test]
+    fn unassigned_handoff_chat_uses_launch_project() {
+        let db = noyce_store::Database::open_in_memory().expect("db");
+        let repo_path = r"\\wsl.localhost\Ubuntu-22.04\home\wahaj\noyce";
+        db.save_conversation_launch("switch-1", "antigravity", repo_path, None)
+            .expect("launch");
+
+        let (project, repo) = crate::remote::attachment_folder_chat_project(
+            &db,
+            "switch-1",
+            noyce_core::UNASSIGNED_NAME,
+        )
+        .expect("unassigned handoff chat should resolve to launch project");
+        assert_eq!(project.name, "noyce");
+        assert_eq!(repo, repo_path);
     }
 }

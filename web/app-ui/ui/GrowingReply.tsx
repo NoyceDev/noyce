@@ -14,7 +14,7 @@ let waiting = 0;
 
 export function GrowingReply({ source, chat, messages, active, scroller, following }: {
   source: Source;
-  chat: Pick<Chat, 'id' | 'hostedId'>;
+  chat: Pick<Chat, 'id' | 'hostedId' | 'agent'>;
   messages: Message[];
   /** The agent works. */
   active: boolean;
@@ -73,7 +73,7 @@ export function GrowingReply({ source, chat, messages, active, scroller, followi
     return () => { stopped = true; window.clearTimeout(timer); window.clearTimeout(leaving); };
   }, [source, id, active]);
 
-  const visible = shown !== null && !isFinished(shown, messages);
+  const visible = shown !== null && !isFinished(shown, messages, chat.agent === 'codex');
   // Follows the end only for a reader who is there. The mark keeps the finished reply from fading in.
   useLayoutEffect(() => {
     const el = scroller.current;

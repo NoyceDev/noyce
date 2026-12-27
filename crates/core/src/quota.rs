@@ -742,6 +742,27 @@ pub fn live_terminal_limit<S: AsRef<str>>(lines: &[S]) -> Option<String> {
         })
 }
 
+/// The rows of the last thing an agent's screen says above its input line, without the screen
+/// furniture around it. A message wrapped over several rows is all of them.
+#[must_use]
+pub fn last_words_shown<S: AsRef<str>>(lines: &[S]) -> Vec<&str> {
+    let input = lines
+        .iter()
+        .rposition(|line| is_input_line(line.as_ref()))
+        .unwrap_or(lines.len());
+    // Claude Code notes how long a turn took below what the turn said.
+    let around = |line: &str| screen_furniture(line) || line.trim().starts_with('\u{273b}');
+    let mut rows: Vec<&str> = lines[..input]
+        .iter()
+        .rev()
+        .map(AsRef::as_ref)
+        .skip_while(|line| around(line))
+        .take_while(|line| !line.trim().is_empty() && !is_input_line(line))
+        .collect();
+    rows.reverse();
+    rows
+}
+
 /// The line an agent's terminal takes input on, with or without a placeholder.
 fn is_input_line(line: &str) -> bool {
     ["\u{276f}", "\u{203a}", ">"]

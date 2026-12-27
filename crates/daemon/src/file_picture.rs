@@ -348,6 +348,39 @@ pub(crate) async fn take(place: &Place, reference: &str) -> Result<Picture> {
     Ok(picture)
 }
 
+/// The files a worktree was made with, stored under `reference`; `None` when it is older than
+/// `since`. Git's own log of the worktree begins with the commit it was made from.
+pub(crate) async fn made_since(
+    place: &Place,
+    since: chrono::DateTime<chrono::Utc>,
+    reference: &str,
+) -> Result<Option<Picture>> {
+    let top = place.top.as_path();
+    let asked = ["log", "-g", "--no-show-signature", "--date=unix"];
+    let asked = [&asked[..], &["--format=%H %gd", "HEAD"]].concat();
+    let log = line(top, None, &asked, None).await?;
+    let made = log.lines().last().and_then(|first| {
+        let (commit, at) = first.trim().split_once(" HEAD@{")?;
+        // Whole seconds, so one that began in the same second counts.
+        (at.strip_suffix('}')?.parse::<i64>().ok()? >= since.timestamp()).then_some(commit)
+    });
+    let Some(commit) = made else {
+        return Ok(None);
+    };
+    let tree = format!("{commit}^{{tree}}");
+    let files = line(top, None, &["rev-parse", "--verify", &tree], None).await?;
+    let entry = format!("040000 tree {files}\tfiles\0").into_bytes();
+    let id = line(top, None, &["mktree", "-z"], Some(entry)).await?;
+    keep(top, reference, &id).await?;
+    Ok(Some(Picture {
+        id,
+        files,
+        head: commit.to_owned(),
+        branch: line(top, None, &["branch", "--show-current"], None).await?,
+        unmerged: false,
+    }))
+}
+
 /// The files of a checkout as they are now, to compare with: no ref holds this picture.
 pub(crate) async fn now(place: &Place) -> Result<Picture> {
     shoot(place).await.map(|shot| shot.picture.clone())

@@ -305,6 +305,20 @@ async fn a_changed_clock_gives_nobody_more_time() {
     }
 }
 
+/// Quit in the second after another computer was let in: it was not looked at since.
+#[tokio::test]
+async fn a_computer_that_quits_right_after_another_joined_still_gives_him_back() {
+    alone!("a_computer_that_quits_right_after_another_joined_still_gives_him_back");
+    let cloud = Cloud::new(3, 1);
+    let one = Computer::new(&cloud, 1, 1, 0).await;
+    one.hears("first").await;
+    run(&cloud, &[&one], 3).await;
+    assert_eq!(one.house.standing(), Standing::Alone);
+    one.sit(Seat::In(Arc::new(seat(1, 3, 1, 1))));
+    one.house.stop().await;
+    assert!(cloud.kept().released);
+}
+
 #[tokio::test]
 async fn given_back_he_is_on_the_next_one_within_seconds_with_the_last_word() {
     alone!("given_back_he_is_on_the_next_one_within_seconds_with_the_last_word");

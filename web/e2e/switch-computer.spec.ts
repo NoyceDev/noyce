@@ -20,10 +20,33 @@ async function open(page: Page, phone: boolean, query = '') {
     return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><script>window.process={env:{}};</script><link rel="stylesheet" href="/app.css"><style>#root{height:100%}</style></head><body><div id="root"></div><script src="/fixture.js"></script></body></html>' });
   });
   await page.goto(`https://switch-computer.test/${query}`);
-  if (phone) await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+  if (phone) await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Home' }).click();
   await openChat(page, /Fix auth token refresh/);
 }
 const openChat = (page: Page, name: RegExp) => page.getByRole('navigation', { name: 'Projects and chats' }).getByRole('button', { name }).click();
+
+test.describe('Home on a phone', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+
+  test('names the computer at the top, and switching there stays on Home', async ({ page }) => {
+    await open(page, true, '?computers');
+    await page.getByRole('button', { name: 'Back to Home' }).click();
+    const home = page.getByRole('navigation', { name: 'Projects and chats' });
+    const pill = page.getByTestId('active-host-pill');
+    await expect(pill).toContainText('Dev Desktop');
+    // The bar is Home's: nothing of the chat below it, so the computer's name has room.
+    const bar = page.locator('.titlebar');
+    await expect(bar).not.toContainText('Fix auth token refresh');
+    await expect(bar.getByRole('button', { name: 'Show overview' })).toHaveCount(0);
+    expect(await pill.getByRole('combobox').locator('span').first().evaluate((it) => it.scrollWidth - it.clientWidth)).toBeLessThanOrEqual(0);
+    await shot(page, 'home-computer');
+    await pill.getByRole('combobox').click();
+    await page.getByRole('option', { name: /flex-pilot-vcn/ }).click();
+    await expect(pill).toContainText('flex-pilot-vcn');
+    await expect(home).toBeVisible();
+    await expect(page.locator('#composer-input')).toBeHidden();
+  });
+});
 
 for (const phone of [true, false]) {
   test.describe(phone ? 'phone' : 'desktop', () => {
@@ -55,14 +78,14 @@ for (const phone of [true, false]) {
       await shot(page, `switched-${phone ? 'phone' : 'desktop'}`);
       // The open chat stayed on the other computer: Home, not a page that says the chat may be deleted.
       await expect(page.getByText('This chat is not on this computer.')).toHaveCount(0);
-      if (phone) await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+      if (phone) await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Home' }).click();
       const list = page.getByRole('navigation', { name: 'Projects and chats' });
       await expect(list.getByRole('button', { name: /Nightly build/ })).toBeVisible();
       await expect(list.getByRole('button', { name: /Fix auth token refresh/ })).toHaveCount(0);
 
       await page.evaluate(() => (window as unknown as { __selectHost: (id: string) => void }).__selectHost('desk-e2e'));
       await page.reload();
-      if (phone) await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+      if (phone) await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Home' }).click();
       await openChat(page, /Fix auth token refresh/);
       await expect(box).toHaveValue('Half a thought, kept');
     });
@@ -79,7 +102,7 @@ for (const phone of [true, false]) {
     test('switching in Settings with a chat open goes to Home', async ({ page }) => {
       await open(page, phone, '?computers');
       await expect(page.locator('#composer-input')).toBeVisible();
-      if (phone) await page.locator('.titlebar').getByRole('button', { name: /^(Show sidebar|Back to chats)$/ }).click();
+      if (phone) await page.locator('.titlebar').getByRole('button', { name: 'Back to Home' }).click();
       await page.getByRole('navigation', { name: phone ? 'Main' : 'Projects and chats' }).getByRole('button', { name: 'Settings' }).click();
       const settings = page.getByRole('dialog');
       await settings.getByRole('button', { name: 'Account', exact: true }).click();
@@ -87,7 +110,7 @@ for (const phone of [true, false]) {
       await expect(settings.locator('.set-row', { hasText: 'flex-pilot-vcn' }).getByText('Active')).toBeAttached();
       await page.keyboard.press('Escape');
       await expect(settings).toHaveCount(0);
-      await expect(page.locator('.home')).toBeVisible();
+      await expect(phone ? page.getByRole('navigation', { name: 'Projects and chats' }) : page.locator('.home')).toBeVisible();
       await expect(page.getByText('This chat is not on this computer.')).toHaveCount(0);
     });
 

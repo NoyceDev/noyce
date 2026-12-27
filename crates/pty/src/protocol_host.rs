@@ -113,10 +113,11 @@ impl Term {
         let _ = self.tx.send(bytes);
     }
 
-    /// A turn starts: a limit from before it no longer holds.
+    /// A turn starts: a limit or a refused sign-in from before it no longer holds.
     fn turn_started(&self) {
         if let Ok(mut scrollback) = self.scrollback.lock() {
             scrollback.limit_message = None;
+            scrollback.auth_failed = false;
         }
     }
 
@@ -127,8 +128,11 @@ impl Term {
         let limit = noyce_core::quota::terminal_limit_message(text)
             .or_else(|| limited.then(|| format!("Limit reached. {text}")));
         let reached = limit.is_some();
-        if let (Some(limit), Ok(mut scrollback)) = (limit, self.scrollback.lock()) {
-            scrollback.limit_message = Some(limit);
+        if let Ok(mut scrollback) = self.scrollback.lock() {
+            scrollback.auth_failed = crate::claude_token::is_auth_failure(text);
+            if limit.is_some() {
+                scrollback.limit_message = limit;
+            }
         }
         reached
     }

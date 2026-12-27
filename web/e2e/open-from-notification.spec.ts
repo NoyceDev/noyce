@@ -284,6 +284,7 @@ test.describe('a tapped notification', () => {
     await tap(page, `/console#/home//${TOWER}`);
     await expect.poll(() => host(page), { timeout: 20_000 }).toBe(TOWER);
     expect(await page.evaluate(() => location.hash)).toBe('#/home');
+    await expect(page.getByRole('navigation', { name: 'Projects and chats' })).toBeVisible();
   });
 
   test('from a computer that does not say which one it is: the saved copy tells', async ({ context }) => {
@@ -344,7 +345,7 @@ test.describe('a tapped notification', () => {
     await expect(page.getByText('This computer is not in your account')).toBeVisible({ timeout: 20_000 });
     expect(await host(page)).toBe(LAPTOP);
     await shot(page, 'gone');
-    await page.getByRole('button', { name: 'Back to Home' }).click();
+    await page.getByRole('main').getByRole('button', { name: 'Back to Home' }).click();
     await expect(page.getByText('This computer is not in your account')).toHaveCount(0);
   });
 });

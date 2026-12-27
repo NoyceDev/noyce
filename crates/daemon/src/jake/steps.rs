@@ -68,10 +68,7 @@ pub(super) async fn read(
         let who = super::tools::wanted(step).await.map_err(of)?;
         let who = who.unwrap_or_default();
         let from_chat = match word(step, "from_chat") {
-            Some(chat) => {
-                let chat = super::chats::find(db, &json!({"chat": chat})).await;
-                chat.map_err(of)?["id"].as_str().map(str::to_owned)
-            }
+            Some(chat) => Some(super::across::chat_id(db, chat).await.map_err(of)?),
             None => None,
         };
         let changes = step["changes"].as_bool();

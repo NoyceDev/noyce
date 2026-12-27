@@ -28,6 +28,9 @@ import { chatMachine, chatMachineLine, isRemoteChat } from '../data/machines';
 import type { MachineInventory } from '../data/machines';
 import { useMachines } from '../data/use-machines';
 import { trustFolder } from '../data/new-chat-place';
+import { askJake } from '../data/jake';
+import { chatFromRow, type RawSession } from '../data/local';
+import { farChatId } from '../data/step-chat';
 
 const PER_PROJECT = 5;
 const PROJECT_PAGE = 12;
@@ -53,10 +56,12 @@ function parentFolder(p?: Project): string {
 }
 
 /** One chat. Drawn again only when something it shows changed, its age and its dot included. */
-const ChatRow = memo(function ChatRow({ chat: c, current, machines, conflict: cf, hit, source, onOpen, onChanged }: {
+const ChatRow = memo(function ChatRow({ chat: c, current, machines, device, peer, conflict: cf, hit, source, onOpen, onChanged }: {
   chat: Chat;
   current: boolean;
   machines: MachineInventory | null;
+  device?: string;
+  peer?: boolean;
   conflict?: ConflictEntry;
   /** What was said in it that matches the search. */
   hit?: string;
@@ -78,21 +83,62 @@ const ChatRow = memo(function ChatRow({ chat: c, current, machines, conflict: cf
       {cf && <span className="cf-badge" title={badgeTitle(cf)}>{badgeLabel(cf)}</span>}
       {c.hibernated && <span className="hibernated-badge" title="Hibernated: paused to save memory"><Icon name="moon" size={12} /><span className="sr-only">Hibernated</span></span>}
       <span className="when">{!c.archived && isSnoozed(c) ? backAt(c.snoozedUntil!) : when}</span>
-      {where && line && (
+      {device && (
+        <span className="chat-machine" title={device}>
+          <Icon name="computer" size={12} /><span className="ellipsis">{device}</span>
+        </span>
+      )}
+      {!device && where && line && (
         <span className="chat-machine" data-disconnected={where.disconnected || undefined} title={line.title}>
           <Icon name={where.disconnected ? 'wifi-off' : 'server'} size={12} /><span className="ellipsis">{line.text}</span>
         </span>
       )}
       {hit && <span className="hit">{hit}</span>}
     </button>
-      <ChatActions chat={c} source={source} onChanged={onChanged} />
+      {!peer && <ChatActions chat={c} source={source} onChanged={onChanged} />}
     </div>
   );
 });
 
-export const Sidebar = memo(function Sidebar({ collapsed = false, chats, projects, searchContent, width, view, chatId, onNavigate, onOpenChat, onSettings, onNewChatIn, onArchive, onDeleteChats, source, onChanged, chatsError, conflicts, jakeWaits = false, jakeMood = 'watching', jakeOutfit, jakeLine }:  {
+const NOW = 5;
+const RECENT = 3;
+
+/** What a phone's Home begins with: the chats that wait for the person, the ones at work, and the
+ * ones they were last in. */
+function NowOnHome({ chats, chatId, machines, conflicts, source, onOpen, onChanged }: {
+  chats: Chat[] | null;
+  chatId: string | null;
+  machines: MachineInventory | null;
+  conflicts?: Map<string, ConflictEntry>;
+  source: Source;
+  onOpen: (id: string) => void;
+  onChanged: (id: string, action: string, until?: string) => Promise<unknown>;
+}) {
+  const list = (chats ?? []).filter((c) => shouldShowInSidebar(c, { archivedChats: false, showWorkers: false }) && !isSnoozed(c))
+    .sort((a, b) => (Date.parse(b.lastAt) || 0) - (Date.parse(a.lastAt) || 0));
+  // One that waits is shown wherever it is; scratch and temp folders are otherwise hidden here as below.
+  const seen = list.filter((c) => !isHiddenProject(c.project));
+  const quiet = seen.filter((c) => c.state !== 'waiting' && c.state !== 'running');
+  const parts: [string, Chat[]][] = [
+    ['Needs you', list.filter((c) => c.state === 'waiting')],
+    ['Working now', seen.filter((c) => c.state === 'running').slice(0, NOW)],
+    // In one project the list below begins with the same chats.
+    ['Recent', new Set(seen.map((c) => c.projectId ?? c.project)).size > 1 ? quiet.slice(0, RECENT) : []],
+  ];
+  return parts.filter(([, some]) => some.length).map(([title, some]) => (
+    <section key={title} className="home-now" aria-label={title}>
+      <h2 className="section-head">{title}</h2>
+      {some.map((c) => <ChatRow key={c.id} chat={c} current={chatId === c.id} machines={machines} conflict={conflicts?.get(c.id)} hit={c.project}
+        source={source} onOpen={onOpen} onChanged={onChanged} />)}
+    </section>
+  ));
+}
+
+export const Sidebar = memo(function Sidebar({ collapsed = false, phone = false, chats, projects, searchContent, width, view, chatId, onNavigate, onOpenChat, onSettings, onNewChatIn, onArchive, onDeleteChats, source, onChanged, chatsError, conflicts, jakeWaits = false, jakeMood = 'watching', jakeOutfit, jakeLine }:  {
   /** True when the sidebar shows icons only; the nav rows then need a tooltip for their name. */
   collapsed?: boolean;
+  /** On a phone this is Home, the screen Noyce opens with. */
+  phone?: boolean;
   /** Predicted merge conflicts by worktree session id. */
   conflicts?: Map<string, ConflictEntry>;
   chats: Chat[] | null;
@@ -119,6 +165,7 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, chats, project
   onArchive: (p: Project, archived: boolean) => void;
   onDeleteChats: (chats: Chat[], options?: DeleteChatOptions) => void;
 }) {
+  const [allDevices, setAllDevices] = useState(false);
   const [archivedChats, setArchivedChats] = useState(false);
   const [snoozedChats, setSnoozedChats] = useState(false);
   const [showTemp, setShowTemp] = usePref('show-temp-folders', false);
@@ -174,11 +221,27 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, chats, project
   const anyRemote = useMemo(() => (chats || []).some((c) => isRemoteChat(c)), [chats]);
   const { inventory: machines } = useMachines(source, { enabled: anyRemote, pollMs: anyRemote ? 15000 : undefined });
 
+  const linked = useSharedChats(source, allDevices && !collapsed, query.trim(), agentFilter);
+  const peers = useMemo(() => {
+    const rows = new Map<string, { chat: Chat; machine: SharedHost['machine'] }>();
+    for (const { machine, list } of linked.hosts ?? []) {
+      if (list?.page !== linked.page) continue;
+      for (const row of list.sessions) {
+        const chat = chatFromRow(row);
+        const id = farChatId(machine.id, chat.id);
+        rows.set(id, { machine, chat: { ...chat, id } });
+      }
+    }
+    return rows;
+  }, [linked.hosts, linked.page]);
+  const deviceName = source.connection?.desktopName || 'This device';
+
   const { groups, hiddenTemp, hiddenArchived, snoozed } = useMemo(() => {
     const q = query.trim().toLowerCase();
     const map = new Map<string, Group>();
     let snoozed = 0;
-    for (const c of chats || []) {
+    for (const c of [...(chats ?? []), ...Array.from(peers.values(), (it) => it.chat)]) {
+      const peer = peers.get(c.id);
       if (!shouldShowInSidebar(c, { archivedChats, showWorkers })) continue;
       if (!archivedChats && isSnoozed(c)) {
         snoozed += 1;
@@ -187,10 +250,13 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, chats, project
       if (agentFilter !== 'all' && c.agent !== agentFilter) continue;
       if (stateFilter !== 'all' && c.state !== stateFilter) continue;
       if (q && !`${workerChatTitle(c)} ${c.project}`.toLowerCase().includes(q) && !found.has(c.id)) continue;
-      const owner = ownerOf(c);
-      // Keyed by project and name: same-named projects stay apart, and loose chats that share the
-      // "no project" entry still group by their folder's name.
-      const key = `${owner?.id ?? c.projectId ?? ''}\n${c.project}`;
+      const owner = peer ? undefined : ownerOf(c);
+      // Merge a peer row into the matching local project when it has the same project ID.
+      // Otherwise keep the peer's project separate, even when the names are the same.
+      const localKey = `${owner?.id ?? c.projectId ?? ''}\n${c.project}`;
+      const key = peer && (!c.projectId || !map.has(localKey))
+        ? `peer:${peer.machine.id}:${localKey}`
+        : localKey;
       const g = map.get(key) || { key, project: c.project, owner, chats: [], latest: 0 };
       g.chats.push(c);
       g.latest = Math.max(g.latest, Date.parse(c.lastAt) || 0);
@@ -214,14 +280,14 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, chats, project
       groups: shown.map((g) => {
         if ((named.get(g.project) ?? 0) < 2) return g;
         const byFolder = (placed.get(`${g.project}\n${placeName(g.owner)}`) ?? 0) > 1;
-        const where = byFolder ? parentFolder(g.owner) : placeName(g.owner);
+        const where = peers.get(g.chats[0]?.id)?.machine.name ?? (byFolder ? parentFolder(g.owner) : placeName(g.owner));
         return { ...g, where, at: where && `${byFolder ? 'in' : 'on'} ${where}` };
       }),
       hiddenTemp: showTemp ? 0 : all.filter(isTemp).length,
       hiddenArchived: showArchived ? 0 : all.filter((g) => !isTemp(g) && isArchived(g)).length,
       snoozed,
     };
-  }, [chats, archivedChats, snoozedChats, showTemp, showArchived, showWorkers, ownerOf, agentFilter, stateFilter, query, sort, found]);
+  }, [chats, peers, archivedChats, snoozedChats, showTemp, showArchived, showWorkers, ownerOf, agentFilter, stateFilter, query, sort, found]);
   useEffect(() => setProjectLimit(PROJECT_PAGE), [agentFilter, stateFilter, query, sort]);
   useEffect(() => {
     if (!filterOpen) return;
@@ -239,17 +305,25 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, chats, project
       <button type="button" className="nav-row" title={collapsed ? "New chat" : undefined} aria-label="New chat" aria-current={view === 'home' ? 'page' : undefined} onClick={() => onNavigate('home')}>
         <Icon name="plus" size={18} /><span className="nav-label">New chat</span>
       </button>
-      <button type="button" className="nav-row" data-tab title={collapsed ? "Jake" : undefined} aria-label={jakeWaits ? 'Jake, needs you' : 'Jake'} aria-description={jakeLine} aria-current={view === 'jake' ? 'page' : undefined} onClick={() => onNavigate('jake')}><span className="jake-spot" data-waits={jakeWaits || undefined}><JakeFace mood={jakeMood} outfit={jakeOutfit} size={18} close /></span><span className="nav-label">Jake</span></button>
-      <button type="button" className="nav-row" title={collapsed ? "Insights" : undefined} aria-label="Insights" aria-current={view === 'insights' ? 'page' : undefined} onClick={() => onNavigate('insights')}><Icon name="insights" size={18} /><span className="nav-label">Insights</span></button>
-      <button type="button" className="nav-row" title={collapsed ? "Running" : undefined} aria-label="Running" aria-current={view === 'running' ? 'page' : undefined} onClick={() => onNavigate('running')}><Icon name="running" size={18} /><span className="nav-label">Running</span></button>
-      <button type="button" className="nav-row" title={collapsed ? "Automations" : undefined} aria-label="Automations" aria-current={view === 'automations' ? 'page' : undefined} onClick={() => onNavigate('automations')}><Icon name="clock" size={18} /><span className="nav-label">Automations</span></button>
-      <button type="button" className="nav-row" title={collapsed ? "Browser" : undefined} aria-label="Browser" aria-current={view === 'browser' ? 'page' : undefined} onClick={() => onNavigate('browser')}><Icon name="globe" size={18} /><span className="nav-label">Browser</span></button>
-      <button type="button" className="nav-row" data-tab title={collapsed ? "Tasks" : undefined} aria-label="Tasks" aria-current={view === 'tasks' ? 'page' : undefined} onClick={() => onNavigate('tasks')}><Icon name="issue" size={18} /><span className="nav-label">Tasks</span></button>
-      <button type="button" className="nav-row" title={collapsed ? "Pull requests" : undefined} aria-label="Pull requests" aria-current={view === 'pulls' ? 'page' : undefined} onClick={() => onNavigate('pulls')}><Icon name="pull" size={18} /><span className="nav-label">Pull requests</span></button>
+      {phone && <NowOnHome chats={chats} chatId={chatId} machines={machines} conflicts={conflicts} source={source} onOpen={onOpenChat} onChanged={onChanged} />}
+      <div className="nav-rows">
+        <button type="button" className="nav-row" data-tab title={collapsed ? "Jake" : undefined} aria-label={jakeWaits ? 'Jake, needs you' : 'Jake'} aria-description={jakeLine} aria-current={view === 'jake' ? 'page' : undefined} onClick={() => onNavigate('jake')}><span className="jake-spot" data-waits={jakeWaits || undefined}><JakeFace mood={jakeMood} outfit={jakeOutfit} size={18} close /></span><span className="nav-label">Jake</span></button>
+        <button type="button" className="nav-row" title={collapsed ? "Insights" : undefined} aria-label="Insights" aria-current={view === 'insights' ? 'page' : undefined} onClick={() => onNavigate('insights')}><Icon name="insights" size={18} /><span className="nav-label">Insights</span></button>
+        <button type="button" className="nav-row" title={collapsed ? "Running" : undefined} aria-label="Running" aria-current={view === 'running' ? 'page' : undefined} onClick={() => onNavigate('running')}><Icon name="running" size={18} /><span className="nav-label">Running</span></button>
+        <button type="button" className="nav-row" title={collapsed ? "Automations" : undefined} aria-label="Automations" aria-current={view === 'automations' ? 'page' : undefined} onClick={() => onNavigate('automations')}><Icon name="clock" size={18} /><span className="nav-label">Automations</span></button>
+        <button type="button" className="nav-row" title={collapsed ? "Browser" : undefined} aria-label="Browser" aria-current={view === 'browser' ? 'page' : undefined} onClick={() => onNavigate('browser')}><Icon name="globe" size={18} /><span className="nav-label">Browser</span></button>
+        <button type="button" className="nav-row" data-tab title={collapsed ? "Tasks" : undefined} aria-label="Tasks" aria-current={view === 'tasks' ? 'page' : undefined} onClick={() => onNavigate('tasks')}><Icon name="issue" size={18} /><span className="nav-label">Tasks</span></button>
+        <button type="button" className="nav-row" title={collapsed ? "Pull requests" : undefined} aria-label="Pull requests" aria-current={view === 'pulls' ? 'page' : undefined} onClick={() => onNavigate('pulls')}><Icon name="pull" size={18} /><span className="nav-label">Pull requests</span></button>
+        {phone && <button type="button" className="nav-row" aria-current={view === 'hosts' ? 'page' : undefined} onClick={() => onNavigate('hosts')}><Icon name="computer" size={18} /><span className="nav-label">Hosts</span></button>}
+      </div>
 
       <div className="sidebar-tree-wrap">
       <div className="section-head">
         <span>{archivedChats ? 'Archived chats' : snoozedChats ? 'Snoozed chats' : 'Projects'}</span>
+        <button type="button" className="btn devices-toggle" aria-pressed={allDevices}
+          title="Include shared chats on other devices" onClick={() => setAllDevices((value) => !value)}>
+          <Icon name="computer" size={14} />All devices
+        </button>
         <button type="button" className="btn" aria-pressed={archivedChats || snoozedChats} onClick={() => { setArchivedChats(!archivedChats && !snoozedChats); setSnoozedChats(false); }}>
           {archivedChats || snoozedChats ? 'Active chats' : 'Archived'}
         </button>
@@ -276,14 +350,14 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, chats, project
 
       <div className="tree">
         <LoadingState loading={chats === null} error={chats === null ? chatsError : ''} what="your chats" onRetry={() => announceChange(source, ['chats'])} compact skeleton={<SkRows n={9} />} />
-        {chats !== null && groups.length === 0 && (filtering
+        {chats !== null && groups.length === 0 && (!allDevices || (linked.hosts !== null && !linked.error)) && (filtering
           ? <EmptyState size="inline" title="No chats match." reason={searchFailed ? 'Messages could not be searched, only titles.' : undefined}
             action={<button type="button" className="btn sm" onClick={clearFilters}>Clear filters</button>} />
           : archivedChats ? <EmptyState size="inline" title="No archived chats." />
             : snoozedChats ? <EmptyState size="inline" title="No snoozed chats." />
             : snoozed > 0 ? <EmptyState size="inline" title="Your chats are snoozed." />
             : hiddenTemp + hiddenArchived > 0 ? <EmptyState size="inline" title="Your chats are in hidden folders." />
-              : <EmptyState size="inline" title={emptyChatListText(sharing?.unshared ?? 0, sharing?.failed)}
+              : <EmptyState size="inline" title={allDevices ? 'No chats on this page.' : emptyChatListText(sharing?.unshared ?? 0, sharing?.failed)}
                 action={sharing?.failed && <button type="button" className="btn sm outline" onClick={() => announceChange(source, ['chats'])}>Try again</button>} />)}
         {listed.map((g, i) => {
           // A pinned chat is always in sight: its project is shown, open, with all its pins.
@@ -314,7 +388,7 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, chats, project
                     <button type="button" role="menuitem" className="menu-item" onClick={() => { setMenuFor(null); onArchive(owner, !owner.archived); }}>
                       <span className="grow">{owner.archived ? 'Restore project' : 'Archive project'}</span>
                     </button>
-                    <button type="button" role="menuitem" className="menu-item danger" onClick={() => { setMenuFor(null); setDeleteEverywhere(false); setConfirm(g); }}>
+                    <button type="button" role="menuitem" className="menu-item danger" onClick={() => { setMenuFor(null); setDeleteEverywhere(false); setConfirm({ ...g, chats: g.chats.filter((chat) => !peers.has(chat.id)) }); }}>
                       <span className="grow">Delete chats...</span>
                     </button>
                   </div>
@@ -323,6 +397,7 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, chats, project
               {isOpen && list.map((c) => (
                 <ChatRow key={c.id} chat={c} current={chatId === c.id || Boolean(chatId && chatId === c.hostedId)} machines={machines}
                   conflict={conflicts?.get(c.id) ?? (c.hostedId ? conflicts?.get(c.hostedId) : undefined)} hit={found.get(c.id)}
+                  device={allDevices ? peers.get(c.id)?.machine.name ?? deviceName : undefined} peer={peers.has(c.id)}
                   source={source} onOpen={onOpenChat} onChanged={onChanged} />
               ))}
               {isOpen && g.chats.length > first && !expanded[g.key] && (
@@ -333,6 +408,20 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, chats, project
             </div>
           );
         })}
+        {allDevices && (
+          <>
+            <LoadingState loading={!linked.hosts && !linked.error} error={linked.error} what="shared chats"
+              onRetry={linked.retry} compact skeleton={<SkRows n={3} />} />
+            {linked.hosts?.some((host) => host.error) && <div className="shared-chats-note" role="status">
+              Shared chats unavailable on {linked.hosts.filter((host) => host.error).map((host) => host.machine.name).join(', ')}.
+            </div>}
+            {(linked.page > 1 || linked.page < linked.pages) && <div className="section-head">
+              <span>Other devices · {linked.page} of {Math.max(linked.page, linked.pages)}</span>
+              <button type="button" className="btn" disabled={linked.page === 1} onClick={() => linked.turnPage(-1)}>Previous</button>
+              <button type="button" className="btn" disabled={linked.page >= linked.pages} onClick={() => linked.turnPage(1)}>Next</button>
+            </div>}
+          </>
+        )}
         {groups.length > listed.length && (
           <button type="button" className="hidden-note" onClick={() => setProjectLimit((n) => n + PROJECT_PAGE)}>Show {Math.min(PROJECT_PAGE, groups.length - listed.length)} more projects</button>
         )}
@@ -367,3 +456,56 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, chats, project
     </nav>
   );
 });
+
+type SharedHost = {
+  machine: { id: string; name: string };
+  list?: { sessions: RawSession[]; page: number; total_pages: number };
+  error?: string;
+};
+
+function useSharedChats(source: Source, enabled: boolean, search: string, agent: string) {
+  const hostId = source.connection?.desktopId;
+  const [position, setPosition] = useState({ hostId, search, agent, page: 1 });
+  const page = position.hostId === hostId && position.search === search && position.agent === agent ? position.page : 1;
+  const [retry, setRetry] = useState(0);
+  const [result, setResult] = useState<{ hostId?: string; search: string; agent: string; page: number; hosts: SharedHost[] } | null>(null);
+  const [error, setError] = useState('');
+  const hosts = enabled && result?.hostId === hostId && result?.search === search && result.agent === agent && result.page === page ? result.hosts : null;
+
+  useEffect(() => {
+    setError('');
+    if (!enabled) {
+      setResult(null);
+      setPosition({ hostId, search, agent, page: 1 });
+      return;
+    }
+    let active = true;
+    let pending = false;
+    const load = async () => {
+      if (pending || document.hidden) return;
+      pending = true;
+      try {
+        const reply = await askJake<{ hosts: SharedHost[] }>(source, 'shared_chats', { page, search, agent });
+        if (active) { setResult({ hostId, search, agent, page, hosts: reply.hosts }); setError(''); }
+      } catch (failure) {
+        if (active) { setResult(null); setError(failure instanceof Error ? failure.message : 'Shared chats are unavailable.'); }
+      } finally { pending = false; }
+    };
+    const initial = window.setTimeout(load, search ? 250 : 0);
+    const timer = window.setInterval(load, 20_000);
+    document.addEventListener('visibilitychange', load);
+    return () => {
+      active = false;
+      window.clearTimeout(initial);
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', load);
+    };
+  }, [source, enabled, hostId, search, agent, page, retry]);
+
+  return {
+    hosts, page, error,
+    pages: Math.max(1, ...(hosts ?? []).map((host) => host.list?.total_pages ?? 1)),
+    retry: () => setRetry((value) => value + 1),
+    turnPage: (delta: number) => setPosition({ hostId, search, agent, page: page + delta }),
+  };
+}

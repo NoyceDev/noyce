@@ -298,10 +298,16 @@ impl Desk {
         }
     }
     async fn draft(&self) -> OutboxRow {
+        self.draft_besides(&[]).await
+    }
+    /// The newest draft that is none of `known`. The clock of a computer can step back between two
+    /// drafts, so a test that writes several names the ones it has seen.
+    async fn draft_besides(&self, known: &[&str]) -> OutboxRow {
         let db = self.db.lock().await;
         let tasks = db.jake_tasks(false).unwrap();
         let mut drafts: Vec<OutboxRow> = tasks
             .iter()
+            .filter(|it| !known.contains(&it.id.as_str()))
             .map(|it| db.jake_outbox(&it.id).unwrap().remove(0))
             .collect();
         // What waits comes first: a computer's clock can step back between two drafts.
@@ -786,13 +792,11 @@ async fn trust_covers_only_what_is_the_persons_alone() {
     it.ask("noyce_calendar", add(json!(["sam@acme.dev"])))
         .await
         .unwrap();
-    assert!(
-        !desk::may_go(&it.draft().await, &settings),
-        "Sam would get a mail"
-    );
+    let with_sam = it.draft_besides(&[&draft.task_id]).await;
+    assert!(!desk::may_go(&with_sam, &settings), "Sam would get a mail");
     let said = it.ask("noyce_calendar", add(json!([]))).await.unwrap();
     assert!(said.contains("trusts you"), "{said}");
-    let mut new = it.draft().await;
+    let mut new = it.draft_besides(&[&draft.task_id, &with_sam.task_id]).await;
     assert!(desk::may_go(&new, &settings));
     new.body = new.body.replace("Add to", "Change in");
     assert!(

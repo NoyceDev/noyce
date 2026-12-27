@@ -54,7 +54,7 @@ test('on a phone, Send later opens as a titled sheet with a close button, like t
     return route.fulfill({ response, json: body });
   });
   await openApp();
-  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Home' }).click();
   await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
   const box = page.getByPlaceholder(/^Reply/);
   await expect(box).toBeVisible();
@@ -87,7 +87,7 @@ async function openPhoneChat(page: Page, openApp: (hash?: string) => Promise<voi
     return route.fulfill({ response, json: body });
   });
   await openApp();
-  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Home' }).click();
   await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
   await expect(page.getByRole('region', { name: 'Conversation' })).toBeVisible();
 }
@@ -113,7 +113,7 @@ for (const size of [{ width: 390, height: 844 }, { width: 360, height: 740 }]) {
     const visible = await bar.locator('button, summary, select, a').evaluateAll((els) => els
       .filter((el) => el.checkVisibility())
       .map((el) => ({ name: el.getAttribute('aria-label') || el.textContent?.trim() || '', w: el.getBoundingClientRect().width, h: el.getBoundingClientRect().height })));
-    expect(visible.map((c) => c.name)).toEqual(['Back to chats', `Actions for ${LONG_TITLE}`, 'Show activity', 'Show overview']);
+    expect(visible.map((c) => c.name)).toEqual(['Back to Home', `Actions for ${LONG_TITLE}`, 'Show activity', 'Show overview']);
     for (const c of visible) { expect(c.w, c.name).toBeGreaterThanOrEqual(44); expect(c.h, c.name).toBeGreaterThanOrEqual(44); }
     // Everything that left the bar is one tap away in the overflow menu, a titled sheet on screen.
     const more = bar.getByLabel(`Actions for ${LONG_TITLE}`, { exact: true });
@@ -150,7 +150,7 @@ for (const size of [{ width: 390, height: 844 }, { width: 360, height: 740 }]) {
       await expect(approvals).toHaveAccessibleName('Approval settings');
     }
     await page.screenshot({ path: test.info().outputPath(`phone-chat-${size.width}.png`) });
-    await page.locator('.titlebar').getByRole('button', { name: /^(Show sidebar|Pin sidebar open|Back to chats)$/ }).click();
+    await page.locator('.titlebar').getByRole('button', { name: 'Back to Home' }).click();
     await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible();
   });
 
@@ -356,13 +356,13 @@ for (const size of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) 
 test('on a phone the chat list and overview open as full-width sheets', async ({ page, openApp }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openApp();
-  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Home' }).click();
   const list = page.getByRole('navigation', { name: 'Projects and chats' });
   await expect(list).toBeVisible();
   await list.locator('.chat-row').first().click();
   await expect(list).toBeHidden();
-  // Inside a chat the tabs are hidden; Show sidebar opens the list again.
-  await page.locator('.titlebar').getByRole('button', { name: /^(Show sidebar|Pin sidebar open|Back to chats)$/ }).click();
+  // Inside a chat the tabs are hidden; the way back opens Home again.
+  await page.locator('.titlebar').getByRole('button', { name: 'Back to Home' }).click();
   await list.locator('.chat-row[aria-current="page"]').click();
   await expect(list).toBeHidden();
   await page.getByRole('button', { name: 'Show overview' }).click();
@@ -388,7 +388,7 @@ test('on a short phone the chats keep a good part of the drawer, and what the ta
   await page.setViewportSize({ width: 360, height: 560 });
   await openApp();
   const tabs = page.getByRole('navigation', { name: 'Main' });
-  await tabs.getByRole('button', { name: 'Chats' }).click();
+  await tabs.getByRole('button', { name: 'Home' }).click();
   const drawer = page.getByRole('navigation', { name: 'Projects and chats' });
   await expect(drawer.getByRole('button', { name: 'Pull requests', exact: true })).toBeVisible();
   for (const name of ['Jake', 'Tasks', 'Settings']) {
@@ -403,7 +403,7 @@ test('on a short phone the chats keep a good part of the drawer, and what the ta
 test('on a short phone screen the opened file list keeps its height and the overview scrolls instead', async ({ page, openApp }) => {
   await page.setViewportSize({ width: 390, height: 560 });
   await openApp();
-  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Home' }).click();
   await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
   await page.getByRole('button', { name: 'Show overview' }).click();
   const overview = page.getByRole('complementary', { name: 'Overview' });
@@ -517,7 +517,6 @@ test.describe('the queue on a phone', () => {
       ] } });
     });
     await openApp();
-    await page.getByRole('button', { name: /^(Show sidebar|Pin sidebar open|Back to chats)$/ }).click();
     await page.locator('.chat-row:visible').first().tap();
     const queue = page.getByRole('group', { name: 'Queued messages' });
     const first = queue.locator('.queued', { hasText: 'try it with two tabs' });
@@ -829,7 +828,7 @@ test.describe('on a touch phone', () => {
       return route.continue();
     });
     await openApp();
-    await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+    await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Home' }).click();
     await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
     await page.getByRole('button', { name: 'Show overview' }).click();
     await page.getByRole('complementary', { name: 'Overview' }).getByRole('button', { name: 'Agent terminal' }).click();
@@ -843,7 +842,7 @@ test.describe('on a touch phone', () => {
   test('a tap on a web address in the terminal opens it', async ({ page, context, openApp }) => {
     await terminalWithLink(page);
     await openApp();
-    await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+    await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Home' }).click();
     await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
     await page.getByRole('button', { name: 'Show overview' }).click();
     await page.getByRole('complementary', { name: 'Overview' }).getByRole('button', { name: 'Agent terminal' }).click();
@@ -863,7 +862,7 @@ test.describe('on a touch phone', () => {
       return route.continue();
     });
     await openApp();
-    await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+    await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Home' }).click();
     await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
     await page.getByRole('button', { name: 'Show overview' }).click();
     await page.getByRole('complementary', { name: 'Overview' }).getByRole('button', { name: 'Agent terminal' }).click();
@@ -1860,7 +1859,7 @@ test.describe('with two agents installed', () => {
 
   test('Home dropdown and checkbox work at phone width', async ({ page, openApp }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await openApp();
+    await openApp('#/home');
     await page.getByRole('button', { name: /^Options/ }).click();
     await page.getByRole('dialog', { name: 'Options' }).evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
     const compare = page.getByRole('combobox', { name: 'Compare with another agent' });
@@ -2447,10 +2446,10 @@ test('responsive 9x9 grid supports independent per-row ratios, state-preserving 
   await expect(page.locator('[data-pane^="file"]')).toContainText('// draft-1');
 
   // 3. Explicit sidebar collapse: focus restores to toggle, width persists across reload
-  const sidebarToggle = page.getByRole('button', { name: /^(Hide sidebar|Unpin sidebar)$/ });
+  const sidebarToggle = page.getByRole('button', { name: 'Unpin sidebar' });
   await page.getByRole('navigation', { name: 'Projects and chats' }).getByRole('button', { name: 'New chat', exact: true }).focus();
   await sidebarToggle.click();
-  await expect(page.getByRole('button', { name: /^(Show sidebar|Pin sidebar open|Back to chats)$/ })).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByRole('button', { name: 'Pin sidebar open' })).toHaveAttribute('aria-expanded', 'false');
   await expect(page.locator('#app-sidebar-shell')).toHaveCSS('width', '56px');
   // Unpinned: pointing at the rail opens the same in-layout sidebar the toggle opens.
   await page.locator('#app-sidebar-shell').hover();
@@ -2467,7 +2466,7 @@ test('responsive 9x9 grid supports independent per-row ratios, state-preserving 
   await page.mouse.move(900, 400);
 
   await page.reload();
-  await expect(page.getByRole('button', { name: /^(Show sidebar|Pin sidebar open|Back to chats)$/ })).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByRole('button', { name: 'Pin sidebar open' })).toHaveAttribute('aria-expanded', 'false');
 
   // 4. Light theme at 1280px
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -3367,7 +3366,6 @@ test('mobile companion: narrow viewport layout, host capabilities, and axe pass'
   await page.setViewportSize({ width: 390, height: 844 });
   await openApp();
   await expect(page.locator('.titlebar')).toBeVisible();
-  await page.getByRole('button', { name: /^(Show sidebar|Pin sidebar open|Back to chats)$/ }).click();
   const firstChat = page.locator('.chat-row').first();
   await expect(firstChat).toBeVisible();
   await firstChat.click();
@@ -3587,7 +3585,7 @@ for (const size of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) 
       return route.continue();
     });
     await page.setViewportSize(size);
-    await openApp();
+    await openApp('#/home');
     await page.getByRole('button', { name: /^Claude Code|^Choose an agent/ }).first().waitFor();
     const button = page.locator('.model-btn').first();
     const limitIs = async (text: string) => {
@@ -3739,7 +3737,7 @@ for (const phone of [
     });
 
     await openApp();
-    await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+    await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Home' }).click();
     await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
 
     const composer = page.locator('.composer[data-compact="true"]');

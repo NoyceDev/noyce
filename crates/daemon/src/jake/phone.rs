@@ -34,14 +34,19 @@ pub(super) fn ready(db: &Database, rows: &mut BTreeMap<String, Value>) -> Result
             }
             "jake_brief_item" => {
                 let said = thread.get(format!("news-{id}").as_str()).map(|it| {
-                    json!({
+                    let mut said = json!({
                         "text": it.text,
                         "at": it.at,
                         "task_id": it.task_id,
                         "chat_id": it.chat_id,
                         "link": it.link,
                         "several": it.several,
-                    })
+                    });
+                    // Only for a chat that is not where he is.
+                    if let Some(on) = &it.chat_on {
+                        said["chat_on"] = json!(on);
+                    }
+                    said
                 });
                 row.insert("said".to_owned(), said.into());
             }

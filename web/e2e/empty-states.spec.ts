@@ -75,7 +75,7 @@ const settings = (section: string) => async (page: Page) => {
 
 const HOME: Place[] = [
   { name: 'Chats', says: /No chats yet/, open: async (page, size) => {
-    if (size === 'phone') await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+    if (size === 'phone') await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Home' }).click();
     return page.getByRole('navigation', { name: 'Projects and chats' });
   } },
   { name: 'Insights', hash: '#/insights', says: /No usage yet/, open: async (page) => main(page) },

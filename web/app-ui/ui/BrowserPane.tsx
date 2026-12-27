@@ -16,6 +16,7 @@ import { EmptyState } from './Primitives';
 import { LoadError, SkRows, SlowNotice, useSlowLoading } from './Skeleton';
 import { AnnotateBar, AnnotateButton, AnnotateTray, useAnnotate, type AnnotateBridge, type AnnotateState } from './AnnotateTray';
 import { revealActiveTab } from './tabStrip';
+import { agentUsesBrowser } from './agent-browser';
 
 type Bounds = { x: number; y: number; width: number; height: number };
 type Tab = { id: string; url: string };
@@ -108,6 +109,11 @@ export const desktopBrowser = () => typeof window === 'undefined' ? undefined
 /** The browser pane. While `hidden` (after Close preview) it keeps its tabs and pages and shows no page view. */
 /** How long an agent's action is announced on the pane before it runs, so it can be declined. */
 const AGENT_HOLD_MS = 2000;
+/** How long a page may go on loading after it opened before an agent works with what is there. */
+const SETTLE_MS = 10_000;
+/** How long the page of a tab waits for the next pane that shows it, before it is closed. */
+const PARTING_MS = 3000;
+const parting = new Map<string, number>();
 
 function readStoredTabs(key: string, legacyKey: string, initialUrl: string) {
   const initial = { tabs: [{ id: crypto.randomUUID(), url: allowedBrowserUrl(initialUrl) ? initialUrl : '' }] };
@@ -681,6 +687,12 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
 
   useEffect(() => {
     if (!bridge || !host.current) return;
+    if (parting.has(nativeId)) {
+      window.clearTimeout(parting.get(nativeId));
+      parting.delete(nativeId);
+      started.current = true;
+      visit.current ??= { id: crypto.randomUUID(), url: tab.url, title: '', favicon: '' };
+    }
     let alive = true;
     let lastBounds = '';
     let lastVisible: boolean | undefined;
@@ -747,7 +759,14 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
       window.removeEventListener('resize', schedule);
       document.removeEventListener('visibilitychange', schedule);
       document.removeEventListener('toggle', schedule, true);
-      if (started.current) void bridge.close(nativeId).catch(() => undefined);
+      if (started.current && chat && agentUsesBrowser(chat.id)) {
+        // The chat leaves or enters the screen: the next pane with this tab takes the page over as it is.
+        void bridge.setVisible(false, nativeId).catch(() => undefined);
+        parting.set(nativeId, window.setTimeout(() => {
+          parting.delete(nativeId);
+          void bridge.close(nativeId).catch(() => undefined);
+        }, PARTING_MS));
+      } else if (started.current) void bridge.close(nativeId).catch(() => undefined);
       started.current = false;
     };
   }, [bridge, nativeId, browserProfileId]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -766,11 +785,19 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
       setNavigation((state) => ({ ...state, loading: true, loadProgress: 0.25, error: '', errorCode: '', errorCategory: '' }));
       reportInfo.current(tab.url ? siteLabel(tab.url) : siteLabel(url), '', true);
       await opening;
-      const result = await bridge.state(nativeId);
+      let result = await bridge.state(nativeId);
+      // A page may replace the load we asked for with its own (a check on the first visit, a redirect
+      // in the page): it is still loading then, not failed.
+      for (const until = Date.now() + SETTLE_MS; result.loading && !result.error && Date.now() < until;) {
+        // Each look takes the page's events with it.
+        handleEvents.current(result.events);
+        await new Promise((resolve) => { window.setTimeout(resolve, 250); });
+        result = await bridge.state(nativeId);
+      }
       handleEvents.current(result.events);
       setNavigation(result);
       reportInfo.current(result.title ?? '', result.favicon ?? '', result.loading);
-      if (allowedBrowserUrl(result.url) && !result.error && !result.loading) {
+      if (allowedBrowserUrl(result.url) && !result.error) {
         remember(result);
         reportUrl.current(result.url);
         if (!editing.current) setDraft(result.url);

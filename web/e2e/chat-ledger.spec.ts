@@ -102,7 +102,6 @@ test('a topic is renamed from State', async ({ page, openApp }) => {
 test('the menu of marks closes with Escape and works on a phone', async ({ page, openApp }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openApp();
-  await page.getByRole('button', { name: /^(Show sidebar|Pin sidebar open|Back to chats)$/ }).click();
   await page.locator('.chat-row:visible').first().click();
   const row = page.locator('.chat-scroll .bubble-wrap').first();
   const open = row.locator('.message-marks > summary');
@@ -158,7 +157,6 @@ test.describe('on a touch screen', () => {
 
   test('the mark button shows for the message you tap, and every option can be reached', async ({ page, openApp }, testInfo) => {
     await openApp();
-    await page.getByRole('button', { name: /^(Show sidebar|Pin sidebar open|Back to chats)$/ }).click();
     await page.locator('.chat-row:visible').first().tap();
     const bubble = page.locator('.chat-scroll .bubble-wrap').first();
     const marks = bubble.locator('.message-marks');

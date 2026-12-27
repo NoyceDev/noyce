@@ -97,15 +97,15 @@ export const test = base.extend<Fixtures, { daemon: Daemon }>({
     const agents = [...(claudeInstalled ? ['claude'] : []), ...alsoInstalled];
     if (agents.length) await reportInstalled(page, daemon.base, agents);
     await use(page);
+    // The console keeps polling; a route handler still awaiting a response when the test ends
+    // would fail with "Response has been disposed". Let in-flight handlers finish quietly.
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
   },
   openApp: async ({ page, daemon }, use) => {
     await use(async (hash = '') => {
       await page.goto(`${daemon.consoleUrl}${hash}`);
       await expect(page.locator('.app')).toBeVisible();
     });
-    // The console keeps polling; a route handler still awaiting a response when the test ends
-    // would fail with "Response has been disposed". Let in-flight handlers finish quietly.
-    await page.unrouteAll({ behavior: 'ignoreErrors' });
   },
 });
 

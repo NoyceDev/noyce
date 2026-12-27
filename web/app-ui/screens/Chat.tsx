@@ -1,3 +1,4 @@
+import { QuotaBanner } from './QuotaBanner';
 import { ResumeOnReset } from '../ui/ResumeOnReset';
 import { type Block, blocks, type Step } from './chat-blocks';
 import { planWorkspaceShells, workspaceShellFailure } from './workspace-shell';
@@ -26,7 +27,7 @@ import { limitsForOrigin, limitsOriginOfWorkspace, originOfWorkspace } from '../
 import { CHAT_PAGE, errorCode, isBusyRefusal, type QuestionAnswer, type Approval, type Change, type GitBranch, type Chat as ChatT, type Message, type Model, type ProviderLimits, type Source, type HandoffPrepare } from '../data/source';
 import { HandoffSummaryDialog } from '../ui/HandoffSummaryDialog';
 import { HandoffNotice, MessageMarks, StateSection, useHandoff } from '../ui/ChatState';
-import { ago, agentName, stamp, when, reason } from '../ui/format';
+import { ago, agentName, stamp, reason } from '../ui/format';
 import { QuestionCard } from '../ui/QuestionCard';
 import { ToLatest } from '../ui/ToLatest';
 import { Icon } from '../ui/Icon';
@@ -64,7 +65,8 @@ import {
 } from '../ui/workspace-layout';
 import { registerLinkHost } from '../ui/links';
 import { isPaneAgentRequest, observePanes, planSplit, resolveAgentPane, type PaneAgentRequest } from '../ui/pane-agent';
-import { BrowserPane, desktopBrowser, useBrowserStatus, type BrowserReply, type BrowserRequest } from '../ui/BrowserPane';
+import { BrowserPane, desktopBrowser, useBrowserStatus, type BrowserReply } from '../ui/BrowserPane';
+import { agentUsedBrowser, useAgentRequests, workspaceResourcesKey } from '../ui/agent-browser';
 import { DevicePane } from '../ui/DevicePane';
 import { ANNOTATE_TOGGLE, notesLabel } from '../ui/annotate';
 import { allowedBrowserUrl, hideBrowserView, showBrowserView, type BrowserView } from '../ui/browser-tabs.mjs';
@@ -1017,6 +1019,7 @@ function Conversation({ conv, source, chat, limits, onChanged, onOpenPreview, on
   } = conv;
   // Said only when the computer takes its time: a copy from last time is on screen meanwhile.
   const catchingUp = useSlowLoading(messages !== null && !fresh && !loadError, 1000);
+  const quotaPreference = `quota-banner:${source.connection?.desktopId ?? 'local'}:${agentLimits?.provider ?? chat.agent}:${agentLimits?.account ?? ''}`;
   // Not the chat itself: it is a new object on every refresh, and the pictures would load again.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const picture = useMemo(() => loadPicture(source, chat), [source, chat.id, chat.hostedId, chat.workspace]);
@@ -1182,11 +1185,9 @@ function Conversation({ conv, source, chat, limits, onChanged, onOpenPreview, on
           ))}
 
           {switchStatus && !pendingHandoff && <div className="notice" role="status"><progress className="handoff-progress" aria-label={switchStatus} /><span>{switchStatus}</span></div>}
-          {next && (
-            <div className="notice" role="status">
-              <span className="grow">{agentLimits?.name} runs out around {when(agentLimits?.headline?.runsOutAt ?? null)} (est.). {next.name} has {Math.round(next.headline?.leftPct ?? 0)}% left.</span>
-              <SwitchButton targetName={next.name} busy={switching} onSwitch={() => void beginSwitch(next.provider, undefined, true)} />
-            </div>
+          {agentLimits && (
+            <QuotaBanner key={quotaPreference} preference={quotaPreference} current={agentLimits} next={next}
+              switching={switching} onSwitch={(provider) => void beginSwitch(provider, undefined, true)} />
           )}
           {(!watchOnly || chat.agent === 'generic-cli') && !isRemoteChat(chat) && <AgentEnded key={`exit-${conversationKey(chat)}`} source={source} chat={chat} onResumed={() => { load(); onChanged?.(); }} onError={setError} />}
           <SpendLimitNotice source={source} chatId={chat.id} />
@@ -1566,7 +1567,6 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   const [terminal, setTerminalKind] = useState<null | 'agent'>(chat.agent === 'generic-cli' ? 'agent' : null);
   // A closed browser pane stays in this list, hidden, so reopening it brings its tabs back.
   const [browserViews, setBrowserViews] = useState<BrowserView[]>([]);
-  const [browserAgent, setBrowserAgent] = useState<BrowserRequest | null>(null);
   const [terminalViews, setTerminalViews] = useState<{ id: string; chat: ChatT; workspace: boolean }[]>([]);
   const [agentChoices, setAgentChoices] = useState<ChatT[]>([]);
   const [models, setModels] = useState<Model[]>([]);
@@ -1788,7 +1788,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
       })
       .finally(() => { shellOpening.current = false; });
   };
-  const resourceKey = `noyce-workspace-resources:${chat.id}`;
+  const resourceKey = workspaceResourcesKey(chat.id);
   const [restoringResources, setRestoringResources] = useState(true);
   useEffect(() => {
     let alive = true;
@@ -1914,30 +1914,13 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   // Web links anywhere in the console open in this chat's Browser pane (desktop app only).
   useEffect(() => registerLinkHost((url) => revealBrowser.current(url)), []);
   const browserSession = chat.hostedId || chat.id;
-  useEffect(() => {
-    if (restoringResources || source.kind !== 'local' || !desktopBrowser()) return;
-    let alive = true;
-    let timer = 0;
-    const poll = async () => {
-      if (document.hidden) {
-        timer = window.setTimeout(poll, 500);
-        return;
-      }
-      try {
-        const reply = await source.command({ type: 'browser_poll', session_id: browserSession }, 'browser_poll', 3000);
-        if (!alive) return;
-        const queued = reply.request as BrowserRequest | PaneAgentRequest | null;
-        // Pane actions are answered here and never take over the browser pane.
-        if (isPaneAgentRequest(queued)) { void paneAgent.current(queued); return void (timer = window.setTimeout(poll, 500)); }
-        const pending = queued as BrowserRequest | null;
-        if (pending) revealBrowser.current();
-        setBrowserAgent((current) => pending ?? (current?.id === reply.active_id ? current : null));
-      } catch { /* Keep browsing while the daemon reconnects. */ }
-      if (alive) timer = window.setTimeout(poll, 500);
-    };
-    timer = window.setTimeout(poll, 500);
-    return () => { alive = false; clearTimeout(timer); };
-  }, [source, browserSession, restoringResources]);
+  const { agent: browserAgent, reply: replyToBrowserAgent } = useAgentRequests(source, browserSession, !restoringResources && source.kind === 'local' && Boolean(desktopBrowser()), (request) => {
+    // Pane actions are answered here and never take over the browser pane.
+    if (isPaneAgentRequest(request)) { void paneAgent.current(request); return true; }
+    agentUsedBrowser(chat.id);
+    revealBrowser.current();
+    return false;
+  }, () => setToast('Could not return the agent action because its request expired or the daemon is offline. Request it again in this chat.'));
   // noyce_workspace: report, open and resize panes for an agent. It never closes a pane or
   // resets the layout, and it answers with the layout read back from the window.
   const workspaceRoot = useRef<HTMLDivElement | null>(null);
@@ -2002,11 +1985,6 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   paneAgent.current = async (request: PaneAgentRequest) => {
     const reply = await runPaneAgent(request);
     void source.command({ type: 'browser_reply', session_id: browserSession, id: request.id, ...reply }, 'browser_reply', 3000).catch(() => undefined);
-  };
-  const replyToBrowserAgent = (id: string, reply: BrowserReply) => {
-    setBrowserAgent((current) => current?.id === id ? null : current);
-    void source.command({ type: 'browser_reply', session_id: browserSession, id, ...reply }, 'browser_reply', 3000)
-      .catch(() => setToast('Could not return the agent action because its request expired or the daemon is offline. Request it again in this chat.'));
   };
   const remoteChat = isRemoteChat(chat);
   // The machine's own name (Settings > Machines), not its ssh host alias.
@@ -2589,14 +2567,6 @@ async function firstModelId(source: Source, agent: string): Promise<string> {
   if (picked) return picked;
   const models = await source.models().catch(() => []);
   return models.find((m) => m.agent === agent && m.id !== '@default')?.id ?? '@default';
-}
-
-function SwitchButton({ targetName, busy, onSwitch }: { targetName: string; busy: boolean; onSwitch: () => void }) {
-  return (
-    <button type="button" className="btn primary" disabled={busy} onClick={onSwitch}>
-      {busy ? 'Switching...' : `Switch to ${targetName}`}
-    </button>
-  );
 }
 
 const GIT_LETTER: Record<string, string> = { modified: 'M', added: 'A', untracked: 'U', deleted: 'D', renamed: 'R', copied: 'C', conflicted: '!' };

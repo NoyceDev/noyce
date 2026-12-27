@@ -612,7 +612,7 @@ async function mountApp(
 
 async function openPrimaryChat(page: Page, width: number, scenario: Scenario) {
   if (width < 761) {
-    await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+    await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Home' }).click();
   }
   await page.locator('.chat-row').first().click();
   await expect(page.locator('#composer-input')).toBeVisible();

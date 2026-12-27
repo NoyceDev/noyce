@@ -90,6 +90,7 @@ export default function Page() {
           <li>{"Work on code: do SHOP-42, or do SHOP-42 with Claude Opus on high, in WSL. Without a name he takes an agent that has room."}</li>
           <li>{"Reviews: read this pull request. An agent reads what it changes, without running any of it, and he drafts the comment. GitHub, GitLab and Bitbucket."}</li>
           <li>{"Your chats: find one, read it, write in it, stop it or move it to another agent. He tells you the answer when it is there."}</li>
+          <li>{"The other way round: say in any chat that Jake should know something or remind you, and its agent leaves him a note. He shows which chat it came from, and does nothing else for it until you say so."}</li>
           <li>{"What you would click in Noyce: make a folder, clone a repository, look at changes, commit, push, open or merge a pull request, tidy up chats."}</li>
           <li>{"Everyday things: reminders on days and times you choose, timers, lists, questions, and work to do later or every week."}</li>
           <li>{"Your calendar and mail, once connected: what is on, where the gaps are, who wrote. He writes answers and events for you."}</li>
@@ -99,6 +100,7 @@ export default function Page() {
       <section id="computers">
         <h2>{"Can one text use several agents on several computers?"}</h2>
         <p>{"Yes. Write: get Codex to check the plan, then have Antigravity build it on the Mac mini. The steps run one after the other, in the order you gave, and each gets your words, the last report and the code. One message has a row for each step: who, where and how it stands. A tap opens that step's chat."}</p>
+        <p>{"He knows the chats on all of them. Ask about one by what it is about: tell the chat about the oven plan on my laptop to compare two more suppliers. He finds it wherever it is, writes there and brings you the answer. The same goes for the rest of Noyce: say which computer you mean and he does it there. Remote has to be on, on both computers, and one that is off he names instead of guessing."}</p>
         <p>{"Separate jobs do not wait for each other when they are on different computers. Write: fix the login on my laptop while you update the docs on the VM. He starts an agent on each and answers in the same conversation. He does not have to move for that, and it works with every computer he can use, however many you have."}</p>
         <ul>
           <li>{"Where a step can run: this computer, WSL, another computer with Noyce that you allowed for Jake, or an SSH machine from Settings > Machines, which needs git, tmux, the project and the agent signed in."}</li>
@@ -107,7 +109,7 @@ export default function Page() {
           <li>{"He looks first whether each computer, project, agent and plan is ready. What is missing he says at once, with what would work. He never swaps an agent or a computer by himself."}</li>
           <li>{"If a computer stops answering, its step goes on there. After ten minutes he tells you, and you can wait or name another one."}</li>
         </ul>
-        <p>{"Each step has the permissions Jake's work has on the computer it runs on, never more. Computers with Noyce need the same version."}</p>
+        <p>{"Each step has the permissions Jake's work has on the computer it runs on, never more. For steps, computers with Noyce need the same version."}</p>
       </section>
       <section id="permission">
         <h2>{"What does he do without asking?"}</h2>

@@ -167,7 +167,13 @@ async fn answer(
             super::chat::wake(db);
             return Ok(json!({"type": "jake"}));
         }
+        "shared_chats" => return Ok(super::across::shared_chats(request).await),
         "step_chat" => {
+            // A chat of the person's on one of his computers, or the one of a step.
+            if let Some((on, chat)) = word("machine").zip(word("chat")) {
+                let asked = request["request"].clone();
+                return super::across::screen(db, on, chat, asked, phone).await;
+            }
             let step = word("step").ok_or("Say which step.")?;
             let reach = super::hop::reach(db);
             let asked = request["request"].clone();
@@ -246,6 +252,8 @@ async fn answer(
                 .jake_remove_reminder(id)
                 .map_err(|error| error.to_string())?;
         }
+        // From the agent of a chat, not from the person.
+        "chat_note" => super::tools::keep_note(&*db.lock().await, request)?,
         "tick" => {
             let id = request.get("id").and_then(Value::as_i64);
             let id = id.ok_or("Say which one.")?;

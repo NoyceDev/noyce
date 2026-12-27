@@ -97,7 +97,7 @@ async function mockRepos(page: Page, statuses: unknown[]) {
 test('a chat starts from a listed repository and branch, with step progress and Retry', async ({ page, openApp }) => {
   const failed = prep('failed', 3, { error: 'GitHub did not let this sign-in read acme/widgets. Check the repository access on GitHub, or sign in again under Settings, Connections, then press Retry. Nothing on this computer was changed.' });
   const { asked, prompts } = await mockRepos(page, [prep('running', 3), failed, prep('running', 5, { attempts: 2 }), prep('done', 7, { session_id: 'codex-1', attempts: 2 })]);
-  await openApp('#/');
+  await openApp('#/home');
 
   await openRepos(page);
   const where = page.getByRole('radiogroup', { name: 'Where the repository is' });
@@ -148,7 +148,7 @@ test('a chat starts from a listed repository and branch, with step progress and 
 test('on a phone, a clone URL is checked, prepared and can be cancelled with large targets', async ({ page, openApp }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const { asked } = await mockRepos(page, [prep('running', 3)]);
-  await openApp('#/');
+  await openApp('#/home');
 
   expect(await openRepos(page)).toBeGreaterThanOrEqual(44);
   await page.getByRole('radiogroup', { name: 'Where the repository is' }).getByRole('radio', { name: 'Clone URL' }).click();
@@ -186,7 +186,7 @@ test('a new project from a repository asks the trust question before the agent s
   const folder = 'D:\\noyce-e2e-missing\\repos\\github.com\\acme\\widgets';
   const waiting = prep('running', 6, { waiting_trust: folder, clone_path: folder });
   const { asked, prompts } = await mockRepos(page, [waiting, waiting, prep('done', 7, { session_id: 'codex-1' })]);
-  await openApp('#/');
+  await openApp('#/home');
   await openRepos(page);
   await page.getByRole('listbox', { name: 'Recent GitHub repositories' }).getByRole('option', { name: /acme\/widgets/ }).click();
   await useRepository(page);
@@ -219,7 +219,7 @@ test('GitHub without the Noyce app offers to choose repositories instead of an e
     }
     return route.fallback();
   });
-  await openApp('#/');
+  await openApp('#/home');
   await openRepos(page);
   const setup = page.locator('.repo-setup');
   await expect(setup.getByRole('link', { name: 'Choose repositories on GitHub' })).toHaveAttribute('href', /github\.com\/apps\/noyce-app\/installations\/new/);

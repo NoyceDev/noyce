@@ -892,7 +892,7 @@ impl Engine {
         let mut prompt = match listed {
             Some(step) => {
                 let chat = match &step.from_chat {
-                    Some(chat) => match super::chats::last_words(&self.db, chat).await {
+                    Some(chat) => match super::across::last_words(&self.db, chat).await {
                         Ok(text) => Some(text),
                         Err(why) => {
                             self.ask(task, &why).await?;

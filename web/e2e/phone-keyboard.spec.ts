@@ -33,7 +33,7 @@ test('one tap sends in a chat and closes the keyboard', async ({ page, openApp }
   let started = 0;
   await page.route('**/api/v1/sessions/launch', (route) => { started += 1; return route.fulfill({ json: { session_id: 'phone-1' } }); });
   await page.route(/\/api\/v1\/sessions\/phone-1\//, (route) => route.fulfill({ json: route.request().method() === 'POST' ? { ok: true } : [] }));
-  await openApp();
+  await openApp('#/home');
   const box = page.locator('.composer textarea');
   await box.tap();
   // Answered by the box itself, so the page stays as it is.
@@ -52,7 +52,7 @@ test('one tap sends in a chat and closes the keyboard', async ({ page, openApp }
 });
 
 test('a button of the message box works with the first tap while the keyboard is open', async ({ page, openApp }) => {
-  await openApp();
+  await openApp('#/home');
   await page.locator('.composer textarea').tap();
   await tapOnce(page, page.locator('.composer .options-btn'));
   await expect(page.getByRole('dialog', { name: 'Options' })).toBeVisible();
@@ -85,9 +85,9 @@ for (const place of ['home', 'chat', 'jake'] as const) {
       for (const s of body.sessions ?? []) s.managed = true;
       return route.fulfill({ response, json: body });
     });
-    await openApp(place === 'jake' ? '#jake' : undefined);
+    await openApp(place === 'jake' ? '#jake' : '#/home');
     if (place === 'chat') {
-      await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).tap();
+      await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Home' }).tap();
       await page.locator('.chat-row').first().tap();
       await expect(page.locator('.chat-scroll')).toBeVisible();
     }

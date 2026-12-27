@@ -1,6 +1,7 @@
 //! `noyce_app`: the commands of the app itself, for Jake. What sends, merges or deletes asks the
 //! person first. Permissions, sign-ins and terminals are not in the list: only the person has them.
 
+use super::across::{Asking, Wants};
 use super::tools::word;
 use crate::remote::dispatch;
 use noyce_core::jake::AutoStartRule;
@@ -482,7 +483,8 @@ pub(super) fn definition() -> Value {
             "required": ["command"],
             "properties": {
                 "command": { "type": "string" },
-                "with": { "type": "object", "description": "Like {\"path\": \"code/shop\"}." }
+                "with": { "type": "object", "description": "Like {\"path\": \"code/shop\"}." },
+                "on": super::across::on_field()
             },
             "additionalProperties": false
         }
@@ -539,25 +541,18 @@ fn read(args: &Value) -> Result<(&'static Command, Map<String, Value>), String> 
     Ok((command, with))
 }
 
-pub(super) async fn work(
-    db: &Arc<Mutex<Database>>,
-    host: &str,
-    args: &Value,
-) -> Result<String, String> {
-    let mut asked = None;
-    let said = Box::pin(run(db, host, args, &mut asked)).await;
-    if let Some(what) = asked {
-        super::chats::late(db, host, &what, said.as_ref().err().map(String::as_str)).await;
-    }
-    said
+/// Whether a call is about Jake himself, who is on one computer, or about no computer.
+pub(super) fn is_his(args: &Value) -> bool {
+    let command = word(args, "command").unwrap_or_default();
+    matches!(command, "help" | SETTINGS | STARTS_ALONE)
 }
 
 /// What the person was `asked` and did not say no to is left there.
-async fn run(
+pub(super) async fn run(
     db: &Arc<Mutex<Database>>,
     host: &str,
     args: &Value,
-    asked: &mut Option<String>,
+    asked: &mut Asking,
 ) -> Result<String, String> {
     if word(args, "command") == Some("help") {
         let all: Vec<_> = COMMANDS.iter().map(usage).collect();
@@ -716,7 +711,7 @@ async fn settings(
     host: &str,
     his: bool,
     with: &Map<String, Value>,
-    asked: &mut Option<String>,
+    asked: &mut Asking,
 ) -> Result<String, String> {
     let change = match with.get("change") {
         Some(Value::Object(change)) => change.clone(),
@@ -782,7 +777,7 @@ async fn answer(
     db: &Arc<Mutex<Database>>,
     host: &str,
     with: &Map<String, Value>,
-    asked: &mut Option<String>,
+    asked: &mut Asking,
 ) -> Result<String, String> {
     use noyce_core::approval::{Decider, Decision};
     let named = with.get("session_id").cloned().unwrap_or_default();
@@ -860,7 +855,7 @@ async fn press(
     id: &str,
     title: &str,
     with: &Map<String, Value>,
-    asked: &mut Option<String>,
+    asked: &mut Asking,
 ) -> Result<String, String> {
     let nothing = || format!("Nothing waits for an answer in {title}.");
     let record = crate::session_setup::host_of(db, id).await;
@@ -933,7 +928,7 @@ async fn starts_alone(
     db: &Arc<Mutex<Database>>,
     host: &str,
     with: &Map<String, Value>,
-    asked: &mut Option<String>,
+    asked: &mut Asking,
 ) -> Result<String, String> {
     let said = |key: &str| {
         with.get(key)
@@ -1023,8 +1018,16 @@ pub(super) async fn yes(
     host: &str,
     summary: &str,
     detail: &str,
-    asked: &mut Option<String>,
+    asked: &mut Asking,
 ) -> Result<(), String> {
+    let wants = Wants {
+        question: summary.to_owned(),
+        detail: detail.to_owned(),
+        writes: None,
+    };
+    if let Some(said) = asked.far(wants) {
+        return said;
+    }
     let registry = crate::approvals::global();
     let card = registry
         .create_detailed("Jake", host, TOOL, summary, detail, HOLD_SECS)
@@ -1040,7 +1043,7 @@ pub(super) async fn yes(
     });
     let said = registry.wait(&card.id).await;
     if said != crate::approvals::Outcome::Deny {
-        *asked = Some(summary.trim_end_matches('?').to_owned());
+        asked.what = Some(summary.trim_end_matches('?').to_owned());
     }
     match said {
         crate::approvals::Outcome::Allow | crate::approvals::Outcome::AllowForProviderSession => {

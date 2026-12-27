@@ -11,7 +11,7 @@ export type JakeMood = 'watching' | 'working' | 'waiting' | 'done';
 
 export type JakeMessage = {
   id: string; mine: boolean; text: string; at: string;
-  about: string | null; task_id: string | null; /** The chat it is about, when it is about no task. */ chat_id?: string | null; error: string | null;
+  about: string | null; task_id: string | null; /** The chat it is about, when it is about no task. */ chat_id?: string | null; /** The computer that chat is on, when it is not his. */ chat_on?: string | null; error: string | null;
   reply_to: JakeQuote | null; reactions: { mine: boolean; emoji: string }[]; starred: boolean;
   /** He speaks of several things at once, so no one link is meant. */
   several?: boolean;
@@ -103,8 +103,8 @@ export function taskWords({ task }: JakeTask): string {
   return words[task.status] ?? task.status;
 }
 
-/** One of the computers he may run on. `away`: why it does not have his latest. */
-export type JakeComputer = { id: string; name: string; away?: string | null };
+/** One of the computers he may run on. `away`: why it does not have his latest. `remote`: what a phone knows it by. */
+export type JakeComputer = { id: string; name: string; away?: string | null; remote?: string | null };
 /** Where he can run. With only this computer there is no `list`. */
 export type JakeMachines = {
   me?: string; on?: string | null; arriving?: boolean; /** Let in, and nothing has arrived yet. */ joining?: boolean; trouble?: string | null;

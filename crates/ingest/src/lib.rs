@@ -398,6 +398,9 @@ fn map_wsl_projects(batch: &mut noyce_adapters::ParsedBatch, distro: &str) {
         quota.origin = format!("wsl:{distro}");
     }
     for project in &mut batch.projects {
+        if project.is_unassigned() {
+            continue;
+        }
         let Some(unc) = noyce_core::wsl::linux_to_unc(distro, &project.repo_root) else {
             continue;
         };
@@ -1615,5 +1618,18 @@ mod bounded_read_tests {
             .expect("saved");
         assert_eq!(checkpoint.last_read_offset, complete);
         assert_eq!(checkpoint.file_size, log.len() as u64);
+    }
+
+    #[test]
+    fn map_wsl_projects_leaves_unassigned_project_unmapped() {
+        let unassigned = Project::from_origin(None, "/unknown", None);
+        assert!(unassigned.is_unassigned());
+        let mut batch = noyce_adapters::ParsedBatch {
+            projects: vec![unassigned.clone()],
+            ..Default::default()
+        };
+        map_wsl_projects(&mut batch, "Ubuntu-22.04");
+        assert_eq!(batch.projects[0].repo_root, unassigned.repo_root);
+        assert!(batch.projects[0].is_unassigned());
     }
 }

@@ -14,7 +14,7 @@ for (const width of [1440, 960, 390]) {
         path: path.resolve(__dirname, '../app-ui/app.css'), contentType: 'text/css',
       }));
       await openApp();
-      if (width === 390) await page.getByRole('button', { name: 'Chats', exact: true }).click();
+      if (width === 390) await page.getByRole('button', { name: 'Home', exact: true }).click();
       await page.locator('.chat-row').first().click();
       const chatId = decodeURIComponent(new URL(page.url()).hash.split('/').at(-1)!);
       const questions = [{

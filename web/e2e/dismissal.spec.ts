@@ -18,7 +18,7 @@ for (const width of [1440, 390]) {
   test(`outside clicks dismiss action menus and preview dialog at ${width}px`, async ({ page, openApp }) => {
     await page.setViewportSize({ width, height: 900 });
     await openApp();
-    if (width === 390) await page.getByRole('button', { name: 'Chats', exact: true }).click();
+    if (width === 390) await page.getByRole('button', { name: 'Home', exact: true }).click();
     await page.locator('.chat-row').first().click();
     const selectors = ['.titlebar .chat-actions'];
     if (width === 1440) selectors.push('.titlebar .move-workspace-pane', '.add-pane', 'approvals');

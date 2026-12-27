@@ -72,10 +72,12 @@ The server exposes the Noyce tools below, plus one typed tool for each connected
   whether or not the pane is on screen, and while it runs in a chat the user is not looking
   at, the app says so and offers to open that chat. Click and type actions follow
   Settings > Agents > Let agents control the browser pane (on by default), and a request
-  waits up to 30 seconds once claimed by Noyce Desktop. If no Desktop pane claims the
-  request within 1.5 seconds (such as on Phone, background bots, or headless hosts), Noyce
-  falls back to an isolated per-profile headless Chromium worker (`NOYCE_HEADLESS_BROWSER=0`
-  disables fallback). Browser cookies and storage are isolated per profile in both Desktop
+  waits up to 30 seconds once claimed by Noyce Desktop. The chat does not have to be on
+  screen: an open Noyce Desktop window keeps its browser for ten minutes after the agent last
+  used it, and has 5 seconds to take a request. Without such a window (Phone only, background
+  bots, headless hosts) Noyce falls back after 1.5 seconds to an isolated per-profile headless
+  Chromium worker, and the result says so in `browser` (`NOYCE_HEADLESS_BROWSER=0` disables
+  the fallback). Browser cookies and storage are isolated per profile in both Desktop
   (`persist:noyce-profile-<id>`) and headless mode (`<NOYCE_HOME>/profiles/<id>/browser-data`).
 - `noyce_session_status`: Lists active and recent sessions: `session_id`, `agent`, `model`,
   `state`, `title`, and the API-equivalent `cost_usd` with its `cost_basis` trust label.
@@ -104,6 +106,12 @@ The server exposes the Noyce tools below, plus one typed tool for each connected
   `gotchas`). It is a Markdown file per project in `<NOYCE_HOME>/memory`, which the user can read
   and edit; each line an agent adds says which one. Only the user takes something out. Needs the
   running daemon.
+- `noyce_tell_jake`: Leaves a note for Jake (`text`, up to 1,000 characters), on whichever of the
+  user's computers he is. With `remind_at` (`YYYY-MM-DD HH:MM`, the user's time) he also reminds them
+  then. The note shows in his conversation with the name of the chat it came from. It starts nothing:
+  his agent reads it with the user's next message, marked as not theirs, and it never counts as a yes.
+  Listed once the user has met Jake, in chats Noyce started; not for workers and not for Jake himself.
+  He takes 20 notes an hour. Needs the running daemon.
 - `noyce_jake`: Only in the chat that speaks as Jake: his tasks and drafts, the user's lists,
   reminders and timers, reading a file or picture the user sent him, and reacting to a message. It
   cannot approve or send anything.
@@ -115,14 +123,20 @@ The server exposes the Noyce tools below, plus one typed tool for each connected
   a check that wanted changes twice; `hand` gives a step to somebody else the user named. No field
   sets permissions: a step gets what Jake's steps may do on the computer it runs on, never Skip all.
 - `noyce_chat`: Only in the chat that speaks as Jake: `list`, `read`, `open`, `write`, `stop` and
-  `switch` for the user's chats, with every agent. `open` takes the project, the agent and, when the
-  user names one, the computer or WSL (`on`). An agent it starts or wakes never gets Skip all
-  permissions, and it does not write to a chat that has them.
+  `switch` for the user's chats, with every agent, on every computer that reads Jake. `list` covers
+  all of them, finds a chat by its title, project or folder, or else by what was said in it, and
+  names a computer that did not answer. `on` keeps a call to one computer or WSL; `open` needs it for
+  another computer. An agent it starts or wakes never gets Skip all permissions, and it writes to a
+  chat that has them only after the user said yes for that chat.
 - `noyce_app`: Only in the chat that speaks as Jake: runs a command of the app (`command`, and its
   fields in `with`; `help` lists them), such as making a folder, cloning a repository, git and
-  worktree actions, and renaming or archiving a chat. Pushing, opening, readying or merging a pull
+  worktree actions, and renaming or archiving a chat. `on` runs it on another of the user's computers,
+  and a chat named in `with` is found on whichever has it. Pushing, opening, readying or merging a pull
   request, throwing changes away and deleting a chat ask the user first, every time. Permissions,
   sign-ins and terminals are not among them.
+- In that chat `noyce_running`, `noyce_targets`, `noyce_quota_status`, `noyce_pr_status` and
+  `noyce_automation` take `on` too. The other computer does the work itself with what it allows; what
+  needs a yes is asked in Jake's conversation. Both need Remote on.
 - `noyce_calendar`, `noyce_mail`: Only in the chat that speaks as Jake: the calendars and mailboxes the
   user connected in Settings > Jake. Reading leaves no trace. An event or a mail is written down
   and waits for the user's yes; a mail always does.

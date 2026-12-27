@@ -1,6 +1,7 @@
 //! Where work goes when the person names a computer: a folder of the project on this computer,
 //! inside WSL, or on one of their machines.
 
+use super::across::Where;
 use super::tools::project_anywhere;
 use crate::automation::store;
 use crate::ssh::SshTarget;
@@ -16,6 +17,9 @@ use tokio::sync::Mutex;
 const HERE: [&str; 9] = [
     "windows", "mac", "macos", "linux", "laptop", "desktop", "pc", "computer", "here",
 ];
+
+/// Words of [`HERE`] that with several computers can mean another one.
+const OF_ONE: [&str; 5] = ["laptop", "desktop", "pc", "computer", "windows"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Spot {
@@ -86,6 +90,14 @@ pub(super) async fn at(
     project: Project,
     place: &str,
 ) -> Result<Spot, String> {
+    match super::across::which(db, place).await? {
+        Where::Peer(machine) => return Ok(Spot::Peer(machine)),
+        // "My laptop" is this computer only when it is one.
+        Where::Unknown(why) if OF_ONE.iter().any(|it| place.to_lowercase().contains(it)) => {
+            return Err(why);
+        }
+        Where::Here | Where::Unknown(_) => {}
+    }
     let me = super::hop::own_id();
     let (folders, targets, mut peers) = store(db, |db| {
         let mut folders = db.known_workspace_folders()?;

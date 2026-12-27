@@ -21,7 +21,7 @@ import { Bubble, Quoted, plain, quoteOf } from '../ui/jake/Bubble';
 import { ClearChat } from '../ui/jake/ClearChat';
 import { JakeFace } from '../ui/jake/JakeFace';
 import { JakeOnboarding } from '../ui/jake/JakeOnboarding';
-import { stepChatId } from '../data/step-chat';
+import { farChatId, stepChatId } from '../data/step-chat';
 import { Steps } from '../ui/jake/Steps';
 import { Lightbox, type LightboxImage } from '../ui/Lightbox';
 import { EmptyState } from '../ui/Primitives';
@@ -150,23 +150,28 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
     else void saveToDevice(p.name, { dataUrl: p.dataUrl, text: p.content });
   };
   const there = state && elsewhere(state);
-  const openStep = (step: JakeStep) => {
-    const at = step.machine ?? there?.id;
-    if (!at || at === state?.machines?.me) { onOpenChat(step.chat!); return; }
+  const openAt = (chat: string, machine: string | null | undefined, far: (machine: string) => string) => {
+    const at = machine ?? there?.id;
+    if (!at || at === state?.machines?.me) { onOpenChat(chat); return; }
     // A phone changes to that computer; a desktop opens it over the line between them.
-    if (source.connection?.hosts?.some((it) => it.id === at && it.remoteEnabled)) { source.connection.selectHost?.(at); onOpenChat(step.chat!); return; }
-    onOpenChat(stepChatId(step.step!));
+    const remote = state?.machines?.list?.find((it) => it.id === at)?.remote;
+    if (remote && source.connection?.hosts?.some((it) => it.id === remote && it.remoteEnabled)) { source.connection.selectHost?.(remote); onOpenChat(chat); return; }
+    onOpenChat(far(at));
   };
+  const openStep = (step: JakeStep) => openAt(step.chat!, step.machine, () => stepChatId(step.step!));
   const reply = (kind: JakeReply, id: string, task: JakeTask | undefined) => {
     if (kind === 'again') { const it = messages.find((m) => m.id === id); if (it) void say(it.text, { id, files: it.files, replyTo: it.reply_to }); return; }
     if (kind === 'settings') { onOpenSettings(); return; }
     const item = state?.brief.find((it) => `news-${it.id}` === id);
     if (kind === 'open-link') { if (item?.event.url) window.open(item.event.url, '_blank', 'noopener'); return; }
-    const chat = messages.find((m) => m.id === id)?.chat_id;
+    const told = messages.find((m) => m.id === id);
+    const chat = told?.chat_id;
     if (!task && !chat) return;
-    // A phone changes to that computer; a desktop shows only its own chats.
-    if (kind === 'open-chat' && there && !source.connection?.hosts?.some((it) => it.id === there.id && it.remoteEnabled)) { setNotice(`That chat is on ${there.name}. Open it there.`); return; }
-    if (kind === 'open-chat') { const at = chat ?? task?.steps.findLast((it) => it.run_id)?.run_id; if (at && there) source.connection?.selectHost?.(there.id); if (at) onOpenChat(at); return; }
+    if (kind === 'open-chat') {
+      const at = chat ?? task?.steps.findLast((it) => it.run_id)?.run_id;
+      if (at) openAt(at, told?.chat_on, (machine) => farChatId(machine, at));
+      return;
+    }
     if (!task) return;
     const seen = Object.fromEntries(task.outbox.map((it) => [it.id, it.body]));
     void run(id, { start: 'start', later: 'cancel', send: 'approve', discard: 'discard' }[kind], { task: task.task.id, ...(kind === 'send' ? { seen } : {}) });

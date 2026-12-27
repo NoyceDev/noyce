@@ -83,7 +83,7 @@ async function openPullRequest(page: Page, openApp: (hash?: string) => Promise<v
     return route.fallback();
   });
   await openApp();
-  if ((page.viewportSize()?.width ?? 1280) < 600) await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+  if ((page.viewportSize()?.width ?? 1280) < 600) await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Home' }).click();
   await page.locator('.chat-row').first().click();
   const git = page.getByRole('region', { name: 'Session Git toolbar' }).locator('.st-git-btn');
   // A missing Git button is a failure, never a skip: the seeded chat always has a repository.

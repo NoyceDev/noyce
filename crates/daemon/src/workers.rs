@@ -2131,7 +2131,7 @@ impl Supervisor {
                 &worker.agent,
                 noyce_pty::claude_token::launched_with(&worker.session_id),
                 worker.retried_as.is_some(),
-                noyce_pty::claude_token::is_auth_failure(&tail_text),
+                noyce_pty::claude_token::refused_on_screen(&worker.agent, &tail),
             );
         let outcome = if token_refused {
             Outcome::Failed(crate::claude_token::RUN_FALLBACK.to_owned())

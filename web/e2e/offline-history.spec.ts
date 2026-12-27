@@ -36,7 +36,7 @@ test('phone (390px): reads saved chats offline with a composer that keeps messag
   await page.goto('https://offline-phone.test/');
 
   // Open Chats tab on phone and select the Claude Code chat while online so it is saved encrypted locally.
-  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Home' }).click();
   await page.getByRole('navigation', { name: 'Projects and chats' }).getByRole('button', { name: /Fix auth token refresh/ }).click();
 
   await expect(page.locator('.md')).toContainText('I checked the token refresh flow and fixed the race.');
@@ -93,7 +93,7 @@ test('phone (390px): reads saved chats offline with a composer that keeps messag
   expect(overflow).toBe(false);
 
   // Open Settings -> Security to verify toggle (on by default), storage used, and Clear saved chats.
-  await page.locator('.titlebar').getByRole('button', { name: /^(Show sidebar|Back to chats)$/ }).click();
+  await page.locator('.titlebar').getByRole('button', { name: 'Back to Home' }).click();
   await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Settings' }).click();
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('button', { name: 'Security' }).click();
@@ -139,7 +139,7 @@ for (const scheme of ['light', 'dark'] as const) {
       await page.getByRole('button', { name: 'Send', exact: true }).click();
       await expect(page.locator('#composer-input')).toHaveValue('');
     };
-    await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+    await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Home' }).click();
     await open(/Fix auth token refresh/);
     await link('offline');
     for (const text of ['one', 'two', 'three']) await write(text);
@@ -178,7 +178,7 @@ for (const scheme of ['light', 'dark'] as const) {
     await set(page, { refuse: { code: 'not_shared', message: 'refused' } });
     await button('Send', 0).click();
     await expect(list).toContainText('This chat is no longer shared with this device, so the message was not sent.');
-    await page.locator('.titlebar').getByRole('button', { name: /^(Show sidebar|Back to chats)$/ }).click();
+    await page.locator('.titlebar').getByRole('button', { name: 'Back to Home' }).click();
     await open(/Add offline tests/);
     const bar = page.getByRole('region', { name: 'Messages that were not sent' });
     await bar.getByRole('button', { name: 'Show' }).click();

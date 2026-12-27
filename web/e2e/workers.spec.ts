@@ -133,7 +133,6 @@ async function mockWorkers(page: Page, seen: Seen, singles = workersFixture(), t
 
 async function openWorkers(page: Page, openApp: () => Promise<void>, phone: boolean) {
   await openApp();
-  if (phone) await page.getByRole('button', { name: /^(Show sidebar|Back to chats)$/ }).click();
   const row = page.locator('.chat-row').first();
   await expect(row).toBeVisible();
   // The pane's first read lets the chat itself go first, and the tests take the chat's id from it.

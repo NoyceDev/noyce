@@ -247,23 +247,57 @@ async fn end(db: &Db, mut turn: TurnFiles, at: Option<DateTime<Utc>>, picture: O
     }
 }
 
-async fn compare(db: &Db, turn: &mut TurnFiles, picture: Option<Picture>) -> Result<(), String> {
-    let Some(before) = turn.before.clone() else {
-        return Err(AWAY.into());
+/// Moves `turn` to the worktree `place` its agent made and went on in, so that it shows what
+/// changed there. Not when it changed files where it began: the way back to those stays.
+async fn follow(turn: &mut TurnFiles, folder: &Path, place: &Place) -> bool {
+    let moved = async {
+        let began = place_of(turn).await?;
+        let before = turn.before.clone().unwrap_or_default();
+        let left = pictures::now(&began).await?;
+        if !pictures::differences(&began, &before, &left.id)
+            .await?
+            .is_empty()
+        {
+            return Ok(None);
+        }
+        pictures::made_since(place, turn.started_at, &reference(&turn.id, "before")).await
     };
-    let folder = PathBuf::from(&turn.folder);
+    let picture = match moved.await {
+        Ok(Some(picture)) => picture,
+        Ok(None) => return false,
+        Err(problem) => {
+            let problem: Problem = problem;
+            tracing::warn!("a turn could not follow its agent to a worktree: {problem}");
+            return false;
+        }
+    };
+    turn.folder = folder.to_string_lossy().into_owned();
+    turn.top = place.top.to_string_lossy().into_owned();
+    turn.git_dir = place.common.to_string_lossy().into_owned();
+    turn.before = Some(picture.id);
+    turn.head = picture.head;
+    turn.branch = picture.branch;
+    true
+}
+
+async fn compare(db: &Db, turn: &mut TurnFiles, picture: Option<Picture>) -> Result<(), String> {
+    if turn.before.is_none() {
+        return Err(AWAY.into());
+    }
     let now = crate::working_folder::find(db, &turn.conversation_id).await;
     if let Ok(now) = now
-        && now != folder
-        && pictures::place(&now)
-            .await
-            .is_ok_and(|place| place.top != Path::new(&turn.top))
+        && now != Path::new(&turn.folder)
+        && let Ok(place) = pictures::place(&now).await
+        && place.top != Path::new(&turn.top)
+        && !follow(turn, &now, &place).await
     {
         return Err(format!(
-            "The agent went to work in {} during this turn, so its changes were not kept.",
+            "The agent moved to {} during this turn. Its work is there, but Noyce cannot show what this turn changed.",
             now.display()
         ));
     }
+    let before = turn.before.clone().unwrap_or_default();
+    let folder = PathBuf::from(&turn.folder);
     let told = |problem: Problem| not_kept(&problem);
     let place = pictures::place(&folder).await.map_err(told)?;
     let after = reference(&turn.id, "after");

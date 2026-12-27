@@ -86,7 +86,7 @@ async function mockForge(page: Page, opts: { existing: boolean }) {
 async function openGitPr(page: Page, openApp: () => Promise<unknown>) {
   await openApp();
   if ((page.viewportSize()?.width ?? 1280) < 600) {
-    await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+    await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Home' }).click();
   }
   await page.locator('.chat-row').first().click();
   await page.getByRole('region', { name: 'Session Git toolbar' }).locator('.st-git-btn').click();
