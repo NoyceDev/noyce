@@ -4500,7 +4500,13 @@ fn conversation_sessions_inner(
             .map(|record| record.repo_path.clone())
             .or_else(|| launch.as_ref().map(|launch| launch.repo.clone()))
             .filter(|path| !path.trim().is_empty());
-        if row["project_id"].as_str() == Some(attachment_folder_project_id(host_id).as_str())
+        let unassigned_project = row["project_id"]
+            .as_str()
+            .and_then(|project| project_names.get(project))
+            .is_some_and(|name| name == noyce_core::UNASSIGNED_NAME)
+            || row["project_name"].as_str() == Some(noyce_core::UNASSIGNED_NAME);
+        if (row["project_id"].as_str() == Some(attachment_folder_project_id(host_id).as_str())
+            || unassigned_project)
             && let Some(repo) = chat_repo
         {
             row["project_id"] = json!(folder_project(&repo).id);
@@ -4857,7 +4863,8 @@ fn attachment_folder_project_id(host_id: &str) -> String {
 }
 
 /// For a chat listed under the folder `project_name`: when that folder is the chat's own
-/// attachment folder (named after its host), the project and folder the chat runs in.
+/// attachment folder (named after its host) or unassigned (`unknown`), the project and folder
+/// the chat runs in.
 pub(crate) fn attachment_folder_chat_project(
     db: &Database,
     id: &str,
@@ -4868,7 +4875,7 @@ pub(crate) fn attachment_folder_chat_project(
         .ok()
         .flatten()
         .map_or_else(|| id.to_owned(), |(host, _, _)| host);
-    if project_name != host_id {
+    if project_name != host_id && project_name != noyce_core::UNASSIGNED_NAME {
         return None;
     }
     let repo = db
@@ -8845,5 +8852,22 @@ mod device_remote_tests {
             );
         }
         assert!(remote_device_refusal(&json!({"type": "other"})).is_none());
+    }
+
+    #[test]
+    fn unassigned_handoff_chat_uses_launch_project() {
+        let db = noyce_store::Database::open_in_memory().expect("db");
+        let repo_path = r"\\wsl.localhost\Ubuntu-22.04\home\wahaj\noyce";
+        db.save_conversation_launch("switch-1", "antigravity", repo_path, None)
+            .expect("launch");
+
+        let (project, repo) = crate::remote::attachment_folder_chat_project(
+            &db,
+            "switch-1",
+            noyce_core::UNASSIGNED_NAME,
+        )
+        .expect("unassigned handoff chat should resolve to launch project");
+        assert_eq!(project.name, "noyce");
+        assert_eq!(repo, repo_path);
     }
 }

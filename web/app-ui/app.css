@@ -297,8 +297,8 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 }
 .panel { background: var(--panel); border: 1px solid var(--hairline); border-radius: 16px; box-shadow: var(--shadow-panel); min-width: 0; }
 
-/* Back to the newest message: over the end of the chat, so nothing moves when it comes and goes.
-   Below the message box (2), whose menus open over it. */
+/* Back to the newest message: over the end of the chat and the composer fade (1),
+   below composer menus (20). */
 .to-latest { position: relative; z-index: 3; height: 0; display: flex; justify-content: center; }
 .to-latest button { position: absolute; bottom: 10px; display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 14px 0 10px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--raised); color: var(--text); font: 500 var(--t-small) / 1 var(--font); white-space: nowrap; cursor: pointer; }
 .to-latest button::after { content: ''; position: absolute; inset: -6px 0; }
@@ -702,10 +702,11 @@ a.btn { text-decoration: none; cursor: pointer; }
 .notice .btn.primary { background: var(--warn); color: var(--on-warn, #1a1200); }
 .settings .notice { margin-bottom: var(--s4); }
 .error { color: var(--danger); margin: 0; }
-.chat-composer { position: relative; z-index: 2; background: var(--chat-surface); padding: var(--s2) var(--s5) 22px; }
+.chat-composer { position: relative; background: var(--chat-surface); padding: var(--s2) var(--s5) 22px; }
 .chat-composer::before {
   content: '';
   position: absolute;
+  z-index: 1;
   left: 0;
   right: 0;
   bottom: 100%;
