@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.6.1 - 2026-12-27
 
 ### New
 
@@ -824,7 +824,7 @@ A rebuilt Noyce: one app on the desktop, in the browser, on the website and on A
 - Refocus marketing on workflows and keep the interactive tour within the viewport without tab or disclosure jumps.
 - Refresh public guides for file previews, project trust and removing old desktops.
 
-## Unreleased
+## 2.6.1 - 2026-12-27
 
 - Relicense Noyce under the Apache License 2.0: free and open source with no paid tier, Remote included. Remove the closed-source string obfuscation, the Pro/Remote license gate and the EULA; add CONTRIBUTING (DCO), TRADEMARKS, CODE_OF_CONDUCT.
 - Route the Remote relay and Supabase defaults through the single branding constant; swap the personal email contact for GitHub Issues.
