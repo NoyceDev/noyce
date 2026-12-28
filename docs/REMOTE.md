@@ -7,11 +7,12 @@ notifications even if the desktop later sleeps. A confirmed reset uses the same
 delivery ID, so it does not send another phone alert for that window.
 
 Apply migration 20261228010000_reset_schedule.sql before deploying the website.
-The minute schedule in web/vercel.json calls /api/push/due. Configure CRON_SECRET
-and SUPABASE_SERVICE_ROLE_KEY on the website server, alongside the existing push
-credentials. The service key must never be exposed to browsers. Hosting must
-support cron jobs every minute. Delivery can be delayed by the scheduler or push
-service. Notices older than one hour are discarded.
+The reset-notifications.yml GitHub Actions schedule calls /api/push/due every
+five minutes. Set the same CRON_SECRET in GitHub Actions repository secrets and
+the website Production environment. Configure SUPABASE_SERVICE_ROLE_KEY on the
+website server alongside the existing push credentials. The service key must
+never be exposed to browsers. GitHub scheduling and push delivery can be delayed.
+Notices older than one hour are discarded.
 
 The queue contains provider names, reset times and notification links. It contains
 no conversation content or provider credentials. Each desktop replaces its own
