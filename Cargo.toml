@@ -76,7 +76,7 @@ calamine = { version = "0.41", features = ["chrono"] }
 # Already here through parquet; the pieces of Pages, Numbers and Keynote files.
 snap = "1.1"
 # Already here through image; the black and white pages of scanned PDF files.
-fax = "0.2"
+fax = "0.3"
 lopdf = { version = "0.48", default-features = false }
 # Unpacks the parts of Word, PowerPoint and Excel files (zip). lopdf brings it already.
 flate2 = "1.1"
