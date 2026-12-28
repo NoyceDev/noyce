@@ -26,6 +26,7 @@ test('active chats stay above scrollable project history and computer controls f
   await expect(active.getByText('Ycomb plan feasibility')).toBeVisible();
   await expect(active.getByText('Fix failing checks on Notii main')).toBeVisible();
   await expect(sidebar.getByRole('combobox', { name: 'Chat computers' })).toBeVisible();
+  await expect(sidebar.getByRole('combobox', { name: 'Chat computers' })).toBeEnabled();
   const before = await active.boundingBox();
   await sidebar.locator('.tree').evaluate((el) => { el.scrollTop = el.scrollHeight; });
   await expect(active.getByText('Ycomb plan feasibility')).toBeVisible();

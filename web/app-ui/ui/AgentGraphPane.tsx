@@ -4,7 +4,7 @@
 // or the buttons, move between cards with the arrow keys and press Enter for details. Clicking a
 // session or subagent opens a side panel listing its turns and steps. Narrow panes show the same
 // graph as an indented list.
-import { Select } from './Select';
+import { Select, SelectOption } from './Select';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { Source } from '../data/source';
 import { useDataChanged } from '../data/changes';
@@ -422,7 +422,7 @@ export function AgentGraphPane({ source, target, title, paneId, position, layout
         {(['worker', 'subagent'] as const).map(key => <span key={key}>
           {key === 'worker' ? 'Workers' : 'Subagents'}
           <Select aria-label={key === 'worker' ? 'Workers' : 'Subagents'} value={filters[key]} onValueChange={value => filter({ ...filters, [key]: value as BranchMode })}>
-            {['Grouped', 'Expanded', 'Hidden'].map(mode => <option key={mode} value={mode}>{mode}</option>)}
+            {['Grouped', 'Expanded', 'Hidden'].map(mode => <SelectOption key={mode} value={mode}>{mode}</SelectOption>)}
           </Select>
         </span>)}
         <button type="button" className="btn sm" aria-pressed={filters.history} onClick={() => filter({ ...filters, history: !filters.history })}>Changes</button>
