@@ -926,8 +926,16 @@ fn hosted_session_rows_readonly(
     let bindings = crate::remote::session_bindings(sessions, hosted);
     let worker_labels = crate::workers::chat_labels(db);
     let by_jake = db.jake_runs().unwrap_or_default();
+    let private = db
+        .private_chat_ids()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let jake_folder = crate::jake::folder();
     let records: Vec<serde_json::Value> = hosted
         .iter()
+        .filter(|record| {
+            !private.contains(&record.session_id)
+                && std::path::Path::new(&record.repo_path) != jake_folder
+        })
         .filter(|record| !crate::ssh_remote::is_machine_terminal(&record.session_id))
         .filter(|record| {
             db.conversation_target(&record.session_id)

@@ -167,7 +167,32 @@ pub struct SessionFocusTarget {
 /// Latest activity kind, latest tool name and latest user message time for a session.
 pub type LiveInputs = (Option<String>, Option<String>, Option<String>);
 
+// Jake's account rows can be cleared on sign-out while local launches and agent logs
+// remain. Resolve every alias of those launches before counting or paging the sidebar.
+const PRIVATE_CHATS: &str = "WITH roots(id) AS (
+    SELECT run_id FROM jake_session WHERE kind = 'chat'
+    UNION SELECT conversation_id FROM conversation_member WHERE conversation_id GLOB 'jake-[0-9]*'
+        AND substr(conversation_id, 6) NOT GLOB '*[^0-9]*'
+)
+SELECT id FROM roots
+UNION SELECT id FROM session WHERE EXISTS (SELECT 1 FROM roots) AND cwd IN (
+    SELECT repo FROM conversation_member WHERE conversation_id IN roots
+        AND replace(repo, char(92), '/') LIKE '%/attachments/jake'
+)
+UNION SELECT host_id FROM conversation_member WHERE conversation_id IN roots
+UNION SELECT native_id FROM conversation_member WHERE conversation_id IN roots AND native_id IS NOT NULL";
+
 impl Database {
+    /// Session IDs reserved for internal conversations, including previous hosts.
+    ///
+    /// # Errors
+    /// Returns an error if the membership query fails.
+    pub fn private_chat_ids(&self) -> Result<std::collections::HashSet<String>, Error> {
+        let mut query = self.conn.prepare_cached(PRIVATE_CHATS)?;
+        let rows = query.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Records the end of an existing generic CLI session and its activity atomically.
     ///
     /// # Errors
@@ -752,7 +777,7 @@ impl Database {
         count_params.extend(live_hosted_ids.iter().cloned().map(Into::into));
         let total_count: i64 = self.conn.query_row(
             &format!(r#"SELECT COUNT(*) FROM session s
-               WHERE (?4 IS NULL OR s.project_id = ?4) AND s.surface <> 'cloud' AND s.parent_session_id IS NULL AND s.id NOT GLOB 'codex:ctc_*' AND s.id NOT GLOB 'codex:ctco_*' AND s.id NOT GLOB 'codex:fc_*' AND s.id NOT GLOB 'codex:call_*' AND s.id NOT GLOB 'codex:rs_*' AND s.id NOT GLOB 'codex:msg_*' AND NOT EXISTS (SELECT 1 FROM hidden_conversation hc WHERE hc.id = s.id) AND (?1 = 'all' OR s.agent = ?1)
+               WHERE (?4 IS NULL OR s.project_id = ?4) AND s.surface <> 'cloud' AND s.parent_session_id IS NULL AND s.id NOT IN ({PRIVATE_CHATS}) AND s.id NOT GLOB 'codex:ctc_*' AND s.id NOT GLOB 'codex:ctco_*' AND s.id NOT GLOB 'codex:fc_*' AND s.id NOT GLOB 'codex:call_*' AND s.id NOT GLOB 'codex:rs_*' AND s.id NOT GLOB 'codex:msg_*' AND NOT EXISTS (SELECT 1 FROM hidden_conversation hc WHERE hc.id = s.id) AND (?1 = 'all' OR s.agent = ?1)
                  AND (?2 = 'all'
                    OR (?2 = 'ended' AND s.state = 'ended')
                    OR (?2 = 'awaiting_approval' AND s.state = 'awaiting_approval' AND julianday(s.last_event_at) >= julianday(?5))
@@ -768,7 +793,7 @@ impl Database {
                 SELECT s.*, p.name AS project_name,
                     CASE WHEN ({child_page} OR {hosted_tool_page} OR s.state = 'awaiting_approval' AND julianday(s.last_event_at) >= julianday(?7) OR (s.state IN ('thinking','tool') AND julianday(s.last_event_at) >= julianday(?8))) THEN 1 ELSE 0 END AS active_rank
                 FROM {from} p ON s.project_id = p.id
-                WHERE (?4 IS NULL OR s.project_id = ?4) AND s.surface <> 'cloud' AND s.parent_session_id IS NULL AND s.id NOT GLOB 'codex:ctc_*' AND s.id NOT GLOB 'codex:ctco_*' AND s.id NOT GLOB 'codex:fc_*' AND s.id NOT GLOB 'codex:call_*' AND s.id NOT GLOB 'codex:rs_*' AND s.id NOT GLOB 'codex:msg_*' AND NOT EXISTS (SELECT 1 FROM hidden_conversation hc WHERE hc.id = s.id) AND (?1 = 'all' OR s.agent = ?1)
+                WHERE (?4 IS NULL OR s.project_id = ?4) AND s.surface <> 'cloud' AND s.parent_session_id IS NULL AND s.id NOT IN private_chats AND s.id NOT GLOB 'codex:ctc_*' AND s.id NOT GLOB 'codex:ctco_*' AND s.id NOT GLOB 'codex:fc_*' AND s.id NOT GLOB 'codex:call_*' AND s.id NOT GLOB 'codex:rs_*' AND s.id NOT GLOB 'codex:msg_*' AND NOT EXISTS (SELECT 1 FROM hidden_conversation hc WHERE hc.id = s.id) AND (?1 = 'all' OR s.agent = ?1)
                   AND (?2 = 'all'
                     OR (?2 = 'ended' AND s.state = 'ended')
                    OR (?2 = 'awaiting_approval' AND s.state = 'awaiting_approval' AND julianday(s.last_event_at) >= julianday(?7))
@@ -803,7 +828,7 @@ impl Database {
         };
         let mut stmt = self.conn.prepare(
             &format!(r#"
-            WITH matching AS MATERIALIZED (
+            WITH private_chats AS MATERIALIZED ({PRIVATE_CHATS}), matching AS MATERIALIZED (
                 {matching}
             ), newest AS (
                 SELECT * FROM matching ORDER BY active_rank DESC, last_event_at DESC LIMIT ?5 OFFSET ?6
@@ -1736,6 +1761,42 @@ mod tests {
         assert_eq!(listed(&db), (vec!["claude:kept".to_owned()], 1));
         let activity = db.list_activity_sessions(10, None).expect("activity");
         assert!(activity.iter().all(|row| row.session_id != "claude:gone"));
+    }
+
+    #[test]
+    fn private_chat_aliases_stay_out_of_pages_after_sign_out() {
+        let mut db = Database::open_in_memory().expect("database");
+        let project = Project::from_origin(None, "unknown", None);
+        let sessions = ["codex:mine", "codex:his", "codex:unbound"].map(|id| Session {
+            id: id.into(),
+            agent: AgentId::Codex,
+            surface: Surface::Cli,
+            project_id: project.id.clone(),
+            parent_session_id: None,
+            model: None,
+            title: None,
+            state: SessionState::Idle,
+            pid: None,
+            started_at: Utc::now(),
+            last_event_at: Utc::now(),
+        });
+        commit_sessions(&mut db, &project, &sessions);
+        db.save_conversation_launch("jake-12345", "codex", "/attachments/jake", None)
+            .unwrap();
+        db.record_session_cwd("codex:unbound", "/attachments/jake")
+            .unwrap();
+        db.bind_conversation_host("jake-12345", "codex:his")
+            .unwrap();
+        db.jake_add_session("jake-12345", None, "chat", "codex")
+            .unwrap();
+        for forgotten in [false, true] {
+            if forgotten {
+                db.jake_forget_chats().unwrap();
+            }
+            let (rows, total) = db.list_sessions_paginated(None, None, 0, 1).unwrap();
+            assert_eq!(total, 1);
+            assert_eq!(rows[0].id, "codex:mine");
+        }
     }
 
     #[test]

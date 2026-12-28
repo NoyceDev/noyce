@@ -55,7 +55,7 @@ async fn chats_that_ran_are_offered_once_and_nothing_starts_by_itself() {
                 .expect("launch");
             lose(&id, agent);
         }
-        for id in ["archived", "deleted", "survived", "stopped"] {
+        for id in ["archived", "deleted", "survived", "stopped", "jake-12345"] {
             know(&guard, id);
         }
         guard.archive_chat("archived", true).expect("archive");
@@ -63,6 +63,7 @@ async fn chats_that_ran_are_offered_once_and_nothing_starts_by_itself() {
     }
     lose("archived", "codex");
     lose("deleted", "codex");
+    lose("jake-12345", "codex");
     lose("a-shell", "terminal");
     let _alive = terminal("survived", "codex").await;
     noyce_pty::write_exit_info(

@@ -38,7 +38,8 @@ struct Closed {
 }
 
 fn closed(db: &Database, live: &[noyce_pty::SessionRecord]) -> Vec<Closed> {
-    let hidden = db.hidden_conversations().unwrap_or_default();
+    let mut hidden = db.hidden_conversations().unwrap_or_default();
+    hidden.extend(db.private_chat_ids().unwrap_or_default());
     let his = db.jake_sessions().unwrap_or_default();
     let mut found: Vec<Closed> = noyce_pty::closed_at_start()
         .into_iter()
@@ -64,6 +65,9 @@ fn closed(db: &Database, live: &[noyce_pty::SessionRecord]) -> Vec<Closed> {
                 return None;
             }
             let launch = db.conversation_launch(&chat).ok().flatten()?;
+            if std::path::Path::new(&launch.repo) == crate::jake::folder() {
+                return None;
+            }
             // Somebody paused it, so it was not running.
             let paused = crate::workers::pause_of(db, &chat)
                 .or_else(|| crate::orchestration::pause_of(db, &chat))
