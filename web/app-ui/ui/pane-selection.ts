@@ -8,11 +8,6 @@ export function installPaneSelection(doc: Document = document): () => void {
   const remember = (event: Event) => {
     const target = element(event.target);
     active = target?.closest(scopes) ?? null;
-    if (event.type === 'pointerdown' && active instanceof HTMLElement
-        && !target?.closest('button, a, input, textarea, select, [contenteditable], [tabindex]')) {
-      if (!active.hasAttribute('tabindex')) active.tabIndex = -1;
-      active.focus({ preventScroll: true });
-    }
   };
   const select = (event: KeyboardEvent) => {
     if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey
