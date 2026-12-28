@@ -937,3 +937,33 @@ test('dragging a pane shows where it will land, and most of another pane takes i
   await expect(tabs.getByRole('button', { name: 'Chat', exact: true })).toBeVisible();
   await expect(page.locator('.pane-drop-layer')).toHaveCount(0);
 });
+
+test('folder navigation keeps its listing until the next directory arrives', async ({ page, openApp }) => {
+  let release: (() => void) | undefined;
+  const waiting = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type !== 'repo_files') return route.continue();
+    if (body.path === 'src') {
+      await waiting;
+      return route.fulfill({ json: { type: 'repo_files', entries: [{ name: 'answer.ts', path: 'src/answer.ts', kind: 'file' }] } });
+    }
+    return route.fulfill({ json: { type: 'repo_files', entries: [{ name: 'src', path: 'src', kind: 'dir' }] } });
+  });
+  await openApp();
+  await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
+  const toggle = page.getByRole('button', { name: /^(Show|Hide) overview$/ });
+  if ((await toggle.getAttribute('aria-pressed')) !== 'true') await toggle.click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByText('Files', { exact: true }).click();
+  const folder = overview.getByRole('button', { name: 'src', exact: true });
+  await folder.click();
+  await expect(overview.locator('.ov-tree')).toHaveAttribute('aria-busy', 'true');
+  await expect(folder).toBeVisible();
+  await expect(overview.locator('.sk-rows')).toHaveCount(0);
+  release?.();
+  await expect(overview.getByRole('button', { name: 'answer.ts', exact: true })).toBeVisible();
+  await expect(overview.getByRole('button', { name: 'Up one folder from src', exact: true })).toBeVisible();
+  await overview.getByRole('button', { name: 'Up one folder from src', exact: true }).click();
+  await expect(folder).toBeVisible();
+});
