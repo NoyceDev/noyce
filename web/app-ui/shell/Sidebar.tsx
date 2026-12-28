@@ -295,6 +295,10 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, phone = false,
     window.addEventListener('pointerdown', close); window.addEventListener('keydown', close);
     return () => { window.removeEventListener('pointerdown', close); window.removeEventListener('keydown', close); };
   }, [filterOpen]);
+  const active = phone || collapsed || archivedChats || snoozedChats ? [] : groups
+    .flatMap((group) => group.chats)
+    .filter((chat) => chat.state === 'waiting' || chat.state === 'running')
+    .sort((a, b) => Number(b.state === 'waiting') - Number(a.state === 'waiting') || byPlace(a, b));
   const listed = groups.filter((g, i) => i < projectLimit || g.chats.some((c) => c.pinned));
   const nav = useRef<HTMLElement>(null);
   usePopoverFocus(filterOpen, () => nav.current?.querySelector<HTMLElement>('.filter-menu'));
@@ -318,12 +322,27 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, phone = false,
       </div>
 
       <div className="sidebar-tree-wrap">
+      <label className="chat-scope">
+        <Icon name="computer" size={16} />
+        <select aria-label="Chat computers" value={allDevices ? 'all' : 'local'} onChange={(event) => setAllDevices(event.target.value === 'all')}>
+          <option value="local">This computer</option>
+          <option value="all">All computers</option>
+        </select>
+      </label>
+      {active.length > 0 && (
+        <section className="active-chats" aria-label="Active chats">
+          <div className="section-head">Active chats <small>{active.length}</small></div>
+          <div className="active-list">
+            {active.map((c) => (
+              <ChatRow key={c.id} chat={c} current={chatId === c.id || Boolean(chatId && chatId === c.hostedId)}
+                machines={machines} peer={peers.has(c.id)} source={source} onOpen={onOpenChat} onChanged={onChanged}
+                hit={[c.project, peers.get(c.id)?.machine.name, c.state === 'waiting' ? 'Needs you' : 'Working'].filter(Boolean).join(' · ')} />
+            ))}
+          </div>
+        </section>
+      )}
       <div className="section-head">
         <span>{archivedChats ? 'Archived chats' : snoozedChats ? 'Snoozed chats' : 'Projects'}</span>
-        <button type="button" className="btn devices-toggle" aria-pressed={allDevices}
-          title="Include shared chats on other devices" onClick={() => setAllDevices((value) => !value)}>
-          <Icon name="computer" size={14} />All devices
-        </button>
         <button type="button" className="btn" aria-pressed={archivedChats || snoozedChats} onClick={() => { setArchivedChats(!archivedChats && !snoozedChats); setSnoozedChats(false); }}>
           {archivedChats || snoozedChats ? 'Active chats' : 'Archived'}
         </button>
