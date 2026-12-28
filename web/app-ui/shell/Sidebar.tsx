@@ -1,5 +1,6 @@
 // Projects as folders with their chats nested, newest first. Scratch, temp and per-agent
 // folders stay hidden until asked for.
+import { Select } from '../ui/Select';
 import { BrandIcon } from '../ui/BrandIcon';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { type Chat, type Project, isHiddenProject } from '../data/source';
@@ -322,13 +323,13 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, phone = false,
       </div>
 
       <div className="sidebar-tree-wrap">
-      <label className="chat-scope">
+      <div className="chat-scope">
         <Icon name="computer" size={16} />
-        <select aria-label="Chat computers" value={allDevices ? 'all' : 'local'} onChange={(event) => setAllDevices(event.target.value === 'all')}>
+        <Select aria-label="Chat computers" value={allDevices ? 'all' : 'local'} onValueChange={(value) => setAllDevices(value === 'all')}>
           <option value="local">This computer</option>
           <option value="all">All computers</option>
-        </select>
-      </label>
+        </Select>
+      </div>
       {active.length > 0 && (
         <section className="active-chats" aria-label="Active chats">
           <div className="section-head">Active chats <small>{active.length}</small></div>

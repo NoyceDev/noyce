@@ -1612,10 +1612,7 @@ async fn dispatch_request(
                 return json!({"type":"error","message":"This chat or model changed. Reload and try again."});
             }
             let result = match effort {
-                Some(value) => match value.as_str() {
-                    Some(value) => db.save_chat_effort(id, agent, model, value),
-                    None => db.clear_chat_effort(id),
-                },
+                Some(value) => db.change_chat_effort(id, agent, model, value.as_str()),
                 None => Ok(()),
             }
             .and_then(|()| db.chat_effort(id, agent, model));

@@ -4,6 +4,78 @@
 
 use super::*;
 
+impl Database {
+    /// Save an explicit composer choice and its transition atomically.
+    /// # Errors
+    /// Returns a database error if the change cannot be recorded.
+    pub fn change_chat_effort(
+        &self,
+        id: &str,
+        agent: &str,
+        model: &str,
+        next: Option<&str>,
+    ) -> Result<(), Error> {
+        let tx = self.conn.unchecked_transaction()?;
+        let old = self.chat_effort(id, agent, model)?;
+        if old.as_deref() != next {
+            if let Some(value) = next {
+                self.save_chat_effort(id, agent, model, value)?;
+            } else {
+                self.clear_chat_effort(id)?;
+            }
+            let change = format!(
+                "Thinking setting · {} → {}",
+                old.as_deref().unwrap_or("Default"),
+                next.unwrap_or("Default")
+            );
+            tx.execute(
+                "INSERT INTO effort_history(conversation,at,change) VALUES (?1,?2,?3)",
+                params![
+                    self.conversation_id(id)?,
+                    chrono::Utc::now().to_rfc3339(),
+                    change
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Recent explicit effort settings, or model transitions observed in session usage.
+    /// # Errors
+    /// Returns a database error if the timeline cannot be read.
+    pub fn graph_changes(&self, id: &str, effort: bool) -> Result<Vec<(String, String)>, Error> {
+        let sql = if effort {
+            "SELECT at,change FROM effort_history WHERE conversation=?1 ORDER BY seq DESC LIMIT 100"
+        } else {
+            "SELECT timestamp, 'Model observed · ' || previous || ' → ' || model FROM (
+              SELECT timestamp,model,lag(model) OVER (ORDER BY timestamp,dedup_key) AS previous
+              FROM usage_record WHERE session_id=?1 AND model IS NOT NULL AND model!='')
+              WHERE previous!=model ORDER BY timestamp DESC LIMIT 100"
+        };
+        let mut stmt = self.conn.prepare(sql)?;
+        let mut rows = stmt
+            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.reverse();
+        Ok(rows)
+    }
+}
+
+#[test]
+fn effort_history_tracks_changes_and_clears_on_delete() {
+    let db = Database::open_in_memory().expect("db");
+    for value in [Some("high"), Some("high"), None] {
+        db.change_chat_effort("chat", "codex", "model", value)
+            .expect("save");
+    }
+    let history = db.graph_changes("chat", true).expect("changes");
+    assert_eq!(history.len(), 2);
+    assert!(history[1].1.ends_with("high → Default"));
+    db.hide_conversation("chat").expect("hide");
+    assert!(db.graph_changes("chat", true).expect("deleted").is_empty());
+}
+
 /// One agent session a conversation ran in, in the order the conversation used it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConversationMemberRow {
@@ -103,6 +175,7 @@ impl Database {
         let stamp: String = self.conn.query_row(
             "SELECT
                 (SELECT COALESCE(MAX(rowid),0) FROM chat_event) || ':' ||
+                (SELECT COALESCE(MAX(seq),0) FROM effort_history) || ':' ||
                 (SELECT COUNT(*) FROM deleted_chat_event) || ':' ||
                 (SELECT COALESCE(MAX(id),0) FROM activity_event) || ':' ||
                 (SELECT COUNT(*) || '.' || COALESCE(MAX(position),0) FROM conversation_member) || ':' ||
@@ -119,6 +192,25 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use crate::Database;
+
+    #[test]
+    fn model_history_uses_the_first_observation_after_each_change() {
+        let db = Database::open_in_memory().expect("database");
+        db.conn.execute_batch(
+            "INSERT INTO project(id,canonical_key,repo_root,name) VALUES ('p','k','/repo','repo');
+             INSERT INTO session(id,agent,surface,project_id,state,started_at,last_event_at)
+             VALUES ('s','codex','cli','p','idle','2026-11-10','2026-11-11');"
+        ).expect("seed");
+        for (hour, model) in [(4, "A"), (1, "A"), (3, "B"), (2, "A")] {
+            let at = format!("2026-11-10T0{hour}:00:00Z");
+            db.conn.execute("INSERT INTO usage_record(dedup_key,session_id,timestamp,model,input_tokens,output_tokens,reasoning_tokens,cache_read_tokens,cache_write_5m_tokens,cache_write_1h_tokens,context_tokens,cost_usd,cache_savings_usd,cost_basis,pricing_version)
+            VALUES (?1,'s',?1,?2,0,0,0,0,0,0,0,0,0,'unknown','test')", [&at,model]).expect("usage");
+        }
+        let changes = db.graph_changes("s", false).expect("history");
+        assert_eq!(changes.len(), 2);
+        assert_eq!(changes[0].0, "2026-11-10T03:00:00Z");
+        assert!(changes[1].1.ends_with("B → A"));
+    }
 
     #[test]
     fn members_marks_and_stamp() {

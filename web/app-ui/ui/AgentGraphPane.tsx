@@ -4,6 +4,7 @@
 // or the buttons, move between cards with the arrow keys and press Enter for details. Clicking a
 // session or subagent opens a side panel listing its turns and steps. Narrow panes show the same
 // graph as an indented list.
+import { Select } from './Select';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { Source } from '../data/source';
 import { useDataChanged } from '../data/changes';
@@ -12,7 +13,7 @@ import { EmptyState } from './Primitives';
 import { LoadError } from './Skeleton';
 import { agentName, ago, money } from './format';
 import {
-  CARD_H, KIND_ICON, KIND_LABEL, STATUS_LABEL, edgePath, expandAfter, filesText, fitTransform, formatDuration, formatStatsLine, handoffLabel,
+  graphBranches, type GraphFilters, type BranchMode, CARD_H, KIND_ICON, KIND_LABEL, STATUS_LABEL, edgePath, expandAfter, filesText, fitTransform, formatDuration, formatStatsLine, handoffLabel,
   inputLabel, layoutGraph, moreLabel, parseGraph, parseSessionDetail, revealTransform, summaryLine, treeRows, treeTrunk,
   initialView, navigate, viewRect, visibleEdges, visibleIds, zoomAt,
   type AgentGraph, type GraphLink, type GraphNode, type GraphStatus, type SessionDetail, type SessionTurn, type Transform,
@@ -30,7 +31,7 @@ const clock = (iso: string) => {
 const fullTime = (iso?: string) => {
   if (!iso) return '';
   const t = new Date(iso);
-  return Number.isFinite(t.getTime()) ? t.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+  return Number.isFinite(t.getTime()) ? t.toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
 };
 const domId = (paneId: string, id: string) => `ag-${paneId}-${id}`.replace(/[^a-zA-Z0-9_-]/g, '_');
 
@@ -101,7 +102,20 @@ function useAgentGraph(source: Source, target: string, expand: Record<string, nu
 
 export function AgentGraphPane({ source, target, title, paneId, position, layoutControl, onClose, onOpenChat, onOpenGraph, onOpenDiff, onToast }: Props) {
   const [expand, setExpand] = useState<Record<string, number>>({});
-  const { graph, error, loading, reload } = useAgentGraph(source, target, expand);
+  const { graph: raw, error, loading, reload } = useAgentGraph(source, target, expand);
+  const [filters, setFilters] = useState<GraphFilters>(() => {
+    const defaults: GraphFilters = { worker: 'Grouped', subagent: 'Grouped', history: true };
+    try {
+      const saved = JSON.parse(localStorage.getItem('noyce-graph-filters') || '{}');
+      for (const key of ['worker', 'subagent'] as const) {
+        if (['Hidden', 'Grouped', 'Expanded'].includes(saved[key])) defaults[key] = saved[key];
+      }
+      defaults.history = saved.history !== false;
+    } catch { /* Storage is optional. */ }
+    return defaults;
+  });
+  const [opened, setOpened] = useState<Set<string>>(() => new Set());
+  const graph = useMemo(() => raw && graphBranches(raw, filters, opened), [raw, filters, opened]);
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const [selected, setSelected] = useState<string | null>(null);
   const [focused, setFocused] = useState<string | null>(null);
@@ -112,6 +126,24 @@ export function AgentGraphPane({ source, target, title, paneId, position, layout
   const [transform, setTransform] = useState<Transform>({ x: 0, y: 0, scale: 1 });
   const fitted = useRef(false);
 
+  // Use the full graph so collapsing or filtering a branch cannot change the dates.
+  const graphClock = useMemo(() => {
+    let first = Infinity, last = -Infinity;
+    const include = (iso?: string) => {
+      if (!iso) return;
+      const ms = Date.parse(iso);
+      if (!Number.isFinite(ms)) return;
+      first = Math.min(first, ms);
+      last = Math.max(last, ms);
+    };
+    for (const node of raw?.nodes ?? []) {
+      include(node.started_at);
+      if (node.kind !== 'permission') include(node.updated_at);
+      node.changes?.forEach(([at]) => include(at));
+    }
+    raw?.edges.forEach(edge => include(edge.at));
+    return last - first > 86_400_000 ? fullTime : clock;
+  }, [raw]);
   const nodes = useMemo(() => graph?.nodes ?? [], [graph]);
   const byId = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
   const layout = useMemo(() => layoutGraph({ nodes }, collapsed), [nodes, collapsed]);
@@ -190,7 +222,37 @@ export function AgentGraphPane({ source, target, title, paneId, position, layout
     const r = layout.rects.get(id);
     if (r) setTransform((t) => revealTransform(t, r, size.w, size.h));
   };
+  const filter = (next: GraphFilters) => {
+    setFilters(next);
+    try { localStorage.setItem('noyce-graph-filters', JSON.stringify(next)); } catch { /* Private browsing. */ }
+    setOpened(prev => new Set([...prev].filter(key => key.startsWith('worker:') ? next.worker === filters.worker : next.subagent === filters.subagent)));
+    fitted.current = false;
+    setSelected(null);
+    setFocused(null);
+  };
+  // Restore expanded categories when the first page arrives or new branches appear.
+  useEffect(() => {
+    if (!raw) return;
+    const additions: Record<string, number> = {};
+    for (const n of raw.nodes) {
+      if (!n.expand) continue;
+      const { key, shown, hidden } = n.expand;
+      const mode = filters[key.startsWith('plan:') ? 'worker' : 'subagent'];
+      if (mode === 'Expanded' && (expand[key] ?? 0) < shown + hidden) additions[key] = shown + hidden;
+    }
+    if (Object.keys(additions).length) setExpand(prev => ({ ...prev, ...additions }));
+  }, [raw, filters, expand]);
+  const branch = (key: string) => {
+    fitted.current = false;
+    setSelected(null);
+    setOpened(prev => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key); else next.add(key);
+      return next;
+    });
+  };
   const choose = (node: GraphNode) => {
+    if (node.branch) { branch(node.branch); return; }
     setFocused(node.id);
     if (node.expand && node.expand.hidden > 0 && graph) { setExpand((e) => expandAfter(e, node, graph.expand_step)); return; }
     if (node.kind === 'worker' && node.chat_id) { onOpenChat(node.chat_id); return; }
@@ -243,7 +305,7 @@ export function AgentGraphPane({ source, target, title, paneId, position, layout
   }, [layout, view.x, view.y, view.w, view.h, focused, selected]); // eslint-disable-line react-hooks/exhaustive-deps
   const edges = useMemo(() => (graph ? visibleEdges(layout, graph.edges, view) : []), [graph, layout, view.x, view.y, view.w, view.h]); // eslint-disable-line react-hooks/exhaustive-deps
   const far = transform.scale < 0.45;
-  const summary = summaryLine(nodes);
+  const summary = summaryLine(raw?.nodes ?? nodes);
   const chatNode = nodes.find((n) => n.kind === 'chat');
   const heading = target === 'all' ? 'All active chats' : chatNode?.title || title || 'This chat';
   const detail = selected ? byId.get(selected) ?? null : null;
@@ -264,7 +326,7 @@ export function AgentGraphPane({ source, target, title, paneId, position, layout
         {rows.map(({ node, depth, hasChildren, gap }) => (
           <li key={node.id} role="treeitem" aria-level={depth + 1} aria-expanded={hasChildren ? !collapsed.has(node.id) : undefined} aria-selected={selected === node.id}
             className="ag-tree-item" data-status={node.status} data-kind={node.kind} data-gap={gap} style={{ '--depth': Math.min(depth, 8) } as CSSProperties}>
-            {hasChildren
+            {node.foldBranch ? <button type="button" className="icon-btn ag-tree-toggle" aria-label="Group branch" onClick={() => branch(node.foldBranch!)}><Icon name="minus" size={14} /></button> : hasChildren
               ? <button type="button" className="icon-btn ag-tree-toggle" aria-label={collapsed.has(node.id) ? `Show what is under ${node.title}` : `Hide what is under ${node.title}`} onClick={() => toggle(node.id)}>
                 <Icon name={collapsed.has(node.id) ? 'chevronRight' : 'chevronDown'} size={14} /></button>
               : <span className="ag-tree-toggle" aria-hidden="true" />}
@@ -276,6 +338,7 @@ export function AgentGraphPane({ source, target, title, paneId, position, layout
                   <span className="ellipsis">{node.stats ? (formatStatsLine(node.stats) || node.subtitle) : node.subtitle}</span>
                 )}
               </span>
+              {filters.history && !!node.changes?.length && <span className="ag-history"><Icon name="clock" size={12} />{node.changes.length}</span>}
               <StatusMark status={node.status} errorCount={node.stats?.error_count} />
             </button>
           </li>
@@ -297,7 +360,7 @@ export function AgentGraphPane({ source, target, title, paneId, position, layout
         </svg>
         {edges.filter((edge) => edge.kind === 'handoff').map((edge) => {
           const target = layout.rects.get(edge.to)!;
-          const label = handoffLabel(edge, clock);
+          const label = handoffLabel(edge, graphClock);
           return <span key={`label-${edge.to}`} className="ag-edge-label" title={label} style={{ left: target.x + target.w / 2, top: target.y - 4 }}>{label}</span>;
         })}
         {shown.map((id) => {
@@ -318,11 +381,11 @@ export function AgentGraphPane({ source, target, title, paneId, position, layout
             style={{ left: r.x, top: r.y, width: r.w, height: r.h }} onClick={() => choose(node)}>
             <span className="ag-node-icon"><Icon name={KIND_ICON[node.kind]} size={15} /></span>
             <span className="ag-node-text">
-              <span className="ag-node-line"><b className="ellipsis">{node.title}</b>{node.status === 'working' && <StatusMark status="working" />}</span>
+              <span className="ag-node-line"><b className="ellipsis">{node.title}</b>{filters.history && !!node.changes?.length && <span className="ag-history" title="View change history"><Icon name="clock" size={12} />{node.changes.length}</span>}{node.status === 'working' && <StatusMark status="working" />}</span>
               {!far && <span className="ag-node-line"><span className="ellipsis">{subline}</span>{hasErrors && <StatusMark status={node.status} errorCount={node.stats?.error_count} />}</span>}
             </span>
             {far && hasErrors && <StatusMark status={node.status} errorCount={node.stats?.error_count} />}
-            {node.expand && node.expand.hidden > 0
+            {node.foldBranch ? <button type="button" className="ag-collapse" aria-label="Group branch" onClick={event => { event.stopPropagation(); branch(node.foldBranch!); }}><Icon name="minus" size={12} /></button> : node.expand && node.expand.hidden > 0
               ? <button type="button" tabIndex={-1} className="ag-collapse" aria-label={`Show ${node.expand.hidden} in ${node.title}`}
                 title={`Show ${node.expand.hidden} hidden`} onClick={(event) => { event.stopPropagation(); if (graph) setExpand((e) => expandAfter(e, node, graph.expand_step)); }}>
                 +{node.expand.hidden}
@@ -355,12 +418,21 @@ export function AgentGraphPane({ source, target, title, paneId, position, layout
         </span>}
         <button type="button" className="icon-btn" aria-label="Close Agent graph" title="Close. Nothing stops." onClick={onClose}><Icon name="close" size={16} /></button>
       </header>
+      {raw && raw.nodes.length > 0 && <div className="ag-filters" role="group" aria-label="Graph visibility">
+        {(['worker', 'subagent'] as const).map(key => <span key={key}>
+          {key === 'worker' ? 'Workers' : 'Subagents'}
+          <Select aria-label={key === 'worker' ? 'Workers' : 'Subagents'} value={filters[key]} onValueChange={value => filter({ ...filters, [key]: value as BranchMode })}>
+            {['Grouped', 'Expanded', 'Hidden'].map(mode => <option key={mode} value={mode}>{mode}</option>)}
+          </Select>
+        </span>)}
+        <button type="button" className="btn sm" aria-pressed={filters.history} onClick={() => filter({ ...filters, history: !filters.history })}>Changes</button>
+      </div>}
       {error && graph && <p className="ag-note" role="status">Could not refresh: {error} Showing what was read {graph.generated_at ? ago(graph.generated_at) === 'now' ? 'just now' : `${ago(graph.generated_at)} ago` : 'last'}.</p>}
       {graph?.truncated && <p className="ag-note" role="status">This graph stopped at {graph.nodes.length.toLocaleString()} cards to stay quick. Open one chat's own graph to see the rest.</p>}
       {graph && graph.more_chats > 0 && <p className="ag-note" role="status">{graph.more_chats} more active {graph.more_chats === 1 ? 'chat is' : 'chats are'} not shown. Open a chat's own graph to see it.</p>}
       <div className="ag-body">
         {body}
-        {detail && <Detail source={source} node={detail} graph={graph} busy={busy} narrow={narrow} onClose={() => { setSelected(null); canvas.current?.focus(); }}
+        {detail && <Detail graphClock={graphClock} source={source} node={detail} graph={graph} busy={busy} narrow={narrow} onClose={() => { setSelected(null); canvas.current?.focus(); }}
           onDecide={decide} onLink={(link) => {
             if (link.kind === 'open_chat') onOpenChat(link.target);
             else if (link.kind === 'open_graph') onOpenGraph(link.target);
@@ -373,7 +445,7 @@ export function AgentGraphPane({ source, target, title, paneId, position, layout
 
 const STEP_ICON: Record<'tool' | 'skill' | 'mcp', string> = { tool: 'terminal', skill: 'star', mcp: 'apps' };
 
-function SessionTurnList({ detail, onOpenDiff, chatId }: { detail: SessionDetail; onOpenDiff: (chatId: string) => void; chatId?: string }) {
+function SessionTurnList({ graphClock, detail, onOpenDiff, chatId }: { graphClock: typeof clock; detail: SessionDetail; onOpenDiff: (chatId: string) => void; chatId?: string }) {
   const [openTurns, setOpenTurns] = useState<Set<string>>(() => {
     const initial = new Set<string>();
     const last = detail.turns.at(-1);
@@ -405,7 +477,7 @@ function SessionTurnList({ detail, onOpenDiff, chatId }: { detail: SessionDetail
                 <Icon name={isOpen ? 'chevronDown' : 'chevronRight'} size={14} />
                 <span className="ag-turn-meta">
                   <b>{turn.title}</b>
-                  {turn.started_at && <span className="ag-turn-time">{clock(turn.started_at)}</span>}
+                  {turn.started_at && <span className="ag-turn-time">{graphClock(turn.started_at)}</span>}
                 </span>
                 <span className="ag-turn-preview ellipsis">{turn.prompt || 'Carried on without a new message'}</span>
                 <StatusMark status={turn.status} />
@@ -460,11 +532,12 @@ function SessionTurnList({ detail, onOpenDiff, chatId }: { detail: SessionDetail
   );
 }
 
-function Detail({ source, node, graph, busy, narrow, onClose, onDecide, onLink }: {
+function Detail({ graphClock, source, node, graph, busy, narrow, onClose, onDecide, onLink }: {
   source: Source;
   node: GraphNode;
   graph: AgentGraph | null;
   busy: string;
+  graphClock: typeof clock;
   narrow: boolean;
   onClose: () => void;
   onDecide: (node: GraphNode, allow: boolean) => void;
@@ -513,13 +586,17 @@ function Detail({ source, node, graph, busy, narrow, onClose, onDecide, onLink }
         <button type="button" className="icon-btn" aria-label="Close details" onClick={onClose}><Icon name="close" size={16} /></button>
       </header>
       <div className="ag-detail-body">
+        {!!node.changes?.length && <section aria-label="Change history">
+          <b>Change history</b>
+          {node.changes.map(([at, label], i) => <p key={i} className="set-desc"><time dateTime={at}>{fullTime(at)}</time> · {label}</p>)}
+        </section>}
         <p className="ag-status-line" data-status={node.status}>
           <StatusMark status={node.status} errorCount={stats?.error_count} />
           {node.status === 'done' && !stats?.error_count && <span>Done</span>}
           {node.status === 'needs_you' && <span>{permission ? 'The agent is waiting for your answer.' : 'Waiting for you.'}</span>}
         </p>
         {(node.agent || node.model) && node.kind !== 'session' && <p className="set-desc">{[node.agent ? agentName(node.agent.split(':')[0]) : '', node.model].filter(Boolean).join(' · ')}</p>}
-        {handoffIn && <p className="set-desc">{handoffLabel(handoffIn, clock)}.</p>}
+        {handoffIn && <p className="set-desc">{handoffLabel(handoffIn, graphClock)}.</p>}
         <dl className="ag-times">
           {node.started_at && <><dt>Started</dt><dd>{fullTime(node.started_at)}</dd></>}
           {node.updated_at && node.updated_at !== node.started_at && <><dt>{node.kind === 'permission' ? 'Expires' : 'Last update'}</dt><dd>{fullTime(node.updated_at)}</dd></>}
@@ -552,7 +629,7 @@ function Detail({ source, node, graph, busy, narrow, onClose, onDecide, onLink }
           </div>
         )}
         {isSession && sessionDetail && (
-          <SessionTurnList detail={sessionDetail} chatId={node.chat_id} onOpenDiff={(id) => onLink({ kind: 'open_diff', label: 'Open diff', target: id })} />
+          <SessionTurnList graphClock={graphClock} detail={sessionDetail} chatId={node.chat_id} onOpenDiff={(id) => onLink({ kind: 'open_diff', label: 'Open diff', target: id })} />
         )}
       </div>
       {(permission || links.length > 0) && <footer className="ag-detail-actions">

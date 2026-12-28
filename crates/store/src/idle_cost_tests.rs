@@ -253,6 +253,7 @@ const TABLE_GROWTH: &[(&str, &str)] = &[
         "one row per relayed context; removed with its chat",
     ),
     ("context_relay_config", "a single settings row"),
+    ("effort_history", "indexed by conversation and sequence"),
     ("conversation_effort", "one row per chat"),
     (
         "conversation_member",

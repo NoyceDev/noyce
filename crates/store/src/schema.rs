@@ -445,6 +445,10 @@ impl Database {
             "CREATE TABLE IF NOT EXISTS conversation_presentation (
                 id TEXT PRIMARY KEY, title TEXT, archived INTEGER NOT NULL DEFAULT 0
             );
+            CREATE TABLE IF NOT EXISTS effort_history (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT, conversation TEXT NOT NULL, at TEXT NOT NULL, change TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS effort_history_chat ON effort_history(conversation,seq);
             CREATE TABLE IF NOT EXISTS conversation_effort (
                 id TEXT PRIMARY KEY, agent TEXT NOT NULL, model TEXT NOT NULL, effort TEXT NOT NULL
             );",
