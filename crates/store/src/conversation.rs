@@ -280,6 +280,10 @@ impl Database {
         let tx = self.conn.unchecked_transaction()?;
         let now = chrono::Utc::now().timestamp();
         tx.execute(
+            "DELETE FROM effort_history WHERE conversation IN (?1,?2)",
+            params![id, root],
+        )?;
+        tx.execute(
             "DELETE FROM conversation_effort WHERE id IN (?1,?2)",
             params![id, root],
         )?;

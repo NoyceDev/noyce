@@ -18,13 +18,14 @@ const node = (id: string, kind: string, rank: number, parent: string | undefined
 function graph(expanded: boolean) {
   const nodes = [
     node('task', 'task', 0, undefined, { title: 'Your request', input: 'Add saved addresses to checkout.' }),
-    node('chat', 'chat', 1, 'task', { title: 'Build the checkout flow', status: 'needs_you', links: [{ kind: 'open_chat', label: 'Open chat', target: 'x' }] }),
+    node('chat', 'chat', 1, 'task', { title: 'Build the checkout flow', started_at: '2026-12-02T11:00:00Z', status: 'needs_you', links: [{ kind: 'open_chat', label: 'Open chat', target: 'x' }] }),
     node('s1', 'session', 2, 'chat', {
       title: 'Claude Code · claude-opus-4-5',
       agent: 'claude-code',
-      session_id: 'cc-1',
+      session_id: 'cc-1', changes: [['2026-12-04T14:01:00Z', 'Model observed · A → B']],
       stats: { turns: 2, tools: 3, skills: 1, mcp: 0, files_changed: 1, duration_ms: 120000, cost_usd: 0.25, cost_trust: 'estimated', error_count: 0 },
     }),
+    node('worker', 'worker', 2, 'chat', { title: 'Check keyboard navigation', status: 'done' }),
     node('sub', 'subagent', 3, 's1', { title: 'Write picker keyboard tests', status: 'working', session_id: 'sub-1' }),
     ...(expanded
       ? [node('sub2', 'subagent', 3, 's1', { title: 'Extra subagent', status: 'done', session_id: 'sub-2' })]
@@ -129,6 +130,8 @@ test('the handoff label fits between graph cards without covering the controls',
   await pane.getByRole('button', { name: 'Fit', exact: true }).click();
   const label = pane.locator('.ag-edge-label');
   await expect(label).toBeVisible();
+  const day = await page.evaluate(() => new Date('2026-12-04T14:02:00Z').toLocaleDateString([], { weekday: 'short' }));
+  await expect(label).toContainText(day);
   const overlaps = await label.evaluate((el) => {
     const labelBox = el.getBoundingClientRect();
     return Array.from(el.parentElement!.querySelectorAll('.ag-node, .ag-collapse')).some((node) => {
@@ -185,6 +188,8 @@ test('Show more subagents asks for more and shows them', async ({ page, openApp 
   await openApp();
   const pane = await openGraph(page);
   await pane.getByRole('button', { name: 'Fit', exact: true }).click();
+  await pane.locator('.ag-node[data-kind=subagent]').click();
+  await pane.getByRole('button', { name: 'Fit', exact: true }).click();
   await pane.getByRole('button', { name: 'Show 1 more subagent' }).click();
   await expect(pane.locator('.ag-node', { hasText: 'Extra subagent' })).toBeVisible();
   expect(seen.at(-1)).toMatchObject({ expand: { 'subagents:s1': 6 } });
@@ -200,4 +205,23 @@ test('a narrow window shows the graph as a list with the same statuses', async (
   const tree = page.getByRole('tree', { name: /Agent graph/ });
   await expect(tree).toBeVisible();
   await expect(tree.getByRole('treeitem').filter({ hasText: 'Permission: shell' })).toContainText('Needs you');
+});
+
+test('branch filters are independent and recorded changes open in details', async ({ page, openApp }) => {
+  await answerGraph(page);
+  await openApp();
+  const pane = await openGraph(page);
+  await expect(pane.locator('.ag-node[data-kind=subagent]')).toContainText('2 subagents');
+  await pane.getByRole('combobox', { name: 'Subagents' }).click();
+  await page.getByRole('option', { name: 'Hidden' }).click();
+  await expect(pane.locator('.ag-node[data-kind=subagent]')).toHaveCount(0);
+  await expect(pane.getByRole('combobox', { name: 'Workers' })).toHaveText('Grouped');
+  await expect(pane.locator('.ag-node[data-kind=worker]')).toContainText('1 worker');
+  await pane.getByRole('combobox', { name: 'Workers' }).click();
+  await page.getByRole('option', { name: 'Expanded' }).click();
+  await expect(pane.locator('.ag-node[data-kind=worker]')).toContainText('Check keyboard navigation');
+  await expect(pane.locator('.ag-node[data-kind=subagent]')).toHaveCount(0);
+  await pane.getByRole('button', { name: 'Fit', exact: true }).click();
+  await pane.locator('.ag-node .ag-history').first().click();
+  await expect(pane.getByLabel('Change history')).toContainText('Model observed · A → B');
 });

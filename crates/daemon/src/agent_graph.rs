@@ -189,6 +189,8 @@ pub(crate) struct Node {
     pub agent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<(String, String)>,
     /// The chat this node belongs to, as the app opens it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chat_id: Option<String>,
@@ -230,6 +232,7 @@ impl Node {
             parent: None,
             agent: None,
             model: None,
+            changes: Vec::new(),
             chat_id: None,
             session_id: None,
             started_at: None,
@@ -809,6 +812,11 @@ pub(crate) fn build_chat(
         Status::Done,
     );
     chat.chat_id = Some(root.clone());
+    chat.changes = db
+        .graph_changes(&root, true)?
+        .into_iter()
+        .map(|(at, label)| (at, cap(&redact_chat_content(&label), 200)))
+        .collect();
     chat.subtitle = collected
         .folder
         .as_deref()
@@ -902,6 +910,11 @@ pub(crate) fn build_chat(
         node.parent = Some(chat_id.clone());
         node.agent = Some(member.agent.clone());
         node.model = member.model.as_deref().map(redact_chat_content);
+        node.changes = db
+            .graph_changes(&member.id, false)?
+            .into_iter()
+            .map(|(at, label)| (at, cap(&redact_chat_content(&label), 200)))
+            .collect();
         node.chat_id = Some(root.clone());
         let started_dt = member
             .started_at

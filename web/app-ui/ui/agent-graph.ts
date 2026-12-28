@@ -58,6 +58,9 @@ export type SessionDetail = {
 };
 
 export type GraphNode = {
+  branch?: string;
+  foldBranch?: string;
+  changes?: [string, string][];
   id: string;
   kind: GraphKind;
   title: string;
@@ -134,6 +137,7 @@ export function parseGraph(reply: Record<string, unknown>): AgentGraph {
     const expand = n.expand as Record<string, unknown> | undefined;
     nodes.push({
       id, kind,
+      changes: Array.isArray(n.changes) ? n.changes.filter((v): v is [string, string] => Array.isArray(v) && typeof v[0] === 'string' && typeof v[1] === 'string') : [],
       title: str(n.title) ?? '',
       subtitle: str(n.subtitle) ?? '',
       status: STATUSES.includes(n.status as GraphStatus) ? n.status as GraphStatus : 'done',
@@ -565,4 +569,71 @@ export function inputLabel(kind: GraphKind): string {
   if (kind === 'subagent' || kind === 'worker') return 'Its task';
   if (kind === 'session') return 'First message';
   return 'Input';
+}
+
+export type BranchMode = 'Grouped' | 'Expanded' | 'Hidden';
+export type GraphFilters = { worker: BranchMode; subagent: BranchMode; history: boolean };
+
+/** Project sibling branches without changing the original graph or its paging keys. */
+export function graphBranches(graph: AgentGraph, filters: GraphFilters, opened: ReadonlySet<string>): AgentGraph {
+  const incoming = new Map(graph.edges.filter(e => e.kind === 'handoff' && e.at).map(e => [e.to, e]));
+  const originals = new Map(graph.nodes.map(n => [n.id, n]));
+  const buckets = new Map<string, GraphNode[]>();
+  const removed = new Set<string>();
+  const replacements = new Map<string, GraphNode>();
+  for (const n of graph.nodes) {
+    if (n.id.startsWith('plan:') && filters.worker === 'Hidden') removed.add(n.id);
+    const kind = n.kind === 'more' ? 'subagent' : n.kind;
+    if (kind !== 'worker' && kind !== 'subagent') continue;
+    const key = kind + ':' + n.parent;
+    const siblings = buckets.get(key) ?? [];
+    siblings.push(n);
+    buckets.set(key, siblings);
+  }
+  for (const [key, siblings] of buckets) {
+    const kind = key.startsWith('worker:') ? 'worker' : 'subagent';
+    // A plan already provides a named, collapsible group and its own paging control.
+    if (siblings[0].parent?.startsWith('plan:')) continue;
+    const mode = filters[kind];
+    if (mode === 'Expanded') continue;
+    const first = siblings.find(n => n.kind !== 'more') ?? siblings[0];
+    if (mode === 'Grouped' && opened.has(key)) {
+      replacements.set(first.id, { ...first, foldBranch: key });
+      continue;
+    }
+    for (const n of siblings) removed.add(n.id);
+    if (mode === 'Hidden') continue;
+    const count = siblings.reduce((sum, n) => sum + (n.expand?.hidden ?? 1), 0);
+    const states = (['needs_you', 'error', 'working', 'done'] as const).flatMap(status => {
+      const total = siblings.reduce((sum, n) => sum + (n.kind === 'more'
+        ? (status === 'done' ? n.expand?.hidden ?? 0 : 0)
+        : Number(n.status === status)), 0);
+      return total ? [{ status, total }] : [];
+    });
+    const costsKnown = siblings.every(n => n.stats?.cost_usd != null && n.stats.cost_trust !== 'unknown');
+    const cost = costsKnown ? ' · ' + (siblings.every(n => n.stats?.cost_trust === 'exact') ? '' : '~') + '$' +
+      siblings.reduce((sum, n) => sum + (n.stats?.cost_usd ?? 0), 0).toFixed(2) : '';
+    const subtitle = states.map(s => s.total + ' ' + STATUS_LABEL[s.status].toLowerCase()).join(' · ') + cost;
+    replacements.set(first.id, { id: first.id, parent: first.parent, rank: first.rank, kind, branch: key,
+      title: count + ' ' + kind + (count === 1 ? '' : 's'), subtitle: subtitle || 'Expand', status: states[0]?.status ?? 'done' });
+  }
+  const { children } = childrenOf(graph.nodes);
+  for (const id of removed) {
+    for (const child of children.get(id) ?? []) {
+      replacements.delete(child);
+      removed.add(child);
+    }
+  }
+  const nodes = graph.nodes.filter(n => !removed.has(n.id) || replacements.has(n.id)).map(n => {
+    const row = replacements.get(n.id) ?? n;
+    const handoff = incoming.get(n.id);
+    const from = handoff && originals.get(handoff.from);
+    if (handoff?.at && from && n.kind === 'session') {
+      const entry: [string, string] = [handoff.at, from.title + ' → ' + n.title];
+      return { ...row, changes: [entry, ...(row.changes ?? [])] };
+    }
+    return row;
+  });
+  const visible = new Set(nodes.map(n => n.id));
+  return { ...graph, nodes, edges: graph.edges.filter(e => visible.has(e.from) && visible.has(e.to)) };
 }

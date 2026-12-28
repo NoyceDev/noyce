@@ -76,6 +76,15 @@ export function ChatActions({ chat, source, onChanged, onFind, phoneItems }: {
     }
   });
   return <details className="folder-menu chat-actions" ref={menu}
+    onToggle={event => {
+      const el = event.currentTarget;
+      if (!el.open || !el.closest('.sidebar') || window.innerWidth <= 760) return;
+      const popup = el.querySelector<HTMLElement>('.folder-popup');
+      if (!popup) return;
+      const anchor = el.getBoundingClientRect();
+      popup.style.left = Math.max(8, Math.min(anchor.right, window.innerWidth - popup.offsetWidth - 8)) + 'px';
+      popup.style.top = Math.max(8, Math.min(anchor.top, window.innerHeight - popup.offsetHeight - 8)) + 'px';
+    }}
     onKeyDown={(event) => {
       if (event.key === 'Escape' && !confirming) { event.stopPropagation(); close(); }
     }}>

@@ -1,5 +1,6 @@
 // Projects as folders with their chats nested, newest first. Scratch, temp and per-agent
 // folders stay hidden until asked for.
+import { Select, SelectOption } from '../ui/Select';
 import { BrandIcon } from '../ui/BrandIcon';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { type Chat, type Project, isHiddenProject } from '../data/source';
@@ -295,6 +296,11 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, phone = false,
     window.addEventListener('pointerdown', close); window.addEventListener('keydown', close);
     return () => { window.removeEventListener('pointerdown', close); window.removeEventListener('keydown', close); };
   }, [filterOpen]);
+  const active = phone || collapsed || archivedChats || snoozedChats ? [] : groups
+    .flatMap((group) => group.chats)
+    .filter((chat) => chat.state === 'waiting' || chat.state === 'running')
+    .sort((a, b) => Number(b.state === 'waiting') - Number(a.state === 'waiting') || byPlace(a, b));
+  const activeIds = new Set(active.map(c => c.id));
   const listed = groups.filter((g, i) => i < projectLimit || g.chats.some((c) => c.pinned));
   const nav = useRef<HTMLElement>(null);
   usePopoverFocus(filterOpen, () => nav.current?.querySelector<HTMLElement>('.filter-menu'));
@@ -318,12 +324,27 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, phone = false,
       </div>
 
       <div className="sidebar-tree-wrap">
+      <div className="chat-scope">
+        <Icon name="computer" size={16} />
+        <Select aria-label="Chat computers" value={allDevices ? 'all' : 'local'} onValueChange={(value) => setAllDevices(value === 'all')}>
+          <SelectOption value="local">This computer</SelectOption>
+          <SelectOption value="all">All computers</SelectOption>
+        </Select>
+      </div>
+      {active.length > 0 && (
+        <section className="active-chats" aria-label="Active chats">
+          <div className="section-head">Active chats <small>{active.length}</small></div>
+          <div className="active-list">
+            {active.map((c) => (
+              <ChatRow key={c.id} chat={c} current={chatId === c.id || Boolean(chatId && chatId === c.hostedId)}
+                machines={machines} peer={peers.has(c.id)} source={source} onOpen={onOpenChat} onChanged={onChanged}
+                hit={[c.project, peers.get(c.id)?.machine.name, c.state === 'waiting' ? 'Needs you' : 'Working'].filter(Boolean).join(' · ')} />
+            ))}
+          </div>
+        </section>
+      )}
       <div className="section-head">
         <span>{archivedChats ? 'Archived chats' : snoozedChats ? 'Snoozed chats' : 'Projects'}</span>
-        <button type="button" className="btn devices-toggle" aria-pressed={allDevices}
-          title="Include shared chats on other devices" onClick={() => setAllDevices((value) => !value)}>
-          <Icon name="computer" size={14} />All devices
-        </button>
         <button type="button" className="btn" aria-pressed={archivedChats || snoozedChats} onClick={() => { setArchivedChats(!archivedChats && !snoozedChats); setSnoozedChats(false); }}>
           {archivedChats || snoozedChats ? 'Active chats' : 'Archived'}
         </button>
@@ -361,10 +382,11 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, phone = false,
                 action={sharing?.failed && <button type="button" className="btn sm outline" onClick={() => announceChange(source, ['chats'])}>Try again</button>} />)}
         {listed.map((g, i) => {
           // A pinned chat is always in sight: its project is shown, open, with all its pins.
-          const pins = g.chats.filter((c) => c.pinned).length;
+          const history = g.chats.filter(c => !activeIds.has(c.id));
+          const pins = history.filter((c) => c.pinned).length;
           const first = Math.max(PER_PROJECT, pins);
           const isOpen = open[g.key] ?? (filtering || i < 3 || pins > 0);
-          const list = expanded[g.key] ? g.chats : g.chats.slice(0, first);
+          const list = expanded[g.key] ? history : history.slice(0, first);
           const owner = g.owner;
           const name = g.at ? `${g.project} ${g.at}` : g.project;
           return (
@@ -400,9 +422,9 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, phone = false,
                   device={allDevices ? peers.get(c.id)?.machine.name ?? deviceName : undefined} peer={peers.has(c.id)}
                   source={source} onOpen={onOpenChat} onChanged={onChanged} />
               ))}
-              {isOpen && g.chats.length > first && !expanded[g.key] && (
+              {isOpen && history.length > first && !expanded[g.key] && (
                 <button type="button" className="hidden-note" style={{ paddingLeft: 40 }} onClick={() => setExpanded({ ...expanded, [g.key]: true })}>
-                  Show {g.chats.length - first} more
+                  Show {history.length - first} more
                 </button>
               )}
             </div>
