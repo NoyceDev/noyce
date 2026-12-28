@@ -297,8 +297,14 @@ test('he finds a chat on the other computer, does what was asked there, and brin
       const reply = await one.ask({ type: 'jake_agent', session_id: 'his', tool, args }) as Reply & { text?: string };
       return reply.text ?? `error: ${reply.message}`;
     };
-    const { list } = (await one.jake('state')).machines! as { list: { id: string; name: string }[] };
-    const there = list[1]!;
+    let there = { id: '', name: '' };
+    await seconds('the first computer to learn the approved peer', async () => {
+      const machines = (await one.jake('state')).machines as { me?: string; list?: { id: string; name: string }[] } | undefined;
+      const peer = machines?.list?.find((it) => it.id !== machines.me);
+      if (!peer?.name) return false;
+      there = peer;
+      return true;
+    }, 40);
     // Without Remote there is no line between them, and he says so.
     expect(await uses('noyce_chat', { op: 'list', text: 'oven' })).toContain(`cannot reach ${there.name} directly. Turn on Remote on both.`);
     for (const it of [one, two]) await it.remote();
