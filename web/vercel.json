@@ -4,5 +4,11 @@
   "outputDirectory": ".next",
   "git": {
     "deploymentEnabled": false
-  }
+  },
+  "crons": [
+    {
+      "path": "/api/push/due",
+      "schedule": "* * * * *"
+    }
+  ]
 }

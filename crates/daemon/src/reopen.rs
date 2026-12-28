@@ -41,6 +41,12 @@ fn closed(db: &Database, live: &[noyce_pty::SessionRecord]) -> Vec<Closed> {
     let mut hidden = db.hidden_conversations().unwrap_or_default();
     hidden.extend(db.private_chat_ids().unwrap_or_default());
     let his = db.jake_sessions().unwrap_or_default();
+    let background: std::collections::HashSet<String> = crate::automation_runs::load(db)
+        .unwrap_or_default()
+        .into_iter()
+        .flat_map(|run| [Some(run.session_id), run.native_id])
+        .flatten()
+        .collect();
     let mut found: Vec<Closed> = noyce_pty::closed_at_start()
         .into_iter()
         .filter_map(|(host, info)| {
@@ -55,6 +61,8 @@ fn closed(db: &Database, live: &[noyce_pty::SessionRecord]) -> Vec<Closed> {
                 .chat_presentation(&chat)
                 .is_ok_and(|(_, archived)| archived);
             if newer
+                || background.contains(&host)
+                || background.contains(&chat)
                 || archived
                 || runs(&host)
                 || runs(&chat)
