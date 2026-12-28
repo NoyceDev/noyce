@@ -605,12 +605,13 @@ it('deleting the account leaves no row, and nobody else loses any', async () => 
       insert into public.noyce_credential_items(user_id,item,version,source_id) select user_id,'codex',1,id from public.spawnt_desktops;
       insert into public.gnomcode_push_subscription(user_id,endpoint,subscription) values ('${id}','https://push.example/a','{}');
       insert into public.gnomcode_push_delivery(user_id,event_id) values ('${id}','e');
+      insert into public.gnomcode_reset_schedule(user_id,desktop_id,event_id,due_at,payload) values ('${id}','${hex(16)}','reset',now()+interval '1 hour','{}');
       insert into public.gnomcode_session_meta(user_id,session_id,agent,surface,project_name,started_at,last_event_at) values ('${id}','s','codex','cli','p',now(),now());
       insert into public.gnomcode_usage_record(user_id,dedup_key,session_id,"timestamp",model,cost_basis,pricing_version) values ('${id}','k','s',now(),'m','exact','1');`);
   }));
   // Every table in public that has an owner, so one that is added later is not forgotten here.
   const tables = (await admin.run(`select table_name from information_schema.columns where table_schema='public' and column_name='user_id' order by 1;`)).split('\n');
-  assert.equal(tables.length, 15);
+  assert.equal(tables.length, 16);
   const rows = async (id) => (await admin.run(`${tables.map((it) => `select '${it}', count(*) from public.${it} where user_id='${id}'`).join(' union all ')}
     union all select 'users', count(*) from auth.users where id='${id}' order by 1;`))
     .split('\n').map((it) => it.split('|')).map(([name, count]) => [name, Number(count)]);

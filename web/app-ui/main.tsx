@@ -1,3 +1,4 @@
+import { installPaneSelection } from './ui/pane-selection';
 import { installTooltipGuard } from './ui/tooltip-guard';
 import { followKeyboard, installTouchKeyboard } from './ui/touch-keyboard';
 import { StrictMode } from 'react';
@@ -29,6 +30,7 @@ function mount(): void {
   showThemeMode();
   applyTextSize(readTextSize());
   installTooltipGuard();
+  installPaneSelection();
   installTouchKeyboard();
   followKeyboard();
   const root = document.getElementById('noyce-app');

@@ -1,0 +1,25 @@
+name: Expected reset notifications
+on:
+  schedule:
+    - cron: '2-59/5 * * * *'
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: expected-reset-notifications
+  cancel-in-progress: false
+jobs:
+  deliver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Deliver due reset notices
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -z "$CRON_SECRET" ]; then
+            echo "Reset scheduler is not configured yet."
+            exit 0
+          fi
+          curl --fail --silent --show-error --retry 2 --max-time 45 \
+            -H "Authorization: Bearer $CRON_SECRET" \
+            https://noyce.dev/api/push/due

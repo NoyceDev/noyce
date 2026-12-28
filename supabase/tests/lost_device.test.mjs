@@ -46,6 +46,7 @@ async function fill({ id }) {
     insert into public.spawnt_device_requests(user_id,desktop_id,id,public_key,name) values ('${id}','${desk}','${hex(16)}','${hex(32)}','Phone 1'),('${id}','${other}','${hex(16)}','${hex(32)}','Phone 1');
     insert into public.gnomcode_push_subscription(user_id,endpoint,subscription) values ('${id}','https://push.example/${id}','{}');
     insert into public.gnomcode_push_delivery(user_id,event_id) values ('${id}','one');
+      insert into public.gnomcode_reset_schedule(user_id,desktop_id,event_id,due_at,payload) values ('${id}','${hex(16)}','reset',now()+interval '1 hour','{}');
     insert into public.gnomcode_session_meta(user_id,session_id,agent,surface,project_name,started_at,last_event_at) values ('${id}','s','claude','cli','p',now(),now());
     insert into public.gnomcode_usage_record(user_id,dedup_key,session_id,"timestamp",model,cost_basis,pricing_version) values ('${id}','k','s',now(),'m','estimated','1');
     insert into public.noyce_credential_hosts(user_id,id,public_key) values ('${id}','${lost}','${hex(32)}');

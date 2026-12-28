@@ -4194,7 +4194,8 @@ fn conversation_sessions_inner(
     let mut remote_urls: std::collections::HashMap<String, Option<String>> =
         std::collections::HashMap::new();
     let mut visible = Vec::new();
-    let hidden = db.hidden_conversations()?;
+    let mut hidden = db.hidden_conversations()?;
+    hidden.extend(db.private_chat_ids()?);
     let remote_exposed = db.remote_exposed_conversations()?;
     let worker_labels = crate::workers::chat_labels(db);
     let by_jake = db.jake_runs()?;
@@ -4824,7 +4825,8 @@ pub(crate) fn snapshot_conversation_rows(
     rows: Vec<Value>,
     live_hosted: &[String],
 ) -> Vec<Value> {
-    let hidden = db.hidden_conversations().unwrap_or_default();
+    let mut hidden = db.hidden_conversations().unwrap_or_default();
+    hidden.extend(db.private_chat_ids().unwrap_or_default());
     let mut out: Vec<Value> = Vec::new();
     for mut row in rows {
         let native = row["id"].as_str().unwrap_or_default().to_owned();

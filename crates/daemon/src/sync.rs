@@ -605,6 +605,46 @@ async fn push_notifications_to_url(
     // Once Jake is in the account, his words are sealed only with the keys phones handed over
     // under his key.
     let his = crate::jake::sealed::push_keys(&keys);
+    // Arm expected reset notices while a computer is online.
+    let schedules = {
+        let guard = db.lock().await;
+        let settings = guard.get_notification_settings()?;
+        let now = chrono::Utc::now();
+        let mut schedules = Vec::new();
+        if settings.limit_reset {
+            for q in guard.get_latest_quota_snapshots()? {
+                let Some(reset) = q
+                    .resets_at
+                    .filter(|r| *r > now && *r < now + chrono::Duration::days(32))
+                else {
+                    continue;
+                };
+                if noyce_core::quota::is_stale(&q, now)
+                    || q.basis == noyce_core::TrustLevel::Unknown
+                {
+                    continue;
+                }
+                let id = format!(
+                    "quota-reset:{}:{}:{:?}:{}",
+                    q.provider,
+                    q.limit_id,
+                    q.window,
+                    reset.timestamp().div_euclid(60)
+                );
+                schedules.push(json!({"event_id":noyce_core::notifications::sanitize_push_id(&id),
+                    "kind":"agent_event","event":"limit_reset","agent":noyce_core::notifications::agent_display_name(&q.provider),
+                    "due_at":reset,"desktop_id":desktop}));
+            }
+        }
+        schedules
+    };
+    let _scheduled = client
+        .post(format!("{base_url}/api/push/schedule"))
+        .bearer_auth(&auth.access_token)
+        .json(&json!({"schedules":schedules,"desktop_id":desktop}))
+        .send()
+        .await;
+
     for (notice, said) in pending {
         let to = if notice.conversation_id == noyce_store::JAKE {
             &his

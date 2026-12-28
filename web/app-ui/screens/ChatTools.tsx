@@ -859,30 +859,34 @@ type Entry = { name: string; path: string; kind: string };
 export function FilesSection({ source, chat, onOpen }: { source: Source; chat: Chat; onOpen: (p: Preview) => void }) {
   const [open, setOpen] = useState(false);
   const [path, setPath] = useState('');
+  const [shownPath, setShownPath] = useState('');
+  const [loading, setLoading] = useState(false);
   const [entries, setEntries] = useState<Entry[] | null>(null);
   const [error, setError] = useState('');
   const [retryTick, setRetryTick] = useState(0);
   const [scrollTop, setScrollTop] = useState(0);
-  // Another folder starts blank; reading the same folder again (Retry, the chat's id settling)
-  // keeps its list until the answer, and an answer for a folder left behind is dropped.
+  // Keep the current directory visible while navigating. Publish its label and rows together,
+  // and discard responses from a directory or conversation left behind.
   const conversation = conversationKey(chat);
-  useEffect(() => { setEntries(null); }, [path, conversation]);
+  useEffect(() => { setEntries(null); setPath(''); setShownPath(''); setScrollTop(0); }, [conversation]);
   useEffect(() => {
     if (!open) return;
     let live = true;
     setError('');
+    setLoading(true);
     source.command({ type: 'repo_files', session_id: chat.id, path }, 'repo_files')
-      .then((r) => { if (live) setEntries(((r.entries as Entry[]) || []).sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'dir' ? -1 : 1))); })
-      .catch((e: Error) => { if (live) { setEntries((v) => v ?? []); setError(e.message); } });
+      .then((r) => { if (live) { setEntries(((r.entries as Entry[]) || []).sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'dir' ? -1 : 1))); setShownPath(path); setScrollTop(0); } })
+      .catch((e: Error) => { if (live) { setEntries((v) => v ?? []); setError(e.message); } })
+      .finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
-  }, [open, path, source, chat.id, retryTick]);
+  }, [open, path, source, chat.id, retryTick, conversation]);
   const read = (p: string) => source.command({ type: 'repo_file', session_id: chat.id, path: p }, 'repo_file').then((r) => onOpen({ ...toPreview(r), inRepo: r.attachment !== true })).catch((e: Error) => setError(e.message));
   return (
     <>
       <button type="button" className="ov-row" aria-expanded={open} onClick={() => setOpen((v) => !v)}><Icon name="folder" /><span className="grow">Files</span><Icon name={open ? 'chevronDown' : 'chevronRight'} size={14} /></button>
       {open && (
-        <div className="ov-tree">
-          {path && <button type="button" className="ov-file" title="Up one folder" aria-label={`Up one folder from ${path}`} onClick={() => setPath(path.split('/').slice(0, -1).join('/'))}><Icon name="back" size={14} /><span className="grow ellipsis">{path}</span></button>}
+        <div className="ov-tree" aria-busy={loading}>
+          {shownPath && <button type="button" className="ov-file" title="Up one folder" aria-label={`Up one folder from ${shownPath}`} onClick={() => setPath(shownPath.split('/').slice(0, -1).join('/'))}><Icon name="back" size={14} /><span className="grow ellipsis">{shownPath}</span></button>}
           {hasNoFolder(error) && <EmptyState size="inline" title="This chat has no project folder, so there are no files to browse." />}
           <LoadingState
             loading={entries === null}
@@ -895,7 +899,7 @@ export function FilesSection({ source, chat, onOpen }: { source: Source; chat: C
           />
           {entries?.length === 0 && !error && <EmptyState size="inline" title="This folder is empty." />}
           {entries && entries.length > 80 ? (
-            <div className="ov-tree-window" onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
+            <div key={shownPath} className="ov-tree-window" onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
               // Only the rows on screen exist, so Tab alone cannot reach the rest: arrows, Page
               // Up/Down, Home and End move through every row and scroll it into view.
               onKeyDown={(event) => {

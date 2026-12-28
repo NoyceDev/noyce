@@ -1,5 +1,13 @@
 import path from 'node:path';
 import { AxeBuilder, expect, test } from './fixtures';
+
+// Exercise the console built for this checkout even when the fixture binary is reused locally.
+test.beforeEach(async ({ page }) => {
+  await page.route('**/app/app.js', (route) => route.fulfill({
+    path: path.resolve(__dirname, '../../crates/daemon/src/app-ui.js'),
+    contentType: 'text/javascript',
+  }));
+});
 import type { Page } from '@playwright/test';
 import { startDaemon } from './daemon';
 // Tests here use the new chat's message box, which shows only with an agent installed (fixtures.ts).
