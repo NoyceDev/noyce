@@ -5401,3 +5401,7 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
 .ag-filters .control-select { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 4px; cursor: pointer; }
 .ag-history, .ag-filters button[aria-pressed=true] { color: var(--accent); }
 .ag-history { flex: none; font-variant-numeric: tabular-nums; }
+
+@media (min-width: 761px) {
+  .sidebar .chat-actions > .folder-popup { position: fixed; z-index: 40; }
+}

@@ -300,6 +300,7 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, phone = false,
     .flatMap((group) => group.chats)
     .filter((chat) => chat.state === 'waiting' || chat.state === 'running')
     .sort((a, b) => Number(b.state === 'waiting') - Number(a.state === 'waiting') || byPlace(a, b));
+  const activeIds = new Set(active.map(c => c.id));
   const listed = groups.filter((g, i) => i < projectLimit || g.chats.some((c) => c.pinned));
   const nav = useRef<HTMLElement>(null);
   usePopoverFocus(filterOpen, () => nav.current?.querySelector<HTMLElement>('.filter-menu'));
@@ -381,10 +382,11 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, phone = false,
                 action={sharing?.failed && <button type="button" className="btn sm outline" onClick={() => announceChange(source, ['chats'])}>Try again</button>} />)}
         {listed.map((g, i) => {
           // A pinned chat is always in sight: its project is shown, open, with all its pins.
-          const pins = g.chats.filter((c) => c.pinned).length;
+          const history = g.chats.filter(c => !activeIds.has(c.id));
+          const pins = history.filter((c) => c.pinned).length;
           const first = Math.max(PER_PROJECT, pins);
           const isOpen = open[g.key] ?? (filtering || i < 3 || pins > 0);
-          const list = expanded[g.key] ? g.chats : g.chats.slice(0, first);
+          const list = expanded[g.key] ? history : history.slice(0, first);
           const owner = g.owner;
           const name = g.at ? `${g.project} ${g.at}` : g.project;
           return (
@@ -420,9 +422,9 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, phone = false,
                   device={allDevices ? peers.get(c.id)?.machine.name ?? deviceName : undefined} peer={peers.has(c.id)}
                   source={source} onOpen={onOpenChat} onChanged={onChanged} />
               ))}
-              {isOpen && g.chats.length > first && !expanded[g.key] && (
+              {isOpen && history.length > first && !expanded[g.key] && (
                 <button type="button" className="hidden-note" style={{ paddingLeft: 40 }} onClick={() => setExpanded({ ...expanded, [g.key]: true })}>
-                  Show {g.chats.length - first} more
+                  Show {history.length - first} more
                 </button>
               )}
             </div>
