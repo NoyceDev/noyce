@@ -1400,6 +1400,45 @@ mod tests {
     }
 
     #[test]
+    fn quota_warning_types_are_once_per_window_across_host_and_wsl() {
+        let mut engine = NotificationEngine::new();
+        let settings = NotificationSettings::default();
+        let now = base_time();
+        let reset = now + Duration::hours(2);
+        let reading = |at, pct| {
+            let host = make_quota("codex", pct, at, Some(reset));
+            let mut wsl = host.clone();
+            wsl.origin = "wsl:Ubuntu".into();
+            vec![host, wsl]
+        };
+        let batch = engine
+            .evaluate(&[], &reading(now, 95.), &settings, now)
+            .unwrap();
+        for kind in [
+            NotificationEventKind::LimitLow,
+            NotificationEventKind::LimitRunningOut,
+        ] {
+            assert_eq!(
+                batch
+                    .decisions
+                    .iter()
+                    .filter(|d| d.payload.event == kind)
+                    .count(),
+                1
+            );
+        }
+        let checkpoint = engine.quota_checkpoint();
+        let mut engine = NotificationEngine::new();
+        engine.restore_quota_checkpoint(checkpoint);
+        let later = now + Duration::minutes(6);
+        assert!(
+            engine
+                .evaluate(&[], &reading(later, 96.), &settings, later)
+                .is_none()
+        );
+    }
+
+    #[test]
     fn limit_reset_requires_reset_passed_then_fresh_reading() {
         let mut engine = NotificationEngine::new();
         let settings = NotificationSettings {
