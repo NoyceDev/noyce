@@ -705,6 +705,18 @@ impl NotificationEngine {
                     quota.provider, quota.limit_id, quota.window, quota.origin
                 )
             };
+            // Poll times and machine names differ across computers. Keep evidence local
+            // but let the account claim the same provider window only once.
+            let window_id = |reset: Option<DateTime<Utc>>| match reset {
+                Some(at) => format!(
+                    "{}:{}:{:?}:{}",
+                    quota.provider,
+                    quota.limit_id,
+                    quota.window,
+                    at.timestamp().div_euclid(60)
+                ),
+                None => format!("{key}:{}", quota.observed_at.to_rfc3339()),
+            };
             let prev = self.quotas.get(&key).cloned();
             // A long-stale reading whose reset time has passed says nothing about the window now.
             let passed_now = reset_passed(quota, now)
@@ -731,7 +743,10 @@ impl NotificationEngine {
             {
                 saw_reset_passed = false;
                 if settings.is_enabled(NotificationEventKind::LimitReset) {
-                    let dedup_id = format!("quota-reset:{key}:{}", quota.observed_at.to_rfc3339());
+                    let dedup_id = format!(
+                        "quota-reset:{}",
+                        window_id(prev.as_ref().and_then(|p| p.last_resets_at))
+                    );
                     if let Some(decision) = self.try_accept_decision(
                         &key,
                         "",
@@ -753,11 +768,10 @@ impl NotificationEngine {
                 low_cycle = None;
             }
             if qstate == QuotaState::Low && now.signed_duration_since(quota.observed_at) <= fresh {
-                let cycle = quota.observed_at.to_rfc3339();
                 if low_cycle.is_none() {
-                    low_cycle = Some(cycle.clone());
+                    low_cycle = Some(quota.observed_at.to_rfc3339());
                     if settings.is_enabled(NotificationEventKind::LimitLow) {
-                        let dedup_id = format!("quota-low:{key}:{cycle}");
+                        let dedup_id = format!("quota-low:{}", window_id(quota.resets_at));
                         if let Some(mut decision) = self.try_accept_decision(
                             &key,
                             "",
@@ -795,7 +809,7 @@ impl NotificationEngine {
             {
                 warned_run_out = Some(resets_at);
                 if settings.is_enabled(NotificationEventKind::LimitRunningOut) {
-                    let dedup_id = format!("quota-run-out:{key}:{}", resets_at.to_rfc3339());
+                    let dedup_id = format!("quota-run-out:{}", window_id(Some(resets_at)));
                     if let Some(mut decision) = self.try_accept_decision(
                         &key,
                         "",
@@ -1466,6 +1480,32 @@ mod tests {
                 "no reset at +{minutes}m"
             );
         }
+    }
+
+    #[test]
+    fn same_window_has_one_push_id_across_machines() {
+        let t = base_time();
+        let read = |delay, origin: &str, reset_minute| {
+            let mut engine = NotificationEngine::new();
+            let settings = NotificationSettings::default();
+            let reset = t + Duration::minutes(reset_minute);
+            let mut observe = |pct, now, end| {
+                let mut q = make_quota("codex", pct, now, Some(end));
+                q.origin = origin.into();
+                engine
+                    .evaluate(&[], &[q], &settings, now)
+                    .unwrap()
+                    .decisions[0]
+                    .dedup_id
+                    .clone()
+            };
+            let lag = Duration::seconds(delay);
+            let low = observe(95., t + lag, reset);
+            let back = observe(5., reset + lag, reset + Duration::hours(5));
+            (low, back)
+        };
+        assert_eq!(read(10, "", 5), read(40, "wsl:Ubuntu", 5));
+        assert_ne!(read(10, "", 5), read(10, "", 15));
     }
 
     #[test]
