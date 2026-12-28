@@ -2111,7 +2111,7 @@ test('Insights adds up all computers, says which did not answer, and shows one a
   await expect(page.locator('.summary')).toContainText('900 tokens');
   await expect(page.getByText('Server did not answer. It counts with what it used until 3h ago.')).toBeVisible();
   await expect(page.getByText('Old desktop did not answer and is not counted yet.')).toBeVisible();
-  const choice = page.getByRole('combobox', { name: 'Computer' });
+  const choice = page.getByRole('combobox', { name: 'Computer', exact: true });
   await expect(choice).toContainText('All computers');
   await choice.click();
   await page.getByRole('option', { name: 'Server' }).click();
