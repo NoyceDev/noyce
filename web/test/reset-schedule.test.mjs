@@ -39,7 +39,7 @@ test('scheduler authenticates cron and shares delivery before deleting each desk
  const query={select:()=>query,lte:()=>query,limit:async()=>({data:rows,error:null}),delete:()=>query,eq:(key,value)=>{removed.push([key,value]);return query;}};
  const ctx={exports:{},Response,Date,process:{env:{CRON_SECRET:'secret',SUPABASE_SERVICE_ROLE_KEY:'server-only'}},require:id=>{
   if(id.includes('supabase-js'))return {createClient:()=>({from:()=>query})};
-  if(id.includes('deliver-push'))return {deliverPush:async(account,payload)=>{sent.push([account.user.id,payload]);return Response.json({ok:true});}};
+  if(id.includes('deliver'))return {deliverPush:async(account,payload)=>{sent.push([account.user.id,payload]);return Response.json({ok:true});}};
   return {supabaseUrl:'https://example.test'};
  }};
  vm.runInNewContext(ts.transpileModule(readFileSync(new URL('../app/api/push/due/route.ts',import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,ctx);

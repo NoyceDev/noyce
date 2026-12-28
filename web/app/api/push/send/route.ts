@@ -1,6 +1,6 @@
 import {pushAccount} from '../../../../lib/push-account';
 import {parsePushNotificationRequest} from '../../../../lib/push-policy';
-import {deliverPush} from '../../../../lib/deliver-push';
+import {deliverPush} from '../deliver';
 import {isVapidConfigured} from '../../../../lib/vapid';
 import {isFcmConfigured} from '../../../../lib/fcm';
 export const runtime='nodejs';

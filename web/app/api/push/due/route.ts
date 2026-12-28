@@ -1,6 +1,6 @@
 import {createClient} from '@supabase/supabase-js';
 import {supabaseUrl} from '../../../../lib/supabase';
-import {deliverPush} from '../../../../lib/deliver-push';
+import {deliverPush} from '../deliver';
 import type {ParsedPushRequest} from '../../../../lib/push-policy';
 export const runtime='nodejs';
 export async function GET(request:Request){
