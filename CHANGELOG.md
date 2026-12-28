@@ -45,6 +45,10 @@
 - The terminal of a machine in Settings no longer shows up as a chat named after its folder.
 - Reading Antigravity's limits keeps one log file instead of leaving a new one every minute.
 
+### Installers
+
+The Windows installers are not Authenticode-signed and may show a Microsoft Defender SmartScreen warning.
+
 ## 2.6.0 - 2026-12-26
 
 Jake lives in your account and goes on when a computer goes off. Go back in a chat, watch replies while they are written, and let workers finish their work.
