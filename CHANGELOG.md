@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.6.1 - 2026-12-27
+## 2.6.1 - 2026-12-28
 
 ### New
 
@@ -14,6 +14,12 @@
 - Agents reach for Noyce's tools by themselves more often. They are now told when each one fits, such as the browser for checking a page or your limits before long work, so you do not have to name them.
 
 ### Fixes
+
+- Startup recovery counts only the person's chats. Jake's private chats and background automation runs stay out of the restart list, and private chats stay out of the sidebar after sign-out too.
+- Computers reporting the same provider quota window share a notification delivery ID, so phones do not receive the same alert twice.
+- Reset alerts can be scheduled while a computer is online and delivered to phones while it is offline. They say the limit is expected to reset until a fresh provider reading confirms it. This requires the updated notification service.
+- Ctrl+A and Command+A select inside the active pane or file. Inputs, editors and terminals keep their own selection behavior.
+- Browsing folders in Overview keeps the current list visible until the next folder arrives, without flashing loading rows. Large folders start at the top.
 
 - Messages to a Claude Code chat that was left alone for a while arrive again. Claude shortens such a chat by itself, and Noyce took that for work, so every message stayed "Queued" until something was typed in the agent terminal.
 - Antigravity no longer counts as signed out because it says so for a moment while it starts. Jake and scheduled tasks stopped and asked for a sign-in although nothing was wrong. The same goes for Codex while it tries a refused request again, and for these words in an answer or a command. A real sign-out is still noticed, and a message no longer lands in Antigravity's sign-in menu.
