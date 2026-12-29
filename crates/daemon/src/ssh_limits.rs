@@ -109,11 +109,39 @@ fn answer<'a>(stdout: &'a str, name: &str) -> Option<(i32, &'a str)> {
 
 /// One provider on one machine.
 enum Reading {
-    Rows(Vec<QuotaSnapshot>, Identity),
+    Rows(Vec<QuotaSnapshot>),
     /// Nobody is signed in there (any more).
     SignedOut,
     /// No answer this time; the last reading stays and ages.
     Failed(String),
+}
+
+/// Whose sign-in answered, also when its limits could not be read: a reading of the same account
+/// from elsewhere then stands for both. `None` when nobody is signed in there. `own_token` is this
+/// computer's Claude token: a copy of its sign-in names no account until Claude has run there.
+fn signed_in(source: &str, stdout: &str, own_token: Option<&str>) -> Option<Identity> {
+    let (0, body) = answer(stdout, source)? else {
+        return None;
+    };
+    Some(match source {
+        "claude" => {
+            let profile = answer(stdout, "claude-profile")
+                .and_then(|(_, body)| crate::credential_sync::between_marks(body.as_bytes()));
+            let id = crate::credential_sync::account_of("claude-code", b"", profile);
+            let there = serde_json::from_str::<Value>(body).unwrap_or_default();
+            let token = there["accessToken"].as_str().filter(|it| !it.is_empty());
+            if id.is_none() && token.is_some() && token == own_token {
+                crate::accounts::identity_here("claude-code")
+            } else {
+                Identity { id, email: None }
+            }
+        }
+        "codex" => crate::accounts::codex_identity(body.as_bytes()),
+        _ => Identity {
+            id: None,
+            email: crate::agy_usage::logged_email(body.lines().next().unwrap_or_default()),
+        },
+    })
 }
 
 async fn read(client: &reqwest::Client, source: &str, stdout: &str) -> Reading {
@@ -127,7 +155,7 @@ async fn read(client: &reqwest::Client, source: &str, stdout: &str) -> Reading {
         code => return Reading::Failed(format!("not readable there ({code})")),
     }
     let json = || serde_json::from_str::<Value>(body).unwrap_or_default();
-    let (rows, who) = match source {
+    let rows = match source {
         "claude" => {
             let now_ms = chrono::Utc::now().timestamp_millis();
             let token = match crate::vendor_limits::claude_token_of(&json(), now_ms) {
@@ -135,45 +163,27 @@ async fn read(client: &reqwest::Client, source: &str, stdout: &str) -> Reading {
                 // Lapsed until Claude runs there again: Noyce does not renew it from here.
                 Err(reason) => return Reading::Failed(reason),
             };
-            let profile = answer(stdout, "claude-profile")
-                .and_then(|(_, body)| crate::credential_sync::between_marks(body.as_bytes()));
-            (
-                crate::vendor_limits::fetch_claude_with(client, Ok(token)).await,
-                Identity {
-                    id: crate::credential_sync::account_of("claude-code", b"", profile),
-                    email: None,
-                },
-            )
+            crate::vendor_limits::fetch_claude_with(client, Ok(token)).await
         }
         "codex" => {
             let auth = json();
             let Ok(credentials) = crate::vendor_limits::codex_credentials_of(&auth) else {
                 return Reading::SignedOut;
             };
-            (
-                crate::vendor_limits::fetch_codex_with(client, credentials).await,
-                crate::accounts::codex_identity(body.as_bytes()),
-            )
+            crate::vendor_limits::fetch_codex_with(client, credentials).await
         }
         _ => {
-            let (signed_in, usage) = body.split_once('\n').unwrap_or(("", body));
+            let usage = body.split_once('\n').map_or(body, |(_, usage)| usage);
             let rows = noyce_adapters::antigravity::parse_cli_usage(usage, chrono::Utc::now());
-            let rows = if rows.is_empty() {
+            if rows.is_empty() {
                 Err("no usage windows".to_owned())
             } else {
                 Ok(rows)
-            };
-            (
-                rows,
-                Identity {
-                    id: None,
-                    email: crate::agy_usage::logged_email(signed_in),
-                },
-            )
+            }
         }
     };
     match rows {
-        Ok(rows) => Reading::Rows(rows, who),
+        Ok(rows) => Reading::Rows(rows),
         Err(reason) if crate::vendor_limits::classify_auth_error(&reason).is_some() => {
             Reading::SignedOut
         }
@@ -206,8 +216,12 @@ async fn read_machine(
         }
     };
     let stdout = String::from_utf8_lossy(&ran.stdout);
+    let own_token = crate::vendor_limits::claude_token_here();
     let mut readings = Vec::new();
     for (source, provider) in on {
+        if let Some(who) = signed_in(source, &stdout, own_token.as_deref()) {
+            note_ssh(provider, &origin(target), &who);
+        }
         readings.push((*provider, read(client, source, &stdout).await));
     }
     Some(readings)
@@ -264,11 +278,10 @@ async fn round(
 async fn store(db: &Arc<Mutex<Database>>, origin: &str, readings: Vec<(&'static str, Reading)>) {
     for (provider, reading) in readings {
         match reading {
-            Reading::Rows(mut rows, who) => {
+            Reading::Rows(mut rows) => {
                 for row in &mut rows {
                     row.origin = origin.to_owned();
                 }
-                note_ssh(provider, origin, &who);
                 let now = chrono::Utc::now();
                 let checkpoint = SourceCheckpoint {
                     file_path: format!("vendor:{provider}:{origin}"),
@@ -311,6 +324,37 @@ pub(crate) async fn run(db: Arc<Mutex<Database>>) {
             .filter(|(source, _)| crate::vendor_limits::enabled(source))
             .collect();
         round(&db, &on, &mut offline).await;
+    }
+}
+
+#[cfg(test)]
+mod account_tests {
+    use super::*;
+
+    /// A machine signed in to this computer's account had a second, stale card for as long as its
+    /// own limits request failed.
+    #[test]
+    fn the_account_is_known_without_a_reading() {
+        let part = |name: &str, code: i32, body: &str| {
+            format!("\x1eNOYCE-LIMITS {name}\x1e{body}\x1eNOYCE-EXIT {code}\x1e")
+        };
+        let token = |it: &str| format!(r#"{{"accessToken":"{it}","expiresAt":1}}"#);
+        let profile = "\x1eNOYCE-SIGN-IN\x1e{\"oauthAccount\":{\"accountUuid\":\"a\",\"organizationUuid\":\"o\"}}\x1eNOYCE-END\x1e";
+        let out = part("claude", 0, &token("lapsed")) + &part("claude-profile", 0, profile);
+        let who = signed_in("claude", &out, None).expect("signed in");
+        assert_eq!(who.id.as_deref(), Some("a o"));
+        // Without a name there it is nobody's until the token says it is this computer's own.
+        let out = part("claude", 0, &token("other")) + &part("claude-profile", 3, "");
+        let who = signed_in("claude", &out, Some("mine")).expect("signed in");
+        assert_eq!(who, Identity::default());
+        assert!(signed_in("claude", &part("claude", 3, ""), None).is_none());
+        let agy = part(
+            "antigravity",
+            0,
+            "applyAuthResult: email=dev@x.com\nno windows",
+        );
+        let who = signed_in("antigravity", &agy, None).expect("signed in");
+        assert_eq!(who.email.as_deref(), Some("dev@x.com"));
     }
 }
 
@@ -464,12 +508,7 @@ mod tests {
                 .map(|q| q.origin)
                 .collect()
         };
-        let read = || {
-            vec![(
-                "codex",
-                Reading::Rows(vec![row.clone()], Identity::default()),
-            )]
-        };
+        let read = || vec![("codex", Reading::Rows(vec![row.clone()]))];
         store(&db, "ssh:dev@box", read()).await;
         assert_eq!(origins().await, ["ssh:dev@box"]);
         assert!(
