@@ -1184,7 +1184,9 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                         let waiting = screen.is_some()
                             || run.limit_hit
                             || seen.approval_pending
-                            || seen.state == Some(noyce_core::SessionState::AwaitingApproval);
+                            // An agent that works on was answered, whatever its log still says.
+                            || busy != Some(true)
+                                && seen.state == Some(noyce_core::SessionState::AwaitingApproval);
                         if waiting {
                             if run.needs_you.is_none() {
                                 let message = if run.limit_hit && screen.is_none() {
@@ -1227,6 +1229,10 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                                     || run.saw_busy
                                         && (busy == Some(false)
                                             || seen.state == Some(noyce_core::SessionState::Idle)));
+                            if quiet && !stalled && waits_for_jobs(db, &run).await {
+                                save_one(&*db.lock().await, &run)?;
+                                continue;
+                            }
                             if quiet || stalled {
                                 let held = crate::spend_watch::held_limit(
                                     &*db.lock().await,
@@ -1465,6 +1471,19 @@ fn local_report(folder: &Path) -> Option<String> {
         .read_to_end(&mut bytes)
         .ok()?;
     report_text(&bytes)
+}
+
+/// Whether a step of Jake's ended its turn only to wait for its own background jobs. It owes a
+/// report file and has written none; the time limit still ends a run whose job never does.
+async fn waits_for_jobs(db: &Arc<Mutex<Database>>, run: &AutomationRun) -> bool {
+    if !run.request.jakes()
+        || run.request.access.as_deref() == Some("read")
+        || run_folder(run).and_then(|it| local_report(&it)).is_some()
+    {
+        return false;
+    }
+    let chats = vec![run.session_id.clone()];
+    !crate::running::jobs_running(db, chats).await.is_empty()
 }
 
 /// Clears a previous run's report before starting its agent, outside the async workers.
@@ -2369,7 +2388,7 @@ mod tests {
         let mut run = current(db.clone()).await;
         run.native_id = Some("claude-code:mid-turn".into());
         let project = noyce_core::Project::from_origin(None, "/work/shop", None);
-        let session = noyce_core::Session {
+        let mut session = noyce_core::Session {
             id: "claude-code:mid-turn".into(),
             agent: noyce_core::AgentId::ClaudeCode,
             surface: noyce_core::Surface::Cli,
@@ -2392,11 +2411,41 @@ mod tests {
         {
             let mut db = db.lock().await;
             save_one(&db, &run).expect("bound");
-            db.commit_batch(&[project], &[session], &[], &[], &[], &read)
-                .expect("session");
+            db.commit_batch(
+                &[project],
+                std::slice::from_ref(&session),
+                &[],
+                &[],
+                &[],
+                &read,
+            )
+            .expect("session");
         }
         tick(&db).await.expect("still working");
         assert_eq!(current(db.clone()).await.status, RunStatus::Running);
+        // Nor does it wait for anybody while it works, whatever its log still says.
+        for (state, busy, waits) in [
+            (noyce_core::SessionState::AwaitingApproval, true, false),
+            (noyce_core::SessionState::AwaitingApproval, false, true),
+            (noyce_core::SessionState::Tool, true, false),
+        ] {
+            session.state = state;
+            db.lock()
+                .await
+                .commit_batch(&[], std::slice::from_ref(&session), &[], &[], &[], &read)
+                .expect("session");
+            *health.lock().expect("health") = json!({"busy": busy, "setup": null});
+            tick(&db).await.expect("approval");
+            let run = current(db.clone()).await;
+            assert_eq!(run.status, RunStatus::Running, "{state:?} {busy}");
+            assert_eq!(run.needs_you.is_some(), waits, "{state:?} {busy}");
+        }
+        db.lock().await.claim_automation_notices().expect("notices");
+        session.state = noyce_core::SessionState::Idle;
+        db.lock()
+            .await
+            .commit_batch(&[], &[session], &[], &[], &[], &read)
+            .expect("session");
         *health.lock().expect("health") = json!({"busy": false, "setup": null});
         tick(&db).await.expect("done");
         let done = current(db.clone()).await;
