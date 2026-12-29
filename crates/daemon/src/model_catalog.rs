@@ -1132,7 +1132,7 @@ mod tests {
         let repo = tempfile::tempdir().expect("repo");
         let db = noyce_store::Database::open_in_memory().expect("database");
         db.save_conversation_launch(
-            "source",
+            "antigravity:source",
             "antigravity",
             &repo.path().to_string_lossy(),
             None,
@@ -1170,9 +1170,10 @@ mod tests {
         );
         let db = tokio::sync::Mutex::new(db);
         for (agent, label, id) in cases {
-            let prepared = crate::prepare_model_change(&db, "source", label, Some(agent))
-                .await
-                .expect("native label can be selected");
+            let prepared =
+                crate::prepare_model_change(&db, "antigravity:source", label, Some(agent))
+                    .await
+                    .expect("native label can be selected");
             assert_eq!(prepared.model, id, "{agent}");
         }
     }
