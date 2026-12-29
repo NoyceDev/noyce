@@ -178,6 +178,13 @@ pub(crate) async fn ssh_launch_model(
     launch_model_on(&Host::Ssh(target.clone()), agent, raw).await
 }
 
+/// [`discover_on`] made here and not in the caller. Many commands resolve a model, and each would
+/// otherwise keep room for the whole discovery on the stack.
+#[inline(never)]
+fn discover_on_heap(host: &Host) -> futures_util::future::BoxFuture<'_, Vec<ProviderCatalog>> {
+    Box::pin(discover_on(host))
+}
+
 async fn launch_model_on(
     host: &Host,
     agent: &str,
@@ -201,7 +208,7 @@ async fn launch_model_on(
     if raw.is_some_and(|m| valid_model(m.trim())) {
         return parse_optional_model(raw);
     }
-    let providers = discover_on(host).await;
+    let providers = discover_on_heap(host).await;
     launch_model_in(&providers, agent, raw)
 }
 

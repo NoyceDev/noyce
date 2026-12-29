@@ -1412,6 +1412,24 @@ pub(crate) fn boxed_request(
     Box::pin(async move { dispatch_request(&db, request, origin).await })
 }
 
+/// [`dispatch_request`] through [`on_heap`], with its type named: a command can run another one.
+fn request_on_heap(
+    db: &Arc<Mutex<Database>>,
+    request: Value,
+    origin: CommandOrigin,
+) -> futures_util::future::BoxFuture<'_, Value> {
+    on_heap(move || dispatch_request(db, request, origin))
+}
+
+/// A future made here and not in the caller: until it is moved to the heap it takes its full size
+/// on the stack, and [`dispatch_request`] would keep that room for each command it knows.
+#[inline(never)]
+fn on_heap<'a, F: Future + Send + 'a>(
+    make: impl FnOnce() -> F,
+) -> futures_util::future::BoxFuture<'a, F::Output> {
+    Box::pin(make())
+}
+
 /// Answers one command and, when it changed something, announces that to every open view
 /// (desktop windows and paired devices) so their lists update at once.
 pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value {
@@ -1444,7 +1462,7 @@ pub(crate) async fn dispatch_with_origin(
     let id = crate::receipts::id_of(&kind, &request).map(str::to_owned);
     let mut response = match id {
         Some(id) => crate::receipts::command(db, &kind, &id, request, origin).await,
-        None => Box::pin(dispatch_request(db, request, origin)).await,
+        None => request_on_heap(db, request, origin).await,
     };
     if response.get("type").and_then(Value::as_str) != Some("error") {
         crate::changes::notify(topics, deleted);
@@ -1548,7 +1566,7 @@ async fn dispatch_request(
         Some(
             "chat_turns" | "turn_diff" | "chat_version" | "go_back_look" | "go_back"
             | "go_back_undo",
-        ) => crate::go_back::command(db, &request).await,
+        ) => on_heap(|| crate::go_back::command(db, &request)).await,
         Some("agent_activity") => agent_activity(db, &request).await,
         Some("message_being_written") => crate::writing::command(db, &request).await,
         Some("agent_exit") => agent_exit(db, &request).await,
@@ -2107,7 +2125,11 @@ async fn dispatch_request(
                     prepared: None,
                     keep_tree: false,
                 };
-                return match crate::api::generic_cli::launch_with_db(db.clone(), launch_req).await {
+                return match on_heap(|| {
+                    crate::api::generic_cli::launch_with_db(db.clone(), launch_req)
+                })
+                .await
+                {
                     Ok(response) => {
                         let ok = response.status().is_success();
                         let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
@@ -2509,7 +2531,7 @@ async fn dispatch_request(
             "schedule" | "schedules" | "cancel_schedule" | "update_schedule" | "send_now"
             | "send_all" | "notices" | "routing" | "resume_on_reset" | "requeue_message"
             | "dismiss_message",
-        ) => crate::automation::command(db, request.clone()).await,
+        ) => on_heap(|| crate::automation::command(db, request.clone())).await,
         Some("end_approval_session") => {
             let _control = crate::CONVERSATION_CONTROL.lock().await;
             let Some(id) = request["session_id"]
@@ -2575,7 +2597,7 @@ async fn dispatch_request(
             if id.is_empty() || noyce_core::slash_commands::parse(text).is_none() {
                 return json!({"type":"error","message":"Pick the command again, then press Reopen in terminal."});
             }
-            match crate::reopen_in_terminal(db, id, text).await {
+            match on_heap(|| crate::reopen_in_terminal(db, id, text)).await {
                 Ok(()) => json!({"type":"reopen_ack","session_id":id}),
                 Err(crate::HandoffError::Busy) => {
                     json!({"type":"error","message":"Wait for the current reply to finish, then press Reopen in terminal again."})
@@ -2617,7 +2639,7 @@ async fn dispatch_request(
                 let status = crate::receipts::message_status(&item.status);
                 return json!({"type": "prompt_ack", "session_id": session_id, "status": status, "id": item.id, "deduplicated": true});
             }
-            let woke = match crate::hibernation::wake_for_prompt(db, session_id).await {
+            let woke = match on_heap(|| crate::hibernation::wake_for_prompt(db, session_id)).await {
                 Ok(woke) => woke,
                 Err((_, message)) => return json!({"type":"error","message":message}),
             };
@@ -2633,7 +2655,7 @@ async fn dispatch_request(
             let mut delivered = if queued_first {
                 Err(crate::HandoffError::Busy)
             } else {
-                crate::deliver_conversation_prompt(db, session_id, text).await
+                on_heap(|| crate::deliver_conversation_prompt(db, session_id, text)).await
             };
             if woke.is_some() {
                 for _ in 0..20 {
@@ -2641,7 +2663,8 @@ async fn dispatch_request(
                         break;
                     }
                     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                    delivered = crate::deliver_conversation_prompt(db, session_id, text).await;
+                    delivered =
+                        on_heap(|| crate::deliver_conversation_prompt(db, session_id, text)).await;
                 }
             }
             // The person wrote again after a Stop: the messages they had queued may follow.
@@ -2676,7 +2699,9 @@ async fn dispatch_request(
                 }
             }
         }
-        Some("continue_here") => crate::continue_here::remote_command(db, &request).await,
+        Some("continue_here") => {
+            on_heap(|| crate::continue_here::remote_command(db, &request)).await
+        }
         Some(
             "worktree_status"
             | "worktree_merge"
@@ -2721,12 +2746,12 @@ async fn dispatch_request(
             | "worktree_setup_status"
             | "worktree_setup_consent"
             | "worktree_setup_retry",
-        ) => crate::worktree_api::remote_command(db, &request).await,
+        ) => on_heap(|| crate::worktree_api::remote_command(db, &request)).await,
         Some("running") => crate::running::command(db, &request).await,
         Some("pull_requests" | "pull_request_chat") => {
             crate::pull_requests::command(db, &request).await
         }
-        Some("jake") => crate::jake::command(db, &request, origin).await,
+        Some("jake") => on_heap(|| crate::jake::command(db, &request, origin)).await,
         Some("jake_devices") => {
             let asked = match origin {
                 CommandOrigin::Local => crate::jake::devices::Asked::Here,
@@ -2736,7 +2761,7 @@ async fn dispatch_request(
         }
         // Agents run on this computer.
         Some("jake_agent") if origin == CommandOrigin::Local => {
-            crate::jake::call(db, &request).await
+            on_heap(|| crate::jake::call(db, &request)).await
         }
         Some("running_container_stop") => crate::running::stop_container(db, &request).await,
         Some("conflicts" | "conflict_notify") => {
@@ -2767,7 +2792,7 @@ async fn dispatch_request(
             | "orchestration_cancel"
             | "orchestration_cleanup"
             | "orchestration_worker_update",
-        ) => crate::orchestration::remote_command(db, &request).await,
+        ) => on_heap(|| crate::orchestration::remote_command(db, &request)).await,
         Some(
             "pr_loop_status"
             | "pr_loop_check_log"
@@ -2777,7 +2802,7 @@ async fn dispatch_request(
             | "pr_loop_build_fix_prompt",
         ) => match crate::ssh_host::pr_command(db, &request).await {
             Some(reply) => reply,
-            None => crate::pr_loop::remote_command(db, &request).await,
+            None => on_heap(|| crate::pr_loop::remote_command(db, &request)).await,
         },
         Some(
             "pr_review_view"
@@ -2788,7 +2813,7 @@ async fn dispatch_request(
             | "pr_review_check_log",
         ) => match crate::ssh_host::pr_command(db, &request).await {
             Some(reply) => reply,
-            None => crate::pr_review::remote_command(db, &request).await,
+            None => on_heap(|| crate::pr_review::remote_command(db, &request)).await,
         },
         Some("reopen_list" | "reopen_chats" | "reopen_dismiss") => {
             crate::reopen::command(db, &request).await
@@ -2811,7 +2836,7 @@ async fn dispatch_request(
             | "workers_settings"
             | "workers_settings_save"
             | "workers_of",
-        ) => crate::workers::remote_command(db, &request).await,
+        ) => on_heap(|| crate::workers::remote_command(db, &request)).await,
         Some(
             "remote_design_start"
             | "remote_design_status"
@@ -2876,7 +2901,7 @@ async fn dispatch_request(
             | "ssh_machine_terminal_close"
             | "ssh_clone",
         ) => {
-            let reply = crate::ssh::remote_command(db, &request).await;
+            let reply = on_heap(|| crate::ssh::remote_command(db, &request)).await;
             if origin == CommandOrigin::Remote {
                 share_ssh_launch(&*db.lock().await, &reply);
             }
@@ -2892,7 +2917,7 @@ async fn dispatch_request(
         Some("chat_mcp_servers") => crate::mcp_servers::chat_command(db, &request).await,
         Some(kind) if kind.starts_with("plugin_") => crate::plugins::remote_command(&request).await,
         Some("automation_runs_list" | "automation_run_action") => {
-            crate::automation_runs::command(db, &request).await
+            on_heap(|| crate::automation_runs::command(db, &request)).await
         }
         Some("spending_limit_hits" | "spending_limit_resume") => {
             crate::spend_watch::remote_command(db, &request).await
@@ -2972,7 +2997,7 @@ async fn dispatch_request(
             | "bot_defaults_save"
             | "bot_lease_status"
             | "bot_take_over",
-        ) => crate::bots::remote_command(db, &request).await,
+        ) => on_heap(|| crate::bots::remote_command(db, &request)).await,
         Some(
             "bot_memory_get" | "bot_memory_save" | "bot_memory_clear" | "bot_memory_export"
             | "bot_memory_delete",
@@ -2988,7 +3013,7 @@ async fn dispatch_request(
             | "discord_notify_test",
         ) => crate::discord_settings::remote_command(db, &request).await,
         Some("agent_tool_policy" | "agent_tool_policy_set") => {
-            crate::integration_tools::remote_command(db, &request).await
+            on_heap(|| crate::integration_tools::remote_command(db, &request)).await
         }
         Some("integrations") => crate::integration_tools::connected_command(db, &request).await,
         Some("dictation_status" | "dictation_configure" | "dictation_transcribe") => {
@@ -3002,7 +3027,7 @@ async fn dispatch_request(
             else {
                 return json!({"type":"error","message":"Choose a conversation to resume."});
             };
-            match crate::resume_conversation(db, id).await {
+            match on_heap(|| crate::resume_conversation(db, id)).await {
                 Ok(_) => json!({"type":"resume_session_ack","session_id":id}),
                 Err(
                     error @ (crate::HandoffError::UnsupportedTarget
@@ -3030,12 +3055,13 @@ async fn dispatch_request(
             let agent = request.get("agent").and_then(Value::as_str);
             let pending: noyce_store::PendingHandoff =
                 serde_json::from_value(request.clone()).unwrap_or_default();
-            let prepared = crate::prepare_model_change(db, session_id, model, agent).await;
+            let prepared =
+                on_heap(|| crate::prepare_model_change(db, session_id, model, agent)).await;
             let Ok(prepared) = prepared else {
                 return json!({"type":"error","code":matches!(prepared, Err(crate::HandoffError::Busy)).then_some("busy"),"message":match prepared {Err(crate::HandoffError::Busy)=>"Wait for the current response or approval to finish before changing models.",Err(crate::HandoffError::NotReady)=>"The agent is starting or needs native approval. Finish setup on your laptop, then retry.",Err(crate::HandoffError::ImportedSession)=>"This imported session is view-only. Start a Noyce conversation to change models.",_=>"Could not prepare model switch. Check the selected agent and workspace on your desktop."}});
             };
             let after_turn = prepared.after_turn;
-            match crate::execute_switch(prepared).await {
+            match on_heap(|| crate::execute_switch(prepared)).await {
                 Ok(record) => {
                     if persist_model_change(db, session_id, &record).await.is_err() {
                         return json!({"type":"error","message":"Could not save the model change. Reload and try again."});
@@ -3062,7 +3088,9 @@ async fn dispatch_request(
                 return json!({"type":"error","message":"Missing model"});
             };
             let agent = request.get("agent").and_then(Value::as_str);
-            match crate::api::prepare_handoff_summary(db, session_id, model, agent).await {
+            match on_heap(|| crate::api::prepare_handoff_summary(db, session_id, model, agent))
+                .await
+            {
                 Ok(mut value) => {
                     value["type"] = json!("handoff_prepare");
                     value
@@ -3075,7 +3103,7 @@ async fn dispatch_request(
                 return json!({"type":"error","message":"Missing session"});
             };
             let in_chat = request["in_chat"] == true;
-            match crate::api::summarize_handoff(db, session_id, in_chat).await {
+            match on_heap(|| crate::api::summarize_handoff(db, session_id, in_chat)).await {
                 Ok(mut value) => {
                     value["type"] = json!("handoff_summarize");
                     value
