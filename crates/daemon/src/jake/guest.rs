@@ -555,10 +555,12 @@ pub(super) async fn tidy(db: &Arc<Mutex<Database>>) {
         }
         if run.request.machine_id.is_some() {
             put_away_there(db, run).await;
-        } else if let Some(tree) = tree_of(&run).await
-            && let Err(error) = worktrees::put_away(&worktrees::managed_root(), &tree).await
-        {
-            tracing::warn!("the folder of a step could not be removed: {error}");
+        } else if let Some(tree) = tree_of(&run).await {
+            match worktrees::put_away(&worktrees::managed_root(), &tree).await {
+                // Looked at again on the next round.
+                Ok(()) | Err(worktrees::WorktreeError::InUse) => {}
+                Err(error) => tracing::warn!("the folder of a step could not be removed: {error}"),
+            }
         }
     }
 }

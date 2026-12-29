@@ -258,11 +258,14 @@ pub(crate) fn used_now(folder: &Path) -> bool {
 
 /// Like [`in_use`], and also true when the running agents cannot be listed: for deleting work.
 pub(crate) fn may_be_in_use(record: &WorktreeRecord) -> bool {
-    noyce_pty::try_list_active_sessions().map_or(true, |sessions| {
-        sessions
+    match noyce_pty::try_list_active_sessions() {
+        Ok(sessions) => sessions
             .iter()
-            .any(|it| same_or_inside(Path::new(&it.repo_path), Path::new(&record.path)))
-    })
+            .any(|it| same_or_inside(Path::new(&it.repo_path), Path::new(&record.path))),
+        // No sessions folder yet: no agent has run on this computer.
+        Err(noyce_pty::Error::Io(error)) => error.kind() != std::io::ErrorKind::NotFound,
+        Err(_) => true,
+    }
 }
 
 /// The commit a workspace's review diff should be taken against, when it is a managed worktree.
@@ -801,8 +804,12 @@ pub(crate) async fn discard(root: &Path, record: &WorktreeRecord) -> Result<(), 
     remove_worktree(root, record, true).await
 }
 
-/// Removes the worktree and keeps its branch, unless that is merged or pushed.
+/// Removes the worktree and keeps its branch, unless that is merged or pushed. A folder an agent
+/// still runs in stays: the person can go on in the chat of a task that is over.
 pub(crate) async fn put_away(root: &Path, record: &WorktreeRecord) -> Result<(), WorktreeError> {
+    if may_be_in_use(record) {
+        return Err(WorktreeError::InUse);
+    }
     remove_worktree(root, record, false).await
 }
 
