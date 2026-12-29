@@ -1,5 +1,5 @@
 // What a chat's record says now, as the daemon's `chat_state` answers it, and the words for it.
-import type { Source } from '../data/source';
+import type { Message, Source } from '../data/source';
 
 type Origin = 'observed' | 'agent_declared' | 'user_pinned' | 'heuristic' | 'ai_summary';
 
@@ -22,6 +22,15 @@ export type ChatState = {
   recorded_since: string | null;
 };
 export type DeliveredHandoff = { from: string | null; to: string; at: string; tasks: number; requests: number; files: number; approx_tokens: number; brief: string };
+
+/** Older handoff receipts have only a delivery time. Attach one only when its prompt is identifiable. */
+export function handoffMessageId(handoff: Pick<DeliveredHandoff, 'at'> | null, messages: readonly Pick<Message, 'id' | 'role' | 'at'>[] | null): string | null {
+  if (!handoff || !messages) return null;
+  const deliveredAt = Date.parse(handoff.at);
+  const matches = messages.filter((message) => message.role === 'user' && !message.id.startsWith('local-')
+    && Math.abs(Date.parse(message.at) - deliveredAt) <= 5000);
+  return matches.length === 1 ? matches[0].id : null;
+}
 
 /** Sent when a chat's record changed here, so an open State section reads it again. */
 export const STATE_CHANGED = 'noyce:chat-state-changed';

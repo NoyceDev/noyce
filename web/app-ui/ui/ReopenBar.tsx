@@ -16,15 +16,27 @@ export function ReopenBar({ source }: { source: Source }) {
   const [left, setLeft] = useState<string[]>([]);
   const [goOn, setGoOn] = useState(false);
   const [failed, setFailed] = useState('');
+  const [expired, setExpired] = useState('');
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
   // An older Noyce on the computer does not know the question: then there is no line.
   const load = useCallback(() => source.command({ type: 'reopen_list' }, 'reopen_list', 10000)
     .then((r) => {
       const chats = Array.isArray(r.chats) ? (r.chats as ClosedChat[]) : [];
       setList(chats);
+      if (!chats.length) setExpired('');
       // Done: a chat that is here again after another restart is offered again, not being opened.
       setOpening((asked) => (stillOpening(chats, asked) ? asked : []));
     }).catch(() => undefined), [source]);
   const busy = stillOpening(list, opening);
+  const offer = JSON.stringify(list.map((chat) => chat.session_id).sort());
+  const hasOffer = list.length > 0;
+  const needsAttention = Boolean(failed) || list.some((chat) => chat.reason);
+  useEffect(() => {
+    if (!hasOffer || offer === expired || busy || choosing || needsAttention || hovered || focused) return;
+    const timer = window.setTimeout(() => setExpired(offer), 10_000);
+    return () => window.clearTimeout(timer);
+  }, [hasOffer, offer, expired, busy, choosing, needsAttention, hovered, focused]);
   useEffect(() => {
     void load();
     const timer = window.setInterval(() => { if (!document.hidden) void load(); }, busy ? 2000 : 20000);
@@ -32,7 +44,7 @@ export function ReopenBar({ source }: { source: Source }) {
   }, [load, busy]);
   useRefreshOnReturn(() => void load());
   useDataChanged(source, ['chats'], () => void load());
-  if (!list.length) return null;
+  if (!hasOffer || (offer === expired && !needsAttention)) return null;
 
   const chosen = list.map((c) => c.session_id).filter((it) => !choosing || !left.includes(it));
   const reopen = () => {
@@ -50,7 +62,11 @@ export function ReopenBar({ source }: { source: Source }) {
   const agent = (c: ClosedChat) => agentName(c.agent.replace(/^generic-cli:/, ''));
   const name = (c: ClosedChat) => c.title || `${agent(c)} chat`;
   return (
-    <section className="reopen-bar" aria-label="Chats that were running">
+    <section className="reopen-bar" aria-label="Chats that were running"
+      onPointerEnter={(event) => { if (event.pointerType === 'mouse') setHovered(true); }}
+      onPointerLeave={() => setHovered(false)}
+      onFocus={() => setFocused(true)}
+      onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false); }}>
       <div className="reopen-line">
         <span className="grow" role="status">{reopenLine(list, opening)}</span>
         {!busy && <>

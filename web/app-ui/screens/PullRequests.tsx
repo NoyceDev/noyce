@@ -36,31 +36,47 @@ function Row({ pr, onOpenChat, onOpenTab, onStart }: {
   const name = `${pr.repo} ${numberOf(pr)}`;
   const chat = pr.chat_id;
   const project = pr.projects[0]?.name;
+  const allBadges = badges(pr);
+  const checkBadge = allBadges.find(([, text]) => /check|fail|pass|running|pending/i.test(text));
+  const reviewBadge = pr.review_requested
+    ? (['warn', 'Your review'] as const)
+    : allBadges.find(([, text]) => /approv|change|draft|review|conflict/i.test(text));
   return (
-    <li className="pulls-row">
+    <li className="op-tbl-row op-pr-grid" data-muted={pr.draft || undefined}>
       <div className="pulls-what">
-        <a className="pulls-title" href={pr.url} target="_blank" rel="noopener noreferrer" title={`Open on ${HOSTS[pr.provider]}`}>
-          {pr.title || name}<Icon name="external" size={12} /><span className="sr-only"> (opens on {HOSTS[pr.provider]})</span>
+        <a className="op-pr-title-link" href={pr.url} target="_blank" rel="noopener noreferrer" title={`Open on ${HOSTS[pr.provider]}`}>
+          <span className="op-mono faint">{numberOf(pr)}</span>
+          <span className="ellipsis">{pr.title || name}</span>
+          <Icon name="external" size={12} />
+          <span className="sr-only"> (opens on {HOSTS[pr.provider]})</span>
         </a>
-        <p className="pulls-meta">
-          <span className="pulls-repo"><BrandIcon brand={pr.provider} size={13} /><span className="ellipsis" title={project && project !== pr.repo ? `Project ${project}` : undefined}>{pr.repo}</span> {numberOf(pr)}</span>
+        <p className="op-row-sub">
+          <span className="pulls-repo"><BrandIcon brand={pr.provider} size={13} /><span className="ellipsis" title={project && project !== pr.repo ? `Project ${project}` : undefined}>{pr.repo}</span></span>
           {project && !pr.repo.toLowerCase().endsWith(`/${project.toLowerCase()}`) && <span>{project}</span>}
-          <span>{pr.mine ? 'You' : pr.author || 'Unknown author'}</span>
-          {pr.updated_at && <span title={pr.created_at ? `Opened ${new Date(pr.created_at).toLocaleString()}` : undefined}>Changed {age(pr.updated_at)}</span>}
-        </p>
-        <p className="pulls-badges">
-          {pr.review_requested && <StatusBadge tone="warn">Your review</StatusBadge>}
-          {badges(pr).map(([tone, text]) => <StatusBadge key={text} tone={tone}>{text}</StatusBadge>)}
+          {pr.source_branch && <span className="op-mono ellipsis">{pr.source_branch}</span>}
         </p>
       </div>
-      <div className="pulls-actions">
+      <div>
+        {checkBadge ? <span className={`op-status ${checkBadge[0]}`}><span className="op-dot" aria-hidden="true" />{checkBadge[1]}</span> : <span className="op-status muted">-</span>}
+      </div>
+      <div>
+        {reviewBadge ? <StatusBadge tone={reviewBadge[0]}>{reviewBadge[1]}</StatusBadge> : <span className="op-status muted">Open</span>}
+      </div>
+      <div className="ellipsis">{pr.mine ? 'You' : pr.author || 'Unknown'}</div>
+      <div className="op-row-sub op-num" title={pr.created_at ? `Opened ${new Date(pr.created_at).toLocaleString()}` : undefined}>
+        {pr.updated_at ? age(pr.updated_at) : '-'}
+      </div>
+      <div className="op-pr-actions">
         {chat ? (
           <>
             <button type="button" className="btn sm outline" aria-label={`Open the chat of ${name}`} onClick={() => onOpenChat(chat)}>Open chat</button>
-            <button type="button" className="btn sm outline" aria-label={`Open ${name} in a tab of its chat`} onClick={() => onOpenTab(chat, pr.number)}>Open tab</button>
+            <button type="button" className="btn sm ghost icon-only" aria-label={`Open ${name} in a tab of its chat`} title="Open PR tab" onClick={() => onOpenTab(chat, pr.number)}><Icon name="pull" size={14} /></button>
           </>
-        ) : pr.chat_hidden ? <span className="faint small">Its chat is not shown on your phone.</span> : (
-          <button type="button" className="btn sm outline" aria-label={`Start a chat on ${name}`} disabled={!pr.projects.length} onClick={() => onStart(pr)}>Start a chat</button>
+        ) : pr.chat_hidden ? <span className="faint small">Hidden on phone</span> : (
+          <>
+            <button type="button" className="btn sm outline" aria-label={`Start a chat on ${name}`} disabled={!pr.projects.length} onClick={() => onStart(pr)}>Start chat</button>
+            <a className="btn sm ghost icon-only" href={pr.url} target="_blank" rel="noopener noreferrer" aria-label={`Open ${name} on ${HOSTS[pr.provider]}`} title={`Open on ${HOSTS[pr.provider]}`}><Icon name="external" size={13} /></a>
+          </>
         )}
       </div>
     </li>
@@ -142,24 +158,28 @@ export function PullRequests({ source, onOpenChat, onOpenTab, onStart, onOpenSet
         : { title: 'No projects yet', reason: 'Pull requests come from the repositories of your projects. A folder becomes a project with its first chat.', action: <a className="btn primary" href="#/home">New chat</a> };
   const start = (pr: PullRequest) => { const at = pr.projects[0]; if (at) onStart(pr, { ...at, archived: false }); };
 
+  const yourReviewCount = all.filter((pr) => pr.review_requested).length;
+  const failingCount = all.filter((pr) => pr.checks === 'failing').length;
+  const readyCount = all.filter((pr) => !pr.draft && pr.review === 'approved' && pr.checks !== 'failing').length;
+
   return (
     <main className="panel page" aria-labelledby="pulls-title">
-      <div className="page-inner pulls-page">
-        <div className="page-head">
-          <div><h1 id="pulls-title">Pull requests</h1>
-            <p className="set-desc">The open ones of all your projects on GitHub, GitLab and Bitbucket.</p></div>
-          <button type="button" className="btn outline" onClick={again}><Icon name="refresh" size={14} />Refresh</button>
-        </div>
-
-        <div className="pulls-filters">
-          <div className="pulls-whose" role="group" aria-label="Whose">
-            {WHOSE.map(([id, label]) => (
-              <button key={id} type="button" className="pill-btn" aria-pressed={whose === id} onClick={() => { setWhose(id); setCount(SHOWN); }}>
-                {label}{page && !waiting ? <span className="pulls-count"> {found.filter((pr) => isWhose(pr, id)).length}</span> : null}
-              </button>
-            ))}
+      <div className="op-page pulls-page">
+        <header className="op-toolbar">
+          <h1 id="pulls-title">Pull requests</h1>
+          <div className="op-seg" role="group" aria-label="Whose">
+            {WHOSE.map(([id, label]) => {
+              const cnt = found.filter((pr) => isWhose(pr, id)).length;
+              return (
+                <button key={id} type="button" className="op-seg-btn" aria-pressed={whose === id} onClick={() => { setWhose(id); setCount(SHOWN); }}>
+                  {label}
+                  {page && !waiting ? <span className={`op-count${id === 'review' && cnt > 0 ? ' warn' : ''}`}>{cnt}</span> : null}
+                </button>
+              );
+            })}
           </div>
-          <input type="search" className="input grow" aria-label="Search pull requests" placeholder="Search title, repository, author or branch" value={query} onChange={(e) => { setQuery(e.target.value); setCount(SHOWN); }} />
+          <span className="op-toolbar-spacer" />
+          <input type="search" className="input" style={{ width: 'min(240px, 100%)' }} aria-label="Search pull requests" placeholder="Search title, repo, branch..." value={query} onChange={(e) => { setQuery(e.target.value); setCount(SHOWN); }} />
           <Select aria-label="Project" value={projects.some((p) => p.id === project) ? project : ''} onValueChange={(id) => { setProject(id); setCount(SHOWN); }}>
             <SelectOption value="">All projects</SelectOption>
             {projects.map((p) => <SelectOption key={p.id} value={p.id}>{p.name}</SelectOption>)}
@@ -167,16 +187,27 @@ export function PullRequests({ source, onOpenChat, onOpenTab, onStart, onOpenSet
           <Select aria-label="State" value={state} onValueChange={(id) => { setState(id as State); setCount(SHOWN); }}>
             {STATES.map(([id, label]) => <SelectOption key={id} value={id}>{label}</SelectOption>)}
           </Select>
-        </div>
+          {page && <span className="op-toolbar-meta" role="status">{note || (page.reading ? 'Reading...' : read ? `Read ${age(read)}` : '')}</span>}
+          <button type="button" className="btn sm outline icon-only" aria-label="Refresh pull requests" title="Refresh" onClick={again}><Icon name="refresh" size={14} /></button>
+        </header>
 
-        <p className="pulls-when faint small" role="status">
-          {page && (note || (page.reading ? 'Reading your projects...' : read ? `Read ${age(read)}.` : ''))}
-        </p>
+        <section className="op-spec" aria-label="Pull request summary">
+          <div className="op-spec-cell"><span className="op-spec-label">Open pull requests</span><span className="op-spec-val">{all.length} <span className="op-spec-sub">across {projects.length || 0} {projects.length === 1 ? 'project' : 'projects'}</span></span></div>
+          <div className="op-spec-cell"><span className="op-spec-label">Your review</span><span className={`op-spec-val${yourReviewCount > 0 ? ' warn' : ''}`}>{yourReviewCount} <span className="op-spec-sub">waiting on you</span></span></div>
+          <div className="op-spec-cell"><span className="op-spec-label">Checks failing</span><span className={`op-spec-val${failingCount > 0 ? ' danger' : ''}`}>{failingCount} <span className="op-spec-sub">need attention</span></span></div>
+          <div className="op-spec-cell"><span className="op-spec-label">Ready to merge</span><span className={`op-spec-val${readyCount > 0 ? ' ok' : ''}`}>{readyCount} <span className="op-spec-sub">approved</span></span></div>
+        </section>
 
-        {error && (page ? <p role="alert" className="error small">{error} Showing what was read last.</p> : <LoadError what="your pull requests" reason={error} onRetry={again} />)}
+        {error && (page ? (
+          <div className="op-attention-bar" role="alert">
+            <span className="op-status warn"><span className="op-dot" aria-hidden="true" /></span>
+            <span className="op-attention-msg"><strong>Showing what was read last:</strong> {error}</span>
+            <button type="button" className="btn sm outline" onClick={again}>Retry</button>
+          </div>
+        ) : <LoadError what="your pull requests" reason={error} onRetry={again} />)}
 
         {missing.length > 0 && (
-          <ul className="pulls-missing" aria-label="Not shown">
+          <ul className="pulls-missing" style={{ padding: '10px 20px', borderBottom: '1px solid var(--line)' }} aria-label="Not shown">
             {missing.map(({ key, text, settings }) => (
               <li key={key}><span>{text}</span>
                 {settings && <button type="button" className="btn sm outline" onClick={() => onOpenSettings(settings)}>{settings} settings</button>}
@@ -185,14 +216,21 @@ export function PullRequests({ source, onOpenChat, onOpenTab, onStart, onOpenSet
           </ul>
         )}
 
-        {waiting && !error && <SkRows n={6} icon={false} />}
-        {!waiting && shown.length === 0 && nothing && <EmptyState {...nothing} />}
-        {shown.length > 0 && (
-          <ul className="pulls-list" aria-label="Open pull requests">
-            {shown.slice(0, count).map((pr) => <Row key={pr.url} pr={pr} onOpenChat={onOpenChat} onOpenTab={onOpenTab} onStart={start} />)}
-          </ul>
-        )}
-        {shown.length > count && <button type="button" className="btn outline" onClick={() => setCount((n) => n + SHOWN)}>Show more</button>}
+        <div className="op-scroll">
+          {waiting && !error && <div style={{ padding: '16px 20px' }}><SkRows n={6} icon={false} /></div>}
+          {!waiting && shown.length === 0 && nothing && <EmptyState size="fill" icon={<Icon name="pull" size={22} />} {...nothing} />}
+          {shown.length > 0 && (
+            <>
+              <div className="op-tbl-head op-pr-grid" aria-hidden="true">
+                <span>Pull request</span><span>Checks</span><span>Review</span><span>Author</span><span>Updated</span><span style={{ textAlign: 'right' }}>Workspace</span>
+              </div>
+              <ul className="pulls-list" style={{ listStyle: 'none', margin: 0, padding: 0 }} aria-label="Open pull requests">
+                {shown.slice(0, count).map((pr) => <Row key={pr.url} pr={pr} onOpenChat={onOpenChat} onOpenTab={onOpenTab} onStart={start} />)}
+              </ul>
+            </>
+          )}
+          {shown.length > count && <div style={{ padding: '14px 20px' }}><button type="button" className="btn outline" onClick={() => setCount((n) => n + SHOWN)}>Show more</button></div>}
+        </div>
       </div>
     </main>
   );

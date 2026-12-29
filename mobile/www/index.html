@@ -1,6 +1,16 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Noyce</title>
-<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#000000;color:#F5EEE5;font:16px system-ui,sans-serif;text-align:center;padding:16px}p{color:#ABA49B}button{margin-top:16px;padding:10px 18px;border-radius:8px;border:1px solid #2C2C2C;background:#0D0D0D;color:#F5EEE5;font:inherit}</style></head>
+<style>
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:#000000;color:#F5EEE5;font:16px system-ui,sans-serif;text-align:center;padding:16px}
+p{color:#ABA49B}
+button{margin-top:16px;padding:10px 18px;border-radius:8px;border:1px solid #2C2C2C;background:#0D0D0D;color:#F5EEE5;font:inherit}
+@media(prefers-reduced-motion:no-preference){
+  main{animation:offline-in 260ms cubic-bezier(.2,.8,.2,1)}
+  button{transition:scale 120ms ease-out}
+  button:active{scale:.93}
+}
+@keyframes offline-in{from{opacity:.3;translate:0 14px}}
+</style></head>
 <body><main><h1>Noyce is offline</h1><p>Connect to the internet to open Remote. Widgets keep showing the last snapshot.</p><button>Try again</button></main>
 <script>
 // Also shown when Android's browser engine is older than the console needs (minWebViewVersion in capacitor.config.json).

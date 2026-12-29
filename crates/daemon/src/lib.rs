@@ -589,6 +589,10 @@ pub(crate) struct PreparedSwitch {
 }
 
 impl PreparedSwitch {
+    fn needs_handoff(&self) -> bool {
+        self.native.is_none() && self.resume_native.is_none()
+    }
+
     /// What a new agent `host` starts with for this switch: inside
     /// [`project_trust::unwatched`] it never gets Skip all.
     fn launch_env(&self, host: &str) -> Vec<(String, String)> {
@@ -1533,26 +1537,28 @@ fn prepare_switch_with_host_state(
                     || (agent == "antigravity" && current_is_protocol))
         })
         .cloned();
-    // Same agent, but no in-place `/model`: reopen this conversation with the new model (agy),
-    // or without one for "Default", instead of starting a new agent from a handoff.
-    let resume_native =
-        if native.is_none() && same_agent && (target_model == "@default" || agent == "antigravity")
-        {
-            let candidate = current
-                .and_then(|record| record.native_id.as_deref())
-                .unwrap_or(&native_id);
-            candidate
-                .strip_prefix(&format!("{agent}:"))
-                .or_else(|| {
-                    (agent == "antigravity")
-                        .then(|| candidate.strip_prefix("agy:"))
-                        .flatten()
-                })
-                .filter(|raw| !raw.is_empty())
-                .map(str::to_owned)
-        } else {
-            None
-        };
+    // Without an in-place change, reopen that provider's exact conversation with the chosen model.
+    let resume_native = if native.is_none() && same_agent {
+        let candidate = current
+            .and_then(|record| record.native_id.as_deref())
+            .unwrap_or(&native_id);
+        candidate
+            .strip_prefix(&format!("{agent}:"))
+            .or_else(|| {
+                (agent == "antigravity")
+                    .then(|| candidate.strip_prefix("agy:"))
+                    .flatten()
+            })
+            .filter(|raw| !raw.is_empty())
+            .map(str::to_owned)
+    } else {
+        None
+    };
+    if same_agent && native.is_none() && resume_native.is_none() {
+        return Err(HandoffError::Command(
+            "Noyce has not found this agent's native conversation yet. Change the model in Agent terminal, or retry once the conversation is available.".into(),
+        ));
+    }
     Ok(PreparedSwitch {
         agent,
         repo,
@@ -2574,6 +2580,20 @@ mod tests {
         .expect("dormant antigravity resume");
         assert!(dormant.native.is_none());
         assert_eq!(dormant.resume_native.as_deref(), Some("conv-agy-1"));
+        assert!(!dormant.needs_handoff());
+
+        db.save_conversation_launch("agy-unbound", "antigravity", &repo_str, None)
+            .expect("unbound launch");
+        assert!(matches!(
+            super::prepare_switch_with_protocol(
+                &db,
+                "agy-unbound",
+                "gemini-4-neon-high",
+                Some("antigravity"),
+                false,
+            ),
+            Err(super::HandoffError::Command(message)) if message.contains("native conversation")
+        ));
 
         // Running host: protocol switches in-place; terminal resumes native conversation.
         let record = noyce_pty::SessionRecord {
@@ -2601,6 +2621,7 @@ mod tests {
         .expect("protocol antigravity switch");
         assert!(proto.native.is_some());
         assert!(proto.resume_native.is_none());
+        assert!(!proto.needs_handoff());
 
         let term = super::prepare_switch_with_protocol(
             &db,

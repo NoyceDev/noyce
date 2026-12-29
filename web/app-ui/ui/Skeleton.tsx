@@ -2,6 +2,7 @@
 // instead of a line of "Loading..." text. All shimmer together and stop for reduced motion.
 // Also provides the shared slow-loading notice (after ~12s) and failure+Retry state.
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
+import { Icon } from './Icon';
 import { SLOW_LOADING_MS, loadErrorMessage, slowLoadingMessage } from './loading';
 
 const Bar = ({ w = '100%', h = 12, style }: { w?: string | number; h?: number; style?: CSSProperties }) => (
@@ -29,22 +30,41 @@ export function SlowNotice({ what, hint, compact = false }: { what?: string; hin
   );
 }
 
-/** Shared failure state: plain-English reason, recovery guidance, and a styled Retry button. */
-export function LoadError({ what, reason, recovery, onRetry, retryLabel = 'Retry', compact = false }: {
+/** Shared failure state: calm centered layout with icon, clear heading, plain-English recovery, and actions. */
+export function LoadError({ what, title, reason, recovery, onRetry, retryLabel = 'Retry', action, icon, tone = 'danger', compact = false }: {
   what: string;
+  title?: ReactNode;
   reason?: string;
   recovery?: string;
   onRetry?: () => void;
   retryLabel?: string;
+  action?: ReactNode;
+  icon?: ReactNode;
+  tone?: 'danger' | 'neutral';
   compact?: boolean;
 }) {
+  const heading = title ?? `Could not load ${what.trim() || 'this view'}`;
+  const detail = title && reason
+    ? `${reason.trim().replace(/[.!?]+$/, '')}.${recovery ? ` ${recovery.trim().replace(/[.!?]+$/, '')}.` : ''}`
+    : loadErrorMessage(what, reason, recovery);
   return (
-    <div className={compact ? 'load-error compact' : 'load-error'} role="alert">
-      <p className={compact ? 'error small' : 'error'}>{loadErrorMessage(what, reason, recovery)}</p>
-      {onRetry && (
-        <button type="button" className={compact ? 'btn outline sm' : 'btn outline'} onClick={onRetry} aria-label={retryLabel === 'Retry' ? `Retry loading ${what}` : undefined}>
-          {retryLabel}
-        </button>
+    <div className={compact ? 'load-error compact' : 'load-error'} data-tone={tone} role="alert">
+      {!compact && (
+        <div className={`state-icon${tone === 'danger' ? ' danger' : ''}`} aria-hidden="true">
+          {icon ?? <Icon name="alert-triangle" size={20} />}
+        </div>
+      )}
+      <p className="state-title">{heading}</p>
+      <p className={compact ? 'state-desc small' : 'state-desc'}>{detail}</p>
+      {(onRetry || action) && (
+        <div className="state-actions">
+          {action}
+          {onRetry && (
+            <button type="button" className={compact ? 'btn outline sm' : 'btn outline'} onClick={onRetry} aria-label={retryLabel === 'Retry' ? `Retry loading ${what}` : undefined}>
+              {retryLabel}
+            </button>
+          )}
+        </div>
       )}
     </div>
   );

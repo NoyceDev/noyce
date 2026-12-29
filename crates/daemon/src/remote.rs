@@ -3057,16 +3057,37 @@ async fn dispatch_request(
                 serde_json::from_value(request.clone()).unwrap_or_default();
             let prepared =
                 on_heap(|| crate::prepare_model_change(db, session_id, model, agent)).await;
-            let Ok(prepared) = prepared else {
-                return json!({"type":"error","code":matches!(prepared, Err(crate::HandoffError::Busy)).then_some("busy"),"message":match prepared {Err(crate::HandoffError::Busy)=>"Wait for the current response or approval to finish before changing models.",Err(crate::HandoffError::NotReady)=>"The agent is starting or needs native approval. Finish setup on your laptop, then retry.",Err(crate::HandoffError::ImportedSession)=>"This imported session is view-only. Start a Noyce conversation to change models.",_=>"Could not prepare model switch. Check the selected agent and workspace on your desktop."}});
+            let prepared = match prepared {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    let code = matches!(error, crate::HandoffError::Busy).then_some("busy");
+                    let message = match &error {
+                        crate::HandoffError::Busy => {
+                            "Wait for the current response or approval to finish before changing models."
+                        }
+                        crate::HandoffError::NotReady => {
+                            "The agent is starting or needs native approval. Finish setup on your laptop, then retry."
+                        }
+                        crate::HandoffError::ImportedSession => {
+                            "This imported session is view-only. Start a Noyce conversation to change models."
+                        }
+                        crate::HandoffError::Command(message) => message,
+                        _ => {
+                            "Could not prepare model switch. Check the selected agent and workspace on your desktop."
+                        }
+                    };
+                    return json!({"type":"error","code":code,"message":message});
+                }
             };
             let after_turn = prepared.after_turn;
+            let needs_handoff = prepared.needs_handoff();
             match on_heap(|| crate::execute_switch(prepared)).await {
                 Ok(record) => {
                     if persist_model_change(db, session_id, &record).await.is_err() {
                         return json!({"type":"error","message":"Could not save the model change. Reload and try again."});
                     }
-                    if !pending.is_empty()
+                    if needs_handoff
+                        && !pending.is_empty()
                         && db
                             .lock()
                             .await
@@ -3196,13 +3217,18 @@ pub(crate) fn record_model_change(
     let previous_native = db
         .conversation_target(source)?
         .and_then(|(_, native, _)| native);
+    let matches_target_native = |candidate: &str| {
+        target.native_id.as_deref().is_some_and(|native| {
+            candidate == native
+                || (target.agent == "antigravity"
+                    && candidate
+                        .strip_prefix("agy:")
+                        .is_some_and(|id| native.strip_prefix("antigravity:") == Some(id)))
+        })
+    };
     let source_native = previous_native.clone().or_else(|| {
         let candidate = db.conversation_source(source).ok()?;
-        target
-            .native_id
-            .as_deref()
-            .filter(|nid| *nid == candidate)
-            .map(|_| candidate)
+        matches_target_native(&candidate).then_some(candidate)
     });
     let previous_profile = db.conversation_profile(source).ok().flatten();
     db.disarm_resume_queue(source)?;
@@ -3211,9 +3237,8 @@ pub(crate) fn record_model_change(
     let same_host = db
         .conversation_target(source)?
         .is_some_and(|(host, _, _)| host == target.session_id);
-    let same_native_resume = !same_host
-        && source_native.is_some()
-        && target.native_id.as_deref() == source_native.as_deref();
+    let same_native_resume =
+        !same_host && source_native.as_deref().is_some_and(matches_target_native);
     if same_native_resume {
         if previous_native.is_none()
             && let Some(native) = source_native.as_deref()
@@ -3221,6 +3246,13 @@ pub(crate) fn record_model_change(
             let _ = db.bind_conversation_host(source, native);
         }
         db.reattach_conversation(source, &target.session_id, source_native.as_deref())?;
+        if let Some(native) = target
+            .native_id
+            .as_deref()
+            .filter(|id| Some(*id) != source_native.as_deref())
+        {
+            db.bind_conversation_host(&target.session_id, native)?;
+        }
         if let Some(pid) = previous_profile {
             let _ = db.save_conversation_profile(&target.session_id, &pid);
         }
@@ -6583,6 +6615,12 @@ mod tests {
 
     #[test]
     fn record_model_change_reattaches_same_native_antigravity_resume_without_context_handoff() {
+        for native in ["antigravity:conv-1", "agy:conv-1"] {
+            assert_antigravity_resume_without_context(native);
+        }
+    }
+
+    fn assert_antigravity_resume_without_context(native: &str) {
         let mut db = Database::open_in_memory().expect("db");
         let now = chrono::Utc::now();
         let project = noyce_core::Project {
@@ -6593,12 +6631,12 @@ mod tests {
             git_branch: None,
         };
         let source_session = Session {
-            id: "antigravity:conv-1".into(),
+            id: native.into(),
             agent: noyce_core::AgentId::Antigravity,
             surface: noyce_core::Surface::Cli,
             project_id: project.id.clone(),
             parent_session_id: None,
-            model: Some("gemini-4-carbon-medium".into()),
+            model: Some("gemini-4-hydrogen-medium".into()),
             title: None,
             state: noyce_core::SessionState::Idle,
             pid: None,
@@ -6616,8 +6654,7 @@ mod tests {
             .expect("seed");
         db.save_conversation_launch("old-host", "antigravity", "fixture", None)
             .expect("launch");
-        db.bind_conversation_host("old-host", "antigravity:conv-1")
-            .expect("bind");
+        db.bind_conversation_host("old-host", native).expect("bind");
 
         let resumed = noyce_pty::SessionRecord {
             session_id: "resume-456".into(),
@@ -6641,20 +6678,12 @@ mod tests {
         );
         assert_eq!(
             db.conversation_target("old-host").expect("target"),
-            Some((
-                "resume-456".into(),
-                Some("antigravity:conv-1".into()),
-                false
-            ))
+            Some(("resume-456".into(), Some(native.into()), false))
         );
         assert_eq!(
             db.conversation_target("resume-456")
                 .expect("target by new host"),
-            Some((
-                "resume-456".into(),
-                Some("antigravity:conv-1".into()),
-                false
-            ))
+            Some(("resume-456".into(), Some(native.into()), false))
         );
         let launch = db
             .conversation_launch("resume-456")
@@ -6662,7 +6691,7 @@ mod tests {
             .expect("launch present");
         assert_eq!(launch.model.as_deref(), Some("gemini-4-neon-high"));
         // The switch is a pick: it shows before the agent's next turn reports it.
-        for id in ["old-host", "resume-456", "antigravity:conv-1"] {
+        for id in ["old-host", "resume-456", native, "antigravity:conv-1"] {
             assert_eq!(
                 db.shown_model(id, None).expect("shown").as_deref(),
                 Some("gemini-4-neon-high"),

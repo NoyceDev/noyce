@@ -81,7 +81,7 @@ export function WaitingMessages({ source, chats, bubble, onSent, onToast }: { so
         const ask = asks(outbox, source, it);
         const going = outbox.sending === it.id;
         return (
-          <div key={it.id} className="bubble-wrap queued" data-open>
+          <div key={it.id} className="bubble-wrap queued" data-open data-delivering={going || undefined}>
             <div className="queued-text">{bubble(it.text)}</div>
             {ask && <p className="queued-note" role="status">{ask.why}</p>}
             <div className="queued-foot">
@@ -90,7 +90,7 @@ export function WaitingMessages({ source, chats, bubble, onSent, onToast }: { so
                 <button type="button" className="btn ghost sm" onClick={() => outbox.hold(it.id)}>Edit</button>
                 {ask?.send && <button type="button" className="btn ghost sm" onClick={() => void outbox.agree(it.id)}>{ask.send}</button>}
               </div>}
-              <span className="queued-when"><Icon name="clock" size={13} />{going ? 'Sending' : `Waiting since ${since(it.at)}`}</span>
+              <span className="queued-when" key={going ? 'sending' : 'waiting'}><Icon name="clock" size={13} />{going ? 'Sending' : `Waiting since ${since(it.at)}`}</span>
             </div>
           </div>
         );

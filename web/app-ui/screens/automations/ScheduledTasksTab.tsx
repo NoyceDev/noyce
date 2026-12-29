@@ -176,20 +176,35 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
   const preview = previewNextRun(form, now);
   const formOpen = editing !== null;
 
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selectedJob = live.find((j) => j.id === selectedId) ?? live[0] ?? null;
+  const activeCount = live.filter((j) => !j.paused).length;
+  const nextJob = live.filter((j) => !j.paused && j.trigger_kind === 'interval' && j.next_run_at).sort((a, b) => Date.parse(a.next_run_at) - Date.parse(b.next_run_at))[0];
+  const needsApprovalCount = runs.filter((r) => r.status === 'awaiting_approval').length;
+  const recentRuns = runs.filter((r) => Date.now() - Date.parse(r.created_at) < 86_400_000);
+  const passed24h = recentRuns.filter((r) => runView(r).tone === 'done').length;
+  const failed24h = recentRuns.filter((r) => runView(r).tone === 'failed').length;
+
   return (
-    <section className="auto-tab" aria-labelledby="sched-title">
-      <div className="auto-tab-head">
-        <div>
-          <h2 id="sched-title">Scheduled tasks</h2>
-          <p className="set-desc">Write a prompt once and an agent runs it on its own, on a schedule or when something happens on GitHub. <a href={DOCS} target="_blank" rel="noreferrer">How scheduled tasks work</a></p>
+    <section className="op-page" aria-labelledby="sched-title">
+      <div className="op-spec aligned-360" aria-label="Scheduled tasks summary">
+        <div className="op-spec-cell"><span className="op-spec-label">Active tasks</span><span className="op-spec-val">{activeCount} <span className="op-spec-sub">of {live.length} enabled</span></span></div>
+        <div className="op-spec-cell"><span className="op-spec-label">Next scheduled run</span><span className="op-spec-val">{nextJob ? formatWhen(new Date(nextJob.next_run_at), now) : '-'} <span className="op-spec-sub">{nextJob ? nextJob.name : 'no upcoming run'}</span></span></div>
+        <div className="op-spec-cell"><span className="op-spec-label">Needs approval</span><span className={`op-spec-val${needsApprovalCount > 0 ? ' warn' : ''}`}>{needsApprovalCount} <span className="op-spec-sub">{needsApprovalCount === 1 ? 'run waiting' : 'runs waiting'}</span></span></div>
+        <div className="op-spec-cell" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+            <span className="op-spec-label">Last 24 hours</span>
+            <span className="op-spec-val">{passed24h} <span className="op-spec-sub">passed{failed24h > 0 ? ` · ${failed24h} failed` : ''}</span></span>
+          </div>
+          {!formOpen && <button type="button" className="btn sm primary" onClick={() => open()}>New task</button>}
         </div>
-        {!formOpen && live.length > 0 && <button type="button" className="btn primary" onClick={() => open()}>New scheduled task</button>}
       </div>
 
-      {problem && <p role="alert" className="auto-notice error">{problem}</p>}
+      {problem && <div className="op-attention-bar" role="alert"><span className="op-attention-msg">{problem}</span></div>}
       <Toast of={toast} />
 
       {formOpen && (
+        <div style={{ padding: '20px', overflowY: 'auto' }}>
         <form className="auto-form" aria-labelledby="sched-form-title" onSubmit={save} noValidate>
           <h3 id="sched-form-title">{editing === 'new' ? 'New scheduled task' : 'Edit scheduled task'}</h3>
 
@@ -299,6 +314,7 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
             <button type="submit" className="btn primary" disabled={invalid || busy === 'save'} aria-describedby={invalid ? 'sched-missing' : undefined}>{busy === 'save' ? 'Saving...' : 'Save task'}</button>
           </div>
         </form>
+        </div>
       )}
 
       <LoadingState
@@ -307,52 +323,115 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
         what="your scheduled tasks"
         recovery="Your saved tasks are not lost. Check that Noyce is running, then retry."
         onRetry={load}
-        skeleton={<SkRows n={3} icon={false} />}
+        skeleton={<div style={{ padding: '16px 20px' }}><SkRows n={3} icon={false} /></div>}
       />
 
       {jobs !== null && live.length === 0 && !formOpen && (
         <EmptyState
+          size="fill"
           title="No scheduled tasks yet"
-          reason="Write a prompt once and an agent runs it on a schedule, for example every morning: run the tests and summarise failures."
+          reason="Write a prompt once and an agent runs it in a fresh worktree on a schedule or when a GitHub check fails."
           action={<button type="button" className="btn primary" onClick={() => open()}>New scheduled task</button>}
         />
       )}
 
-      {live.length > 0 && (
-        <ul className="auto-list" aria-label="Scheduled tasks">
-          {live.map((job) => {
-            const last = lastRuns.get(job.id);
-            const running = last && runActive(last);
-            const pr = job.trigger_kind !== 'interval';
-            const skip = skipText(job.last_skip, now);
-            const modelLabel = job.model ? (models.find((m) => m.agent === job.agent && m.id === job.model)?.name ?? job.model) : '';
-            return (
-              <li key={job.id} className={`auto-item${job.paused ? ' off' : ''}`}>
-                <div className="auto-item-main">
-                  <div className="auto-item-title"><b>{job.name}</b><span className="faint small">{agentLabel(job.agent, cliProfiles)}{modelLabel ? ` · ${modelLabel}` : ''}</span></div>
-                  <div className="auto-item-meta">
-                    <span>{describeSchedule(job)}</span>
-                    {!job.paused && <span>{pr ? 'Checks GitHub every 2 minutes' : `Next: ${formatWhen(new Date(job.next_run_at), now)}`}</span>}
-                    {last && <button type="button" className="link-btn" onClick={onShowRuns}>Last run: {runView(last).label}{last.finished_at ? `, ${formatWhen(new Date(last.finished_at), now)}` : ''}</button>}
+      {live.length > 0 && !formOpen && (
+        <div className="op-auto-split">
+          <div className="op-auto-left">
+            <h2 id="sched-title" className="sr-only">Scheduled tasks</h2>
+            <div className="op-tbl-head op-auto-grid" aria-hidden="true">
+              <span>Task</span><span>Agent</span><span>Schedule</span><span>Last run</span><span style={{ textAlign: 'right', paddingRight: 6 }}>Control</span>
+            </div>
+            <ul style={{ listStyle: 'none', margin: 0, padding: 0 }} aria-label="Scheduled tasks">
+              {live.map((job) => {
+                const last = lastRuns.get(job.id);
+                const running = last && runActive(last);
+                const pr = job.trigger_kind !== 'interval';
+                const skip = skipText(job.last_skip, now);
+                const modelLabel = job.model ? (models.find((m) => m.agent === job.agent && m.id === job.model)?.name ?? job.model) : '';
+                const lastInfo = last ? runView(last) : null;
+                const statusTone = lastInfo?.tone === 'done' ? 'ok' : lastInfo?.tone === 'needs' ? 'warn' : lastInfo?.tone === 'failed' ? 'danger' : running ? 'lime' : 'muted';
+                return (
+                  <li key={job.id} className="op-tbl-row op-auto-grid" data-selected={selectedJob?.id === job.id || undefined} data-muted={job.paused || undefined} onClick={() => setSelectedId(job.id)}>
+                    <div style={{ minWidth: 0 }}>
+                      <div className="op-row-title ellipsis">{job.name}</div>
+                      <div className="op-row-sub ellipsis" title={job.repo}>
+                        <span className="op-mono ellipsis">{job.machine_id ? `${job.repo} on ${machines.find((m) => m.id === job.machine_id)?.name ?? 'SSH'}` : job.repo}</span>
+                      </div>
+                      {skip && <div className="op-row-sub" style={{ color: 'var(--warn)' }}>{skip}</div>}
+                    </div>
+                    <div style={{ minWidth: 0 }}>
+                      <div className="ellipsis">{agentLabel(job.agent, cliProfiles)}</div>
+                      {modelLabel && <div className="op-row-sub ellipsis">{modelLabel}</div>}
+                    </div>
+                    <div style={{ minWidth: 0 }}>
+                      <div className="ellipsis">{describeSchedule(job)}</div>
+                      <div className="op-row-sub op-num ellipsis">{job.paused ? 'Paused' : pr ? 'Polls GitHub 2m' : `Next: ${formatWhen(new Date(job.next_run_at), now)}`}</div>
+                    </div>
+                    <div style={{ minWidth: 0 }}>
+                      {lastInfo ? (
+                        <>
+                          <span className={`op-status ${statusTone}`}><span className="op-dot" aria-hidden="true" />{lastInfo.label}</span>
+                          <div className="op-row-sub op-num">{last?.finished_at ? formatWhen(new Date(last.finished_at), now) : 'Active'}</div>
+                        </>
+                      ) : <span className="op-status muted">Never run</span>}
+                    </div>
+                    <div className="op-ctrl-grid" onClick={(e) => e.stopPropagation()}>
+                      {running
+                        ? <button type="button" className="btn sm outline" onClick={onShowRuns}>View run</button>
+                        : <button type="button" className="btn sm outline" disabled={job.paused || Boolean(busy)} title={job.paused ? 'Turn the task on to use Run now.' : undefined} onClick={() => act(`run-${job.id}`, { type: 'automation_job_run', id: job.id }, 'automation_job_triggered', () => `Started “${job.name}”. Follow it in Runs.`)}>{busy === `run-${job.id}` ? 'Starting...' : 'Run'}</button>}
+                      <Switch on={!job.paused} label={job.paused ? `Turn on ${job.name}` : `Turn off ${job.name}`} disabled={Boolean(busy)} onChange={(on) => act(`pause-${job.id}`, { type: 'automation_job_pause', id: job.id, paused: !on }, 'automation_job_updated', () => (on ? `“${job.name}” is on. ${pr ? 'It runs on the next matching event.' : 'It waits for its next time.'}` : `“${job.name}” is off. It will not run until you turn it on.`))} />
+                      <button type="button" className="btn sm ghost icon-only" aria-label={`Edit ${job.name}`} title="Edit task" disabled={Boolean(busy)} onClick={() => open(job)}>···</button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+
+          {selectedJob && (
+            <aside className="op-inspector" aria-label="Task details">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
+                <div style={{ minWidth: 0 }}>
+                  <div className="op-row-title" style={{ fontSize: 15 }}>{selectedJob.name}</div>
+                  <div className="op-row-sub">Scheduled task · {selectedJob.paused ? 'Paused' : 'Active'}</div>
+                </div>
+                <button type="button" className="btn sm outline" disabled={Boolean(busy)} onClick={() => open(selectedJob)}>Edit</button>
+              </div>
+
+              <div className="op-insp-card">
+                <span className="op-spec-label">Prompt</span>
+                <div style={{ fontSize: 12.5, lineHeight: 1.55, color: 'var(--text-2)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{selectedJob.prompt}</div>
+              </div>
+
+              <div className="op-insp-card">
+                <span className="op-spec-label">Execution scope</span>
+                <dl className="op-kv">
+                  <dt>Workspace</dt><dd className="op-mono">{selectedJob.repo}</dd>
+                  <dt>Agent</dt><dd>{agentLabel(selectedJob.agent, cliProfiles)}</dd>
+                  <dt>Schedule</dt><dd>{describeSchedule(selectedJob)}</dd>
+                  <dt>Isolation</dt><dd>Fresh Git worktree</dd>
+                </dl>
+              </div>
+
+              <div style={{ marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button type="button" className="btn sm outline" style={{ flex: 1 }} disabled={selectedJob.paused || Boolean(busy)} onClick={() => act(`run-${selectedJob.id}`, { type: 'automation_job_run', id: selectedJob.id }, 'automation_job_triggered', () => `Started “${selectedJob.name}”. Follow it in Runs.`)}>Run now</button>
+                  <button type="button" className="btn sm ghost" onClick={onShowRuns}>View runs</button>
+                </div>
+                {confirmDelete === selectedJob.id ? (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 6, borderTop: '1px solid var(--line)' }}>
+                    <span className="small faint" style={{ flex: 1 }}>Delete this task?</span>
+                    <button type="button" className="btn danger-solid sm" onClick={() => { setConfirmDelete(null); act(`del-${selectedJob.id}`, { type: 'automation_job_cancel', id: selectedJob.id }, 'automation_job_cancelled', () => `Deleted “${selectedJob.name}”. Its past runs stay in Runs.`); }}>Delete</button>
+                    <button type="button" className="btn ghost sm" onClick={() => setConfirmDelete(null)}>Keep</button>
                   </div>
-                  <div className="faint small auto-item-folder" title={job.repo}>{job.machine_id ? `${job.repo} on ${machines.find((m) => m.id === job.machine_id)?.name ?? 'an SSH machine'}` : job.repo}</div>
-                  {skip && <div className="auto-item-skip small">{skip}</div>}
-                </div>
-                <div className="auto-item-actions">
-                  <Switch on={!job.paused} label={job.paused ? `Turn on ${job.name}` : `Turn off ${job.name}`} disabled={Boolean(busy)} onChange={(on) => act(`pause-${job.id}`, { type: 'automation_job_pause', id: job.id, paused: !on }, 'automation_job_updated', () => (on ? `“${job.name}” is on. ${pr ? 'It runs on the next matching event.' : 'It waits for its next time.'}` : `“${job.name}” is off. It will not run until you turn it on.`))} />
-                  {running
-                    ? <button type="button" className="btn outline sm" onClick={onShowRuns}>Running, view</button>
-                    : <button type="button" className="btn outline sm" disabled={job.paused || Boolean(busy)} title={job.paused ? 'Turn the task on to use Run now.' : undefined} onClick={() => act(`run-${job.id}`, { type: 'automation_job_run', id: job.id }, 'automation_job_triggered', () => `Started “${job.name}”. Follow it in Runs.`)}>{busy === `run-${job.id}` ? 'Starting...' : 'Run now'}</button>}
-                  <button type="button" className="btn ghost sm" disabled={Boolean(busy)} onClick={() => open(job)}>Edit</button>
-                  {confirmDelete === job.id
-                    ? <span className="auto-confirm"><span className="small">Delete this task?</span><button type="button" className="btn danger-solid sm" onClick={() => { setConfirmDelete(null); act(`del-${job.id}`, { type: 'automation_job_cancel', id: job.id }, 'automation_job_cancelled', () => `Deleted “${job.name}”. Its past runs stay in Runs.`); }}>Delete</button><button type="button" className="btn ghost sm" onClick={() => setConfirmDelete(null)}>Keep</button></span>
-                    : <button type="button" className="btn ghost sm danger-text" disabled={Boolean(busy)} onClick={() => setConfirmDelete(job.id)}>Delete</button>}
-                </div>
-                {job.paused && <p className="auto-item-note faint small">Off: it will not run. Turn it on to run it again, or to use Run now.</p>}
-              </li>
-            );
-          })}
-        </ul>
+                ) : (
+                  <button type="button" className="btn sm ghost danger-text" style={{ alignSelf: 'flex-start' }} disabled={Boolean(busy)} onClick={() => setConfirmDelete(selectedJob.id)}>Delete task</button>
+                )}
+              </div>
+            </aside>
+          )}
+        </div>
       )}
     </section>
   );

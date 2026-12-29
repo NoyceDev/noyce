@@ -3,6 +3,7 @@
 // in the shape `/api/v1/sessions/hosted` sends), the switch reply and the model catalog. The
 // agent's transcript is a seeded fixture read from the real daemon.
 import { expect, test } from './fixtures';
+import path from 'node:path';
 import type { Page, Route } from '@playwright/test';
 import type { Daemon } from './daemon';
 
@@ -184,7 +185,12 @@ test('a refused model change floats over the chat without moving it and clears w
   let working = true;
   await editList(page, (row) => { if (row.id === chat.id) Object.assign(row, { managed: true, hosted_id: 'host-409', status: working ? 'working' : 'idle' }); });
   await page.route(/\/api\/v1\/model-catalog$/, (route) => route.fulfill({ json: catalog('claude-code') }));
-  await page.route(/\/handoff\/prepare$/, (route) => route.fulfill({ json: { needs_question: false } }));
+  await page.route('**/app/app.js', (route) => route.fulfill({ path: path.resolve(__dirname, '../../crates/daemon/src/app-ui.js'), contentType: 'text/javascript' }));
+  let handoffPreparations = 0;
+  await page.route(/\/handoff\/prepare$/, (route) => {
+    handoffPreparations++;
+    return route.fulfill({ json: { needs_question: false } });
+  });
   // What handoff_error_response sends for HandoffError::Busy.
   await page.route(/\/api\/v1\/sessions\/[^/]+\/switch$/, (route) => route.fulfill({ status: 409, json: { message: 'Wait for the current response or approval to finish before sending or changing models.', code: 'busy' } }));
   await openApp(`#/chat/${encodeURIComponent(chat.id)}`);
@@ -196,6 +202,7 @@ test('a refused model change floats over the chat without moving it and clears w
   await page.getByRole('menu', { name: 'Agent' }).getByRole('menuitemradio', { name: /Model B/ }).click();
   const notice = page.locator('section[data-pane="chat"] [role="alert"]').filter({ hasText: 'Wait for the current response' });
   await expect(notice).toBeVisible();
+  expect(handoffPreparations).toBe(0);
   expect(await scroll.evaluate((el) => el.getBoundingClientRect().height)).toBe(before);
   working = false;
   await expect(notice).toBeHidden({ timeout: 20_000 });

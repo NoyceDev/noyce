@@ -27,6 +27,7 @@ import { limitsForOrigin, limitsOriginOfWorkspace, originOfWorkspace } from '../
 import { CHAT_PAGE, errorCode, isBusyRefusal, type QuestionAnswer, type Approval, type Change, type GitBranch, type Chat as ChatT, type Message, type Model, type ProviderLimits, type Source, type HandoffPrepare } from '../data/source';
 import { HandoffSummaryDialog } from '../ui/HandoffSummaryDialog';
 import { HandoffNotice, MessageMarks, StateSection, useHandoff } from '../ui/ChatState';
+import { handoffMessageId } from '../ui/chat-state';
 import { ago, agentName, stamp, reason } from '../ui/format';
 import { QuestionCard } from '../ui/QuestionCard';
 import { ToLatest } from '../ui/ToLatest';
@@ -252,6 +253,21 @@ function queuedNow(chat: string, id: string, text: string, due_at?: number) {
 
 /** Your message, with files attached in Noyce shown under it. */
 function UserMessage({ source, chatId, m, his, tapped, onOpen, onImageLoaded, buildGallery, onToast }: { /** Shows its mark button. */ tapped: boolean; onToast: (text: string) => void; source: Source; chatId: string; m: Message; /** Jake wrote it. */ his?: boolean; onOpen: (p: Preview) => void; onImageLoaded?: (key: string, entry: { name: string; dataUrl: string }) => void; buildGallery?: (clickedKey: string, scope: 'reply' | 'chat') => ImageGallery | undefined }) {
+  const bubble = useRef<HTMLDivElement>(null);
+  const sending = m.id.startsWith('local-');
+  useLayoutEffect(() => {
+    const element = bubble.current;
+    if (!sending || !element || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const composer = element.closest('.chat-scroll')?.parentElement?.querySelector('.chat-composer');
+    if (!composer) return;
+    const bounds = element.getBoundingClientRect();
+    const origin = composer.getBoundingClientRect();
+    const distance = Math.max(24, Math.min(100, origin.top - bounds.bottom));
+    const scale = Math.max(.72, Math.min(.9, 120 / Math.max(bounds.width, bounds.height)));
+    element.style.setProperty('--sent-distance', `${distance}px`);
+    element.style.setProperty('--sent-scale', String(scale));
+    element.dataset.flight = '';
+  }, [sending, m.id]);
   const { body, files, images, names, side } = useMemo(() => {
     // A side chat's first message: the brief the desktop sent with it folds into a chip.
     const side = splitSideContext(m.text);
@@ -271,7 +287,8 @@ function UserMessage({ source, chatId, m, his, tapped, onOpen, onImageLoaded, bu
     return { ...split, body: lines.join('\n'), images: names.length, names, side: side?.context ?? null };
   }, [m.text]);
   return (
-    <div className="bubble-wrap" data-ask={m.id} data-event-id={m.id} data-tapped={tapped || undefined}>
+    <div ref={bubble} className="bubble-wrap" data-ask={m.id} data-event-id={m.id} data-tapped={tapped || undefined}
+      data-sending={sending || undefined}>
       {(his || m.fromJake) && <span className="said-by-jake"><JakeMark size={16} />Jake</span>}
       {m.fromLead && <span className="from-main-chat">From the main chat</span>}
       {side && <SideContextChip context={side}><ReplyMarkdown text={side.brief} /></SideContextChip>}
@@ -942,14 +959,15 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
   };
   const beginSwitch = async (provider: string, model?: string, quotaWarning = false) => {
     if (switchInFlight.current) return;
-    if (provider === chat.agent && (!model || model === chat.model)) return;
+    const sameAgent = provider === chat.agent;
+    if (sameAgent && (!model || model === chat.model)) return;
     switchInFlight.current = true;
     setSwitching(true);
-    setSwitchStatus('Preparing handoff...');
+    setSwitchStatus(sameAgent ? 'Switching models...' : 'Preparing handoff...');
     try {
       await act(async () => {
         const targetModel = model ?? await firstModelId(source, provider);
-        if (source.prepareHandoffSummary) {
+        if (!sameAgent && source.prepareHandoffSummary) {
           const prep = await source.prepareHandoffSummary(chat.id, provider, targetModel);
           if (prep.needs_question) {
             setPendingHandoff({
@@ -961,7 +979,7 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
             return;
           }
         }
-        setSwitchStatus('Switching agents...');
+        if (!sameAgent) setSwitchStatus('Switching agents...');
         const result = await source.switchModel(chat.id, provider, targetModel);
         // The agent is mid-turn: like its own CLI, it changes model when this turn ends.
         if (result?.afterTurn) setToast('The new model applies once the current turn ends.');
@@ -1035,12 +1053,7 @@ function Conversation({ conv, source, chat, limits, onChanged, onOpenPreview, on
   // comes back when a later note fades.
   const [noteNewer, setNoteNewer] = useState(false);
   const handoff = useHandoff(source, chat);
-  // The message the brief went out with: the first one after it, give or take the agent's clock.
-  const continuedAt = useMemo(() => {
-    if (!handoff) return null;
-    const from = Date.parse(handoff.at) - 5000;
-    return messages?.find((m) => m.role === 'user' && Date.parse(m.at) >= from)?.id ?? null;
-  }, [handoff, messages]);
+  const continuedAt = useMemo(() => handoffMessageId(handoff, messages), [handoff, messages]);
   const firstAsk = messages?.find((m) => m.role === 'user');
   useLayoutEffect(() => { if (toast) setNoteNewer(true); }, [toast]);
   useLayoutEffect(() => { if (error) setNoteNewer(false); }, [error]);

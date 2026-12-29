@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { register } from 'node:module';
 
 register('./ts-resolve-hook.mjs', import.meta.url);
-const { handoffWords, testWords } = await import(new URL('../app-ui/ui/chat-state.ts', import.meta.url));
+const { handoffMessageId, handoffWords, testWords } = await import(new URL('../app-ui/ui/chat-state.ts', import.meta.url));
 const { dedupeKey } = await import(new URL('../app-ui/data/request-lane.ts', import.meta.url));
 
 test('a handoff is told in words, without what was not carried', () => {
@@ -11,6 +11,17 @@ test('a handoff is told in words, without what was not carried', () => {
   assert.equal(handoffWords(handoff), 'Continued from Claude Code: 1 task, 2 requests and 5 changed files carried over.');
   assert.equal(handoffWords({ ...handoff, tasks: 0, requests: 0 }), 'Continued from Claude Code: 5 changed files carried over.');
   assert.equal(handoffWords({ ...handoff, from: null, tasks: 0, requests: 0, files: 0 }), 'Handed to Codex.');
+});
+
+test('an old handoff stays with its prompt when a newer model resumes the chat', () => {
+  const handoff = { at: '2026-12-30T12:00:00Z' };
+  const original = { id: 'hydrogen-start', role: 'user', at: '2026-12-30T11:59:58Z' };
+  const later = { id: 'neon-review', role: 'user', at: '2026-12-30T12:10:00Z' };
+  const optimistic = { ...original, id: 'local-prompt' };
+  assert.equal(handoffMessageId(handoff, [original, later]), original.id);
+  assert.equal(handoffMessageId(handoff, [later]), null);
+  assert.equal(handoffMessageId(handoff, [optimistic, later]), null);
+  assert.equal(handoffMessageId(handoff, [original, { ...original, id: 'another-prompt' }]), null);
 });
 
 test('test counts are said to be approximate and a missing result is not a zero', () => {
