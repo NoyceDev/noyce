@@ -46,21 +46,25 @@ async function fetchWithin(path: string, init: RequestInit, timeoutMs: number): 
 
 /**
  * A window has six connections to one address, and one of them always waits for news. Opening a chat
- * asks for about thirty things: the ones that take long (pull requests, stashes, the plans of all
- * workers, the model list) go two at a time, so the chat and everything else quick finds one free.
+ * asks for about fifty things: the ones that take long (pull requests, stashes, the plans of all
+ * workers, the tool servers, the ports and state of its folder, the model list, the limits) go two
+ * at a time, so the chat and everything else quick finds one free. Its messages take the next free
+ * one before anything else that waits.
  * The changes take long too, of the chat left behind and of the new one, but they do not wait: the
  * browser pane gets its address from them.
  * Nothing else waits here, so a machine that does not answer holds up only its own question.
  */
 const slow = new RequestLane(2);
-const SLOW = new Set(['git_pr_status', 'orchestration_list', 'workers_list', 'git_repo_state', 'git_stashes']);
+const SLOW = new Set(['git_pr_status', 'orchestration_list', 'workers_list', 'git_repo_state', 'git_stashes', 'chat_mcp_servers', 'worktree_ports', 'worktree_status', 'running']);
+const SLOW_PATHS = ['/api/v1/model-catalog', '/api/v1/providers/overview'];
 
 const get = <T,>(path: string, timeoutMs?: number): Promise<T> =>
-  (path.startsWith('/api/v1/model-catalog') ? slow.run(NORMAL, () => getNow<T>(path, timeoutMs)) : getNow<T>(path, timeoutMs));
+  (SLOW_PATHS.some((it) => path.startsWith(it)) ? slow.run(NORMAL, () => getNow<T>(path, timeoutMs)) : getNow<T>(path, timeoutMs));
 
 async function getNow<T>(path: string, timeoutMs = 15000): Promise<T> {
   const response = await fetchWithin(path, {
     headers: token() ? { Authorization: `Bearer ${token()}` } : {},
+    ...(/^\/api\/v1\/sessions\/[^/]+\/chat\b/.test(path) && { priority: 'high' as const }),
   }, timeoutMs);
   const text = await response.text();
   let data: any = {};
