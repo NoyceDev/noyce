@@ -614,6 +614,12 @@ async fn start_agent(
         } else {
             (run.request.model.clone(), run.request.effort.clone())
         };
+        let model = crate::model_catalog::launch_model(
+            &run.request.agent,
+            model.as_deref(),
+            &cwd.to_string_lossy(),
+        )
+        .await?;
         crate::project_trust::note_unattended(&run.session_id, &run.request.agent, &env);
         let record = noyce_pty::launch_session_with_env(
             &run.session_id,

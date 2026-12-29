@@ -136,6 +136,18 @@ pub(crate) async fn launch_with_db(
     if matches!(payload.agent.as_str(), "generic-cli" | "generic-cli-resume") {
         return super::generic_cli::launch_with_db(state.db, payload).await;
     }
+    payload.model = match crate::model_catalog::launch_model(
+        &payload.agent,
+        payload.model.as_deref(),
+        &payload.repo_path,
+    )
+    .await
+    {
+        Ok(model) => model,
+        Err(message) => {
+            return Ok((StatusCode::BAD_REQUEST, Json(json!({"message": message}))).into_response());
+        }
+    };
     if let Some(effort) = &payload.effort
         && !crate::api::allows_effort(
             &payload.agent,

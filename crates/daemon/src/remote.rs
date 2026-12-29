@@ -2138,6 +2138,11 @@ async fn dispatch_request(
                     }
                 };
             }
+            let model = match crate::model_catalog::launch_model(agent, model, repo_path).await {
+                Ok(model) => model,
+                Err(message) => return json!({"type":"error","message":message}),
+            };
+            let model = model.as_deref();
             let starting = match crate::wsl_launch::preflight(agent, repo, worktree).await {
                 Ok(starting) => starting,
                 Err(crate::wsl_launch::Refusal::BadFolder) => {
