@@ -196,9 +196,11 @@ impl Files {
     fn read(&self, item: &str) -> Result<Option<Vec<u8>>, &'static str> {
         let path = self.path(item)?;
         match noyce_platform::read_from_offset(path, 0) {
-            Ok(chunk) => valid(&chunk.bytes)
-                .then_some(Some(chunk.bytes))
-                .ok_or("The sign-in file is not complete; trying again next round."),
+            Ok(chunk) => match parse_sign_in(item, &chunk.bytes) {
+                Ok(true) => Ok(Some(chunk.bytes)),
+                Ok(false) => Ok(None),
+                Err(()) => Err("The sign-in file is not complete; trying again next round."),
+            },
             // Not `!exists()`: that is also true when the folder cannot be read.
             Err(_) if matches!(path.try_exists(), Ok(false)) => Ok(None),
             Err(_) => Err("Could not read the sign-in file."),
@@ -223,7 +225,7 @@ impl Files {
     /// Replaces the sign-in. The first file it replaces is kept as `<name>.noyce-backup`.
     fn write(&self, item: &str, bytes: &[u8]) -> Result<(), &'static str> {
         let path = self.path(item)?;
-        if !valid(bytes) {
+        if !matches!(parse_sign_in(item, bytes), Ok(true)) {
             return Err("The sign-in received is not a sign-in file.");
         }
         let mut backup = path.clone().into_os_string();
@@ -266,10 +268,44 @@ fn codex_uses_file(codex_home: &Path) -> Option<bool> {
     Some(file)
 }
 
-/// A sign-in file is a JSON object no larger than the sync limit.
-fn valid(bytes: &[u8]) -> bool {
-    bytes.len() <= MAX_PLAINTEXT
-        && serde_json::from_slice::<Value>(bytes).is_ok_and(|value| value.is_object())
+/// Validates a sign-in file for `item`:
+/// - `Err(())`: over the sync size limit or not a JSON object (e.g. half-written).
+/// - `Ok(false)`: valid JSON, but cleared / signed out (for Claude Code, empty tokens after a
+///   failed single-use refresh), so it must not be propagated as an active sign-in.
+/// - `Ok(true)`: usable sign-in.
+fn parse_sign_in(item: &str, bytes: &[u8]) -> Result<bool, ()> {
+    if bytes.len() > MAX_PLAINTEXT {
+        return Err(());
+    }
+    let value = serde_json::from_slice::<Value>(bytes).map_err(|_| ())?;
+    if !value.is_object() {
+        return Err(());
+    }
+    if item == "claude-code" && !claude_has_credentials(&value) {
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+/// Whether a Claude Code `.credentials.json` holds a usable sign-in rather than a cleared shell.
+///
+/// When a single-use refresh fails, Claude Code clears `accessToken` and `refreshToken` to `""`
+/// and sets `expiresAt` to `0` while keeping metadata (`scopes`, `subscriptionType`, `mcpOAuth`).
+/// Treating that as signed out stops sign-in sync from propagating the wipe to other machines.
+fn claude_has_credentials(value: &Value) -> bool {
+    let Some(oauth) = value.get("claudeAiOauth").and_then(Value::as_object) else {
+        return false;
+    };
+    let non_empty = |key: &str| {
+        oauth
+            .get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+    };
+    if non_empty("refreshToken") {
+        return true;
+    }
+    non_empty("accessToken") && oauth.get("expiresAt").and_then(Value::as_i64) != Some(0)
 }
 
 fn digest(bytes: &[u8]) -> String {
@@ -654,12 +690,19 @@ pub(crate) async fn machine_round<M: Machine>(
                 break;
             }
         };
-        if remote.as_deref().is_some_and(|bytes| !valid(bytes)) {
-            notes.push(format!(
-                "{name}: the sign-in file there is not complete; trying again next round."
-            ));
-            continue;
-        }
+        let remote = match remote {
+            Some(bytes) => match parse_sign_in(&item, &bytes) {
+                Ok(true) => Some(bytes),
+                Ok(false) => None,
+                Err(()) => {
+                    notes.push(format!(
+                        "{name}: the sign-in file there is not complete; trying again next round."
+                    ));
+                    continue;
+                }
+            },
+            None => None,
+        };
         let last = written.get(&item).cloned();
         let record = format!("{item} profile");
         let local_hash = local.as_deref().map(digest);

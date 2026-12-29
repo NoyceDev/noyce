@@ -1533,3 +1533,101 @@ async fn no_sign_in_reaches_the_log_on_success_or_failure() {
     assert!(text.contains("capture works"));
     assert!(!text.contains("rt-do-not-leak"), "{text}");
 }
+
+#[tokio::test]
+async fn wiped_claude_credentials_are_never_synced_over_ssh_or_cloud() {
+    let valid_claude = r#"{"claudeAiOauth":{"accessToken":"at-1","refreshToken":"rt-1","expiresAt":1800000000000}}"#;
+    let wiped_claude = r#"{"mcpOAuth":{"srv":{}},"claudeAiOauth":{"accessToken":"","refreshToken":"","expiresAt":0,"subscriptionType":"max","scopes":["user:inference"]}}"#;
+
+    // 1. Remote SSH machine wipes tokens after a failed refresh: local valid sign-in is kept.
+    let mut a = Host::new(A);
+    apply_settings(&mut a.state, None, Some(&[json!("claude-code")])).expect("items");
+    a.sign_in("claude-code", valid_claude);
+    let dir = a.path("claude-code").parent().expect("dir").to_owned();
+    std::fs::write(dir.join(".claude.json"), claude_profile("acct-1", None)).expect("profile");
+    let machine = FakeMachine::default();
+    machine.profiles.lock().unwrap().insert(
+        "claude-code".into(),
+        claude_profile("acct-1", None).into_bytes(),
+    );
+    ssh_round(&mut a, "vm", &machine).await;
+    assert_eq!(
+        machine.files.lock().unwrap()["claude-code"],
+        valid_claude.as_bytes()
+    );
+
+    machine
+        .files
+        .lock()
+        .unwrap()
+        .insert("claude-code".into(), wiped_claude.as_bytes().to_vec());
+    let note = ssh_round(&mut a, "vm", &machine).await;
+    assert!(note.contains("signed out there"), "{note}");
+    assert_eq!(
+        a.sign_in_text("claude-code").as_deref(),
+        Some(valid_claude),
+        "wiped remote Claude credentials must not overwrite local valid credentials"
+    );
+
+    // 2. Local machine wipes tokens: remote valid sign-in is kept untouched.
+    machine
+        .files
+        .lock()
+        .unwrap()
+        .insert("claude-code".into(), valid_claude.as_bytes().to_vec());
+    a.sign_in("claude-code", wiped_claude);
+    let note = ssh_round(&mut a, "vm", &machine).await;
+    assert!(note.contains("signed out on this computer"), "{note}");
+    assert_eq!(
+        machine.files.lock().unwrap()["claude-code"],
+        valid_claude.as_bytes(),
+        "wiped local Claude credentials must not overwrite remote valid credentials"
+    );
+
+    // 3. Defense-in-depth: Files::write refuses wiped Claude credentials (e.g. from an older peer).
+    assert!(
+        a.files
+            .write("claude-code", wiped_claude.as_bytes())
+            .is_err(),
+        "Files::write must reject wiped Claude credentials"
+    );
+    assert!(
+        a.files.write("claude-code", br#"{"mcpOAuth":{}}"#).is_err(),
+        "Files::write must reject Claude credentials without claudeAiOauth"
+    );
+    assert!(
+        a.files
+            .write(
+                "claude-code",
+                br#"{"claudeAiOauth":{"accessToken":"at-only","expiresAt":1800000000000}}"#
+            )
+            .is_ok(),
+        "Files::write must still accept a non-expired accessToken without refreshToken"
+    );
+
+    // 4. Cloud sync: wiped local Claude credentials are treated as signed out and never pushed.
+    let cloud = FakeCloud::default();
+    let (mut h1, mut h2) = (Host::new(A), Host::new(B));
+    apply_settings(&mut h1.state, None, Some(&[json!("claude-code")])).expect("items");
+    apply_settings(&mut h2.state, None, Some(&[json!("claude-code")])).expect("items");
+    h1.sign_in("claude-code", valid_claude);
+    h1.round(&cloud).await.expect("h1");
+    h2.round(&cloud).await.expect("h2");
+    h1.approve(&cloud, B);
+    h2.approve(&cloud, A);
+    h1.round(&cloud).await.expect("push valid");
+    h2.round(&cloud).await.expect("pull valid");
+    assert_eq!(
+        h2.sign_in_text("claude-code").as_deref(),
+        Some(valid_claude)
+    );
+
+    h1.sign_in("claude-code", wiped_claude);
+    h1.round(&cloud).await.expect("h1 wiped");
+    h2.round(&cloud).await.expect("h2 after h1 wiped");
+    assert_eq!(
+        h2.sign_in_text("claude-code").as_deref(),
+        Some(valid_claude),
+        "wiped Claude credentials must not be pushed through cloud sync"
+    );
+}
