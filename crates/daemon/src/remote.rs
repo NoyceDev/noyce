@@ -2628,7 +2628,13 @@ async fn dispatch_request(
                 Err(error) => return json!({"type":"error","message":error.to_string()}),
             };
             let text = rewritten.as_str();
-            let mut delivered = crate::deliver_conversation_prompt(db, session_id, text).await;
+            let queued_first =
+                queue_if_busy && crate::automation::others_go_first(db, session_id).await;
+            let mut delivered = if queued_first {
+                Err(crate::HandoffError::Busy)
+            } else {
+                crate::deliver_conversation_prompt(db, session_id, text).await
+            };
             if woke.is_some() {
                 for _ in 0..20 {
                     if !matches!(delivered, Err(crate::HandoffError::NotReady)) {
@@ -7511,6 +7517,13 @@ mod tests {
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].id, "req-2");
         assert_eq!(pending[0].text, "follow up");
+        // The agent is free for a moment between two turns: what waits goes before a new message.
+        assert!(crate::automation::others_go_first(&db, "s-busy").await);
+        assert!(!crate::automation::others_go_first(&db, "another").await);
+        let later = chrono::Utc::now().timestamp() + 600;
+        let scheduled = db.lock().await.schedule_message("t", "timed", "x", later);
+        assert!(scheduled.expect("timed"));
+        assert!(!crate::automation::others_go_first(&db, "timed").await);
     }
 
     #[tokio::test]

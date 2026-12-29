@@ -1196,7 +1196,13 @@ async fn deliver_prompt(
         }
     };
     let text = rewritten.as_str();
-    let mut delivered = crate::deliver_conversation_prompt(&state.db, &id, text).await;
+    let queued_first = payload.queue_if_busy == Some(true)
+        && crate::automation::others_go_first(&state.db, &id).await;
+    let mut delivered = if queued_first {
+        Err(crate::HandoffError::Busy)
+    } else {
+        crate::deliver_conversation_prompt(&state.db, &id, text).await
+    };
     // A freshly woken or freshly launched CLI needs a moment before it accepts input (its
     // banner is drawn before the input box); wait for its prompt instead of queueing the first
     // message, which nothing would then send.

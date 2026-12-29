@@ -7,11 +7,12 @@ import {
   sendNowReceipt,
 } from '../app-ui/ui/queue.ts';
 
-test('Send now never offers to stop work from its label', () => {
+test('Send now says when it stops the turn, and only where the agent takes nothing while it works', () => {
   for (const mode of ['interrupt', 'queue', undefined, 'steer', 'background', 'native_queue']) {
     const { label, title } = sendNowLabel(mode);
     assert.equal(label, 'Send now');
-    assert.doesNotMatch(title, /\bstop the\b|interrupt/i, String(mode));
+    const joins = ['steer', 'background', 'native_queue'].includes(mode);
+    assert.match(title, joins ? /without stopping anything/ : /Stops the current turn/, String(mode));
   }
 });
 
@@ -39,7 +40,7 @@ test('sendAllQueued asks the desktop for one ordered batch and never sends per-i
   const calls = [];
   const result = await sendAllQueued(async (req, reply) => {
     calls.push([req, reply]);
-    return { type: 'send_all_ack', total: 3, remaining: 2, message: 'Sending 3 messages in order, one per turn as the agent finishes each.' };
+    return { type: 'send_all_ack', total: 3, remaining: 2, message: 'Sent 1 of 3. The rest go in order as the agent finishes each turn.' };
   }, 's1');
   assert.deepEqual(calls, [[{ type: 'send_all', session_id: 's1' }, 'send_all_ack']]);
   assert.equal(result.remaining, 2);

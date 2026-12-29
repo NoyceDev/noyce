@@ -187,7 +187,7 @@ export function QueuedMessages({ source, chat, saved, lastYours, newest, bubble,
                   <button type="button" className="btn ghost sm" onClick={() => setEditing(q.id)}>Edit</button>
                   {offer === q.id
                     ? <button type="button" className="btn ghost sm" title="Stop the agent's current turn, then send this" onClick={() => run('send_now', q.id, { interrupt: true })}>Interrupt and send</button>
-                    : <button type="button" className="btn ghost sm" title={sendNow.title} onClick={() => run('send_now', q.id)}>{sendNow.label}</button>}
+                    : <button type="button" className="btn ghost sm" title={sendNow.title} onClick={() => run('send_now', q.id, { now: true })}>{sendNow.label}</button>}
                 </div>
               )}
               <span className="queued-when">{unsure(q) ? 'Not confirmed. Look whether it is above' : <><Icon name="clock" size={13} />{timed ? `Sends ${when(new Date(q.due_at * 1000).toISOString())}` : 'Queued'}</>}</span>

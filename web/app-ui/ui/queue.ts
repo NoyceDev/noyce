@@ -1,12 +1,12 @@
 export type NativeQueueItem = { id: string; text: string };
 
-/** Returns the button label and tooltip for `Send now` based on the host's delivery mode. Send now
- * never stops work: stopping is the separate, explicit Interrupt and send. */
+/** Returns the button label and tooltip for `Send now` based on the host's delivery mode. It adds the
+ * message to the running turn or the agent's own queue where the agent can, and else stops the turn. */
 export function sendNowLabel(mode?: string | null): { label: string; title: string } {
   if (mode === 'steer' || mode === 'background' || mode === 'native_queue') {
     return { label: 'Send now', title: 'Add this to the running turn without stopping anything' };
   }
-  return { label: 'Send now', title: 'Send as soon as the agent is ready. Nothing is stopped' };
+  return { label: 'Send now', title: 'Send now. Stops the current turn if the agent is busy' };
 }
 
 /** What a Send now receipt means for the person, from the daemon's own words when it gives them. */

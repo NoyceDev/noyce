@@ -1358,18 +1358,25 @@ function Conversation({ conv, source, chat, limits, onChanged, onOpenPreview, on
                   if (receipt?.status === 'queued') {
                     setPending((list) => list.filter((p) => p.id !== local.id));
                     setSentAt(null);
+                    let waits = true;
+                    const ended = { last: loaded?.at(-1)?.id ?? null, at: Date.now() };
                     if (sendNow) {
                       try {
-                        const action = await source.command({ type: 'send_now', session_id: chat.id, id: receipt.id ?? messageId }, 'send_now_ack');
+                        const action = await source.command({ type: 'send_now', session_id: chat.id, id: receipt.id ?? messageId, now: true }, 'send_now_ack');
                         // Words follow what actually happened to the message, from the desktop's receipt.
                         const sent = sendNowReceipt(action);
                         setToast(sent.text);
+                        waits = !sent.delivered && !sent.uncertain;
+                        // In the agent's own queue it is listed as waiting there.
+                        if (sent.delivered && action.send_now_mode !== 'native_queue' && action.send_now_mode !== 'background') wentOut(message, ended);
                         if (sent.needsInterrupt) window.dispatchEvent(new CustomEvent('noyce:queue-interrupt-offer', { detail: receipt.id ?? messageId }));
                       } catch (cause) {
                         setToast(`Message queued. Send now could not be confirmed: ${cause instanceof Error ? cause.message : 'the agent did not respond'}`);
                       }
                     }
-                    queuedNow(chat.id, String(receipt.id ?? messageId), message);
+                    // One that went out is in the chat or in the agent's own queue: listing it here too showed it twice.
+                    if (waits) queuedNow(chat.id, String(receipt.id ?? messageId), message);
+                    else window.dispatchEvent(new CustomEvent('noyce:queue-changed', { detail: null }));
                   }
                 } catch (e) {
                   // Sent again after "it may have arrived", it is a new message: the person looked.

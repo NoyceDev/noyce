@@ -1,6 +1,7 @@
 use noyce_core::notifications::{Notice, NotificationEventKind, sanitize_push_id, together};
 use noyce_store::{AutomationNotice, Database};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -61,6 +62,22 @@ async fn try_deliver_now(db: &Arc<Mutex<Database>>, conversation: &str, id: &str
     }
 }
 
+/// Whether messages written earlier wait to go out now. A new one goes after them: between two
+/// turns the agent is free for a moment, and it would go first. After a Stop they wait for it.
+pub(crate) async fn others_go_first(db: &Arc<Mutex<Database>>, conversation: &str) -> bool {
+    if is_held(db, conversation).await {
+        return false;
+    }
+    let conversation = conversation.to_owned();
+    let now = chrono::Utc::now().timestamp();
+    store(db, move |db| db.scheduled_messages(&conversation))
+        .await
+        .is_ok_and(|all| {
+            all.iter()
+                .any(|it| it.status == "pending" && it.due_at <= now)
+        })
+}
+
 /// Status of a scheduled message, or `None` when it is gone.
 pub(crate) async fn message_status(
     db: &Arc<Mutex<Database>>,
@@ -118,12 +135,14 @@ fn send_now_ack(
     })
 }
 
-/// Sends a queued message now without stopping work unless the request says `interrupt`.
+/// Sends a queued message now.
 ///
 /// Order: the agent's native non-destructive path (background the running command, steer the
-/// running turn, or type into the agent's own queue), else deliver if idle, else keep it queued
-/// and report `needs_interrupt` so the person can choose Interrupt and send. Unknown capability
-/// never becomes a stop. Runs outside the conversation lock because the interrupt takes it.
+/// running turn, or type into the agent's own queue), else deliver if idle. A busy agent with no
+/// such path is stopped when the person asked for it: `now` is their Send now, `interrupt` skips
+/// the gentle paths. Without either (Send all, messages between chats) nothing is stopped: the
+/// message stays queued and the reply says `needs_interrupt`. Runs outside the conversation lock
+/// because the interrupt takes it.
 /// Chats whose queued messages wait because the person pressed Stop. The agents' own CLIs keep
 /// queued messages unsent after Esc; Noyce sent them about two seconds after the turn ended,
 /// so Stop could not stop the work the person had lined up. Keyed by conversation root and
@@ -252,6 +271,37 @@ pub(crate) async fn release_hold_for(db: &Arc<Mutex<Database>>, conversation: &s
     }
 }
 
+/// Stops the running turn and sends the message as soon as the agent takes one. A question or
+/// approval on screen is left alone, and the message then waits for its answer.
+async fn stop_and_send(
+    db: &Arc<Mutex<Database>>,
+    conversation: &str,
+    id: &str,
+    hosted: bool,
+) -> Value {
+    let nanos = crate::unique_id::unique_nanos();
+    let stop = crate::interrupt::command(
+        db,
+        json!({"session_id": conversation, "request_id": format!("now-{nanos}")}),
+    )
+    .await;
+    let interrupted = stop["sent"].as_bool().unwrap_or(false);
+    // That Stop held the queue, and with it the very message it was for.
+    release_hold_for(db, conversation).await;
+    let mut delivery = "queued";
+    // An agent takes a moment to end its turn.
+    for _ in 0..if interrupted { 6 } else { 1 } {
+        if hosted {
+            try_deliver_now(db, conversation, id).await;
+        }
+        delivery = delivery_of(message_status(db, conversation, id).await);
+        if delivery != "queued" {
+            break;
+        }
+    }
+    send_now_ack(conversation, id, "interrupt", delivery, interrupted, false)
+}
+
 async fn send_now(
     db: &Arc<Mutex<Database>>,
     conversation: String,
@@ -259,6 +309,7 @@ async fn send_now(
 ) -> Result<Value, String> {
     let id = schedule_id(request)?;
     let interrupt = request["interrupt"].as_bool() == Some(true);
+    let now = request["now"].as_bool() == Some(true);
     release_hold_for(db, &conversation).await;
     let moved = store(db, {
         let conversation = conversation.clone();
@@ -284,25 +335,7 @@ async fn send_now(
     };
     let busy = controls.as_ref().and_then(|c| c.busy);
     if interrupt {
-        let nanos = crate::unique_id::unique_nanos();
-        let stop = crate::interrupt::command(
-            db,
-            json!({"session_id": conversation, "request_id": format!("now-{nanos}")}),
-        )
-        .await;
-        let interrupted = stop["sent"].as_bool().unwrap_or(false);
-        if host.is_some() {
-            try_deliver_now(db, &conversation, &id).await;
-        }
-        let delivery = delivery_of(message_status(db, &conversation, &id).await);
-        return Ok(send_now_ack(
-            &conversation,
-            &id,
-            "interrupt",
-            delivery,
-            interrupted,
-            false,
-        ));
+        return Ok(stop_and_send(db, &conversation, &id, host.is_some()).await);
     }
     if let (Some(record), Some(controls)) = (&host, &controls) {
         if controls.can_background {
@@ -327,14 +360,16 @@ async fn send_now(
                 ));
             }
             let delivery = delivery_of(message_status(db, &conversation, &id).await);
-            return Ok(send_now_ack(
-                &conversation,
-                &id,
-                "background",
-                delivery,
-                false,
-                false,
-            ));
+            if delivery != "queued" || !now {
+                return Ok(send_now_ack(
+                    &conversation,
+                    &id,
+                    "background",
+                    delivery,
+                    false,
+                    false,
+                ));
+            }
         }
         if busy == Some(true) && matches!(controls.send_now_mode.as_str(), "steer" | "native_queue")
         {
@@ -363,6 +398,9 @@ async fn send_now(
         "queue"
     };
     let needs_interrupt = delivery == "queued" && busy != Some(false) && host.is_some();
+    if needs_interrupt && now {
+        return Ok(stop_and_send(db, &conversation, &id, true).await);
+    }
     Ok(send_now_ack(
         &conversation,
         &id,
@@ -371,6 +409,57 @@ async fn send_now(
         false,
         needs_interrupt,
     ))
+}
+
+/// Adds what still waits to the turn that runs now, in order and each as its own message. How
+/// many the agent took; none where it takes nothing while it works.
+async fn join_turn(db: &Arc<Mutex<Database>>, conversation: &str) -> usize {
+    let read = store(db, {
+        let conversation = conversation.to_owned();
+        move |db| {
+            let hosted = noyce_pty::list_active_sessions();
+            let sessions = crate::remote::binding_sessions(db, &[&conversation], &hosted)?;
+            let host = crate::remote::conversation_host(db, &conversation, &sessions, &hosted)?;
+            Ok((host.cloned(), db.scheduled_messages(&conversation)?))
+        }
+    });
+    let Ok((Some(record), waiting)) = read.await else {
+        return 0;
+    };
+    // A turn that was just started takes a moment to show.
+    let mut mode = None;
+    for _ in 0..15 {
+        let Some(controls) = noyce_pty::native_turn_controls(&record).await else {
+            return 0;
+        };
+        if !matches!(
+            controls.send_now_mode.as_str(),
+            "steer" | "native_queue" | "background"
+        ) {
+            return 0;
+        }
+        if controls.busy == Some(true) && controls.send_now_mode != "background" {
+            mode = Some(controls.send_now_mode);
+            break;
+        }
+        // A command that can go to the background keeps running: the agent's queue is enough.
+        if controls.busy == Some(true) && matches!(record.agent.as_str(), "claude" | "claude-code")
+        {
+            mode = Some("native_queue".to_owned());
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    let Some(mode) = mode else { return 0 };
+    let mut taken = 0;
+    // The newest is first in the list.
+    for message in waiting.iter().rev().filter(|it| it.status == "pending") {
+        match native_send(db, conversation, &message.id, &record, &mode).await {
+            Ok("delivered") => taken += 1,
+            _ => break,
+        }
+    }
+    taken
 }
 
 /// Maps a stored status to the receipt's delivery state.
@@ -507,9 +596,10 @@ async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Valu
     }
     if kind == "send_all" {
         release_hold_for(db, &conversation).await;
-        // The batch is durable: every waiting message becomes due now in its order, the first
-        // goes through Send now (never stopping work), and the queue delivers the rest one per
-        // turn as the agent finishes each. Nothing is interrupted between messages.
+        // The batch is durable: every waiting message becomes due now in its order. The first
+        // goes through Send now (never stopping work), and the rest join the same turn as
+        // messages of their own where the agent takes them while it works. What it does not take
+        // goes one per turn as it finishes each.
         let total = store(db, {
             let conversation = conversation.clone();
             move |db| db.make_queue_due(&conversation)
@@ -529,11 +619,14 @@ async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Valu
             }
             None => None,
         };
-        let delivered = usize::from(
+        let mut delivered = usize::from(
             first_ack
                 .as_ref()
                 .is_some_and(|ack| ack["delivery"] == "delivered"),
         );
+        if delivered > 0 && total > 1 {
+            delivered += join_turn(db, &conversation).await;
+        }
         return Ok(json!({
             "type": "send_all_ack",
             "session_id": conversation,
@@ -545,8 +638,10 @@ async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Valu
                 "Nothing is waiting to send.".to_owned()
             } else if total == delivered {
                 "Sent.".to_owned()
+            } else if delivered == 0 {
+                format!("This agent takes nothing while it works. All {total} go in order, one per turn, as soon as it is free.")
             } else {
-                format!("Sending {total} messages in order, one per turn as the agent finishes each.")
+                format!("Sent {delivered} of {total}. The rest go in order as the agent finishes each turn.")
             },
         }));
     }
@@ -1385,6 +1480,43 @@ pub(crate) async fn sync_keep_awake(
 /// scheduled message before the next one may be delivered.
 const REACTION_GRACE_MS: i64 = 60_000;
 
+/// How long an agent that reports its turns itself has to start the one a message began.
+const TURN_START_MS: i64 = 2_000;
+
+/// The last scheduled message each chat's agent was seen working after, as when it was sent.
+static SEEN_WORKING: std::sync::Mutex<BTreeMap<String, i64>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// Whether the agent is done with the message sent at `attempt`: it was seen working since and is
+/// free again, or it reports its turns itself and none runs. What it wrote about it can reach the
+/// transcript much later, and the next message waited for that with the agent idle.
+async fn turn_over(conversation: &str, host: &noyce_pty::SessionRecord, attempt: i64) -> bool {
+    let seen = |working: bool| {
+        let mut all = SEEN_WORKING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if working {
+            all.insert(conversation.to_owned(), attempt);
+        }
+        all.get(conversation) == Some(&attempt)
+    };
+    match noyce_pty::turn_busy(host).await {
+        Some(false) if seen(false) => true,
+        Some(false) => {
+            chrono::Utc::now()
+                .timestamp_millis()
+                .saturating_sub(attempt)
+                >= TURN_START_MS
+                && noyce_pty::is_protocol(host).await == Some(true)
+        }
+        Some(true) => {
+            seen(true);
+            false
+        }
+        None => false,
+    }
+}
+
 pub(crate) async fn deliver_due(db: &Arc<Mutex<Database>>) {
     deliver_due_inner(db, None).await;
 }
@@ -1473,11 +1605,11 @@ async fn deliver_due_inner(db: &Arc<Mutex<Database>>, forced: Option<&str>) {
             let native = crate::remote::active_conversation_id(db, &id, &sessions, &hosted)?;
             if let Some(attempt) = db.last_scheduled_attempt(&id)? {
                 let observed = sessions.iter().find(|s| s.id == native);
-                let restarted = crate::remote::conversation_host(db, &id, &sessions, &hosted)?
-                    .is_some_and(|host| {
-                        chrono::DateTime::parse_from_rfc3339(&host.started_at)
-                            .is_ok_and(|time| time.timestamp_millis() > attempt)
-                    });
+                let host = crate::remote::conversation_host(db, &id, &sessions, &hosted)?;
+                let restarted = host.is_some_and(|host| {
+                    chrono::DateTime::parse_from_rfc3339(&host.started_at)
+                        .is_ok_and(|time| time.timestamp_millis() > attempt)
+                });
                 let reacted = observed
                     .is_some_and(|session| session.last_event_at.timestamp_millis() > attempt);
                 let waited = chrono::Utc::now()
@@ -1489,13 +1621,18 @@ async fn deliver_due_inner(db: &Arc<Mutex<Database>>, forced: Option<&str>) {
                 // message pending for good. Once the wait is over, the agent's own
                 // readiness decides, and a refusal returns the message to the queue.
                 if !force && !restarted && !reacted && waited < REACTION_GRACE_MS {
-                    return Ok(false);
+                    return Ok(Err(host.cloned().map(|host| (host, attempt))));
                 }
             }
-            Ok(true)
+            Ok(Ok(()))
         })
         .await;
-        if !matches!(ready, Ok(true))
+        let ready = match ready {
+            Ok(Ok(())) => true,
+            Ok(Err(Some((host, attempt)))) => turn_over(&conversation, &host, attempt).await,
+            _ => false,
+        };
+        if !ready
             || !matches!(
                 crate::conversation_accepts_prompt(db, &conversation).await,
                 Ok(true)
@@ -3271,12 +3408,17 @@ mod tests {
                     "the running turn was not stopped"
                 );
                 assert!(inputs.lock().await.is_empty());
-                // Interrupt and send is the explicit choice.
+                // The person's Send now stops the turn when the agent has no gentler way in.
+                let how = if model.is_some() { "now" } else { "interrupt" };
                 let reply = command(
                     &db,
-                    json!({"type":"send_now","session_id":host_id,"id":"queued","interrupt":true}),
+                    json!({"type":"send_now","session_id":host_id,"id":"queued",how:true}),
                 )
                 .await;
+                assert!(
+                    !is_held(&db, &host_id).await,
+                    "its own stop does not hold the queue"
+                );
                 assert_eq!(reply["interrupted"], true, "{} {model:?}", agent.as_str());
                 assert_eq!(reply["send_now_mode"], "interrupt");
                 deliver_due(&db).await;
@@ -3296,6 +3438,19 @@ mod tests {
                 let delivered = inputs.lock().await.clone();
                 deliver_due(&db).await;
                 assert_eq!(*inputs.lock().await, delivered, "never delivers twice");
+                // The next one goes when the turn is over, also when the transcript says nothing.
+                database_message(&db, &host_id, "next", "and this", now.timestamp()).await;
+                let left = async || {
+                    let all = db.lock().await.scheduled_messages(&host_id);
+                    let all = all.expect("messages");
+                    all.iter().any(|it| it.status == "pending")
+                };
+                busy.store(true, Ordering::SeqCst);
+                deliver_due(&db).await;
+                assert!(left().await, "the agent works");
+                busy.store(false, Ordering::SeqCst);
+                deliver_due(&db).await;
+                assert!(!left().await, "{} {model:?}: it is free", agent.as_str());
                 for state in [SessionState::AwaitingApproval, SessionState::Error] {
                     let mut blocked_session = session.clone();
                     blocked_session.state = state;
