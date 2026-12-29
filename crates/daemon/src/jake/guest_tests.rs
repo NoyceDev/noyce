@@ -279,6 +279,37 @@ async fn work_goes_there_and_comes_back() {
     );
 }
 
+/// The person can go on in the chat of a step that is over. Its folder went away under it.
+#[tokio::test]
+async fn a_folder_somebody_still_works_in_is_not_put_away() {
+    let home = clones();
+    let root = home.path().join("trees");
+    let id = name("goes-on");
+    let tree = worktrees::create(&root, &home.path().join("here"), &id, None)
+        .await
+        .unwrap();
+    let record = noyce_pty::SessionRecord {
+        session_id: id.clone(),
+        agent: "codex".into(),
+        repo_path: tree.path.clone(),
+        model: None,
+        host_pid: std::process::id(),
+        child_pid: std::process::id(),
+        port: 1,
+        token: "test-only".into(),
+        started_at: chrono::Utc::now().to_rfc3339(),
+        native_id: None,
+        first_input_at: None,
+    };
+    noyce_pty::save_session_record(&record).unwrap();
+    let kept = worktrees::put_away(&root, &tree).await;
+    assert!(matches!(kept, Err(worktrees::WorktreeError::InUse)));
+    assert!(Path::new(&tree.path).join("plan").is_file());
+    noyce_pty::remove_session_record(&id);
+    worktrees::put_away(&root, &tree).await.unwrap();
+    assert!(!Path::new(&tree.path).exists());
+}
+
 #[tokio::test]
 async fn a_step_that_was_given_away_ends_and_its_work_stays() {
     use noyce_store::JakeStepRow;

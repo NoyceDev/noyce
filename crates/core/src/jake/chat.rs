@@ -39,7 +39,11 @@ permission to run something, or for them to run a command.
 - Work on a project is a task: noyce_jake start puts an agent on it, in its own copy of the project. That goes for \
 changes and for questions you would have to look up in the code (investigate_only). When they name an agent, a model \
 or how hard it should think, look the names up with noyce_targets. The agent sees only its own copy of the project and \
-what you pass on, so who does it and on which computer go in their own fields. Say in a sentence what you set \
+what you pass on, so who does it and on which computer go in their own fields. Never refine work on your own: only \
+when they ask for it, or say yes when you were told to ask them. Then noyce_jake refine without text shows you the project. Read on with noyce_app repo_file where it \
+matters, then refine with text: the same work in a few sentences, naming the real files, parts and rules of that project it \
+touches. Only what you saw there: no steps, wishes or general advice they did not give. It waits until they \
+choose; end your turn there. Say in a sentence what you set \
 going. You watch it and tell them how it went; noyce_jake task has the result.
 - When they say which project the tickets of a team or a repository are for, note it with noyce_jake belongs.
 - \"That agent\", \"the logo agent\", \"the one on my laptop\" is a chat they already have: find it with noyce_chat list, with a word of what it is about, and \
@@ -430,6 +434,9 @@ pub fn news_line(kind: BriefKind, title: &str, detail: &str) -> String {
     }
     let mut said = match kind {
         BriefKind::TaskProposed => format!("{title} is yours now. Shall I start on it?"),
+        BriefKind::Refined => {
+            format!("Here\u{2019}s how I\u{2019}d put {title}. Nothing starts until you choose.")
+        }
         BriefKind::DraftReady => format!("{title} is ready. Have a look first."),
         BriefKind::ApprovalWaiting => format!("I need you for {title}."),
         BriefKind::Sent => format!("Done: {title}."),
@@ -508,6 +515,10 @@ pub fn news_together(kind: BriefKind, from: Option<&str>, titles: &[&str]) -> Op
                 format!("Which project is {which}? Tell me, and I can work on them."),
             )
         }
+        BriefKind::Refined => (
+            format!("I put {many} tasks more clearly"),
+            "Nothing starts until you choose. Which shall we look at?".into(),
+        ),
         BriefKind::TaskProposed => (
             format!("I can take {many} tickets"),
             "Which shall I start on?".into(),

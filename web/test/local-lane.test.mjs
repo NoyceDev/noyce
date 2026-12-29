@@ -14,7 +14,8 @@ test('a chat is read at once while slow side reads are under way', async (t) => 
     open.push({ type, answer: (json) => resolve(new Response(JSON.stringify(json))) });
   }));
   const source = new LocalSource();
-  const slow = ['git_pr_status', 'workers_list', 'orchestration_list', 'git_repo_state', 'git_stashes'];
+  // Everything a chat asks for when it is opened, too: it had to wait three seconds behind these.
+  const slow = ['chat_mcp_servers', 'worktree_ports', 'worktree_status', 'running', 'git_pr_status', 'workers_list', 'orchestration_list', 'git_repo_state', 'git_stashes'];
   const reads = slow.map((type) => source.command({ type, session_id: 'a' }, type));
   await new Promise((done) => setImmediate(done));
   assert.ok(open.length <= 2, `${open.length} slow reads hold a connection`);

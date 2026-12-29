@@ -2385,12 +2385,8 @@ pub struct NativeTurnState {
 /// Gemini 4 Hydrogen · medium`): `auto`, `plan`, `accept-edits`, or `normal` when the footer has
 /// no mode word (checked live on agy 1.5). `None` when the idle footer is not on screen.
 fn agy_terminal_mode(rows: &[String]) -> Option<&'static str> {
-    let footer = rows
-        .iter()
-        .rev()
-        .filter(|row| !row.trim().is_empty())
-        .take(3)
-        .find(|row| row.contains("? for shortcuts") && row.contains('\u{b7}'))?;
+    let footer =
+        footer_rows(rows).find(|row| row.contains("? for shortcuts") && row.contains('\u{b7}'))?;
     let before = footer.split('\u{b7}').next()?;
     match before.split_whitespace().last()? {
         "auto" => Some("auto"),
@@ -2398,6 +2394,14 @@ fn agy_terminal_mode(rows: &[String]) -> Option<&'static str> {
         "accept-edits" => Some("accept-edits"),
         _ => Some("normal"),
     }
+}
+
+/// The last rows with something on them, where an agent's terminal app keeps its footer.
+fn footer_rows(rows: &[String]) -> impl Iterator<Item = &String> {
+    rows.iter()
+        .rev()
+        .filter(|row| !row.trim().is_empty())
+        .take(3)
 }
 
 fn native_turn_state(agent: &str, protocol: bool, rows: &[String]) -> NativeTurnState {
@@ -2411,19 +2415,30 @@ fn native_turn_state(agent: &str, protocol: bool, rows: &[String]) -> NativeTurn
     // to stop and the command ran to the end. Codex has no reliable idle marker: unknown stays
     // unknown and the transcript decides.
     let codex = agent == "codex";
-    let busy = if protocol || !(claude || codex) {
+    // Antigravity's footer says `esc to cancel` while a turn runs and `? for shortcuts` when it
+    // takes a message (checked live on agy 1.6.5). Its transcript still reads as working after
+    // Esc, which kept messages queued and let Stop be pressed again. Only the footer counts: a
+    // question on screen can offer `esc to cancel` too.
+    let antigravity = matches!(agent, "agy" | "antigravity");
+    // With messages in its own queue, which it takes when the turn ends, the footer offers to
+    // edit them instead.
+    let cancels = |row: &String| {
+        let row = row.trim_start();
+        (row.starts_with("esc to cancel") || row.starts_with("Press up to edit queued messages"))
+            && row.contains('\u{b7}')
+    };
+    let working = if antigravity {
+        footer_rows(rows).any(cancels)
+    } else {
+        text.contains("esc to interrupt")
+    };
+    let busy = if protocol || !(claude || codex || antigravity) {
         None
-    } else if text.contains("esc to interrupt") {
+    } else if working {
         Some(true)
     } else if codex {
         None
-    } else if rows
-        .iter()
-        .rev()
-        .filter(|row| !row.trim().is_empty())
-        .take(3)
-        .any(|row| row.contains("? for shortcuts"))
-    {
+    } else if footer_rows(rows).any(|row| row.contains("? for shortcuts")) {
         Some(false)
     } else {
         None
@@ -4803,6 +4818,34 @@ mod tests {
         assert_eq!(super::restore_model_key(added, none).as_deref(), Some(none));
         assert_eq!(super::restore_model_key("not json", original), None);
     }
+    /// The footers of agy 1.6.5 while a command runs, after Esc, and when a question is asked.
+    #[test]
+    fn the_antigravity_footer_says_whether_a_turn_runs() {
+        let line = "\u{2500}".repeat(50);
+        let busy = |above: &str, footer: &str| {
+            let rows = [above, &line, ">", &line, footer].map(str::to_owned);
+            super::native_turn_state("antigravity", false, &rows).busy
+        };
+        let mode = "      auto \u{b7} Gemini Neon \u{b7} high";
+        let working = busy("Running command... 6s", &format!("esc to cancel{mode}"));
+        assert_eq!(working, Some(true));
+        let stopped = busy(
+            "Interrupted \u{b7} What should Antigravity CLI do instead?",
+            &format!("? for shortcuts{mode}"),
+        );
+        assert_eq!(stopped, Some(false));
+        // Words in the conversation are not the footer.
+        let quoted = busy("esc to cancel \u{b7} esc to interrupt", "? for shortcuts");
+        assert_eq!(quoted, Some(false));
+        assert_eq!(busy("", "enter Confirm \u{b7} esc to cancel"), None);
+        // Messages wait in its own queue, which it takes when the turn ends.
+        let queued = busy(
+            "\u{25b8} Also the docs (alt+m to send immediately)",
+            &format!("  Press up to edit queued messages{mode}"),
+        );
+        assert_eq!(queued, Some(true));
+    }
+
     #[test]
     fn terminal_turn_controls_require_native_screen_evidence() {
         let rows = vec![

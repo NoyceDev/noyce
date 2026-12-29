@@ -106,6 +106,112 @@ pub(crate) fn parse_optional_model(raw: Option<&str>) -> Result<Option<String>, 
     }
 }
 
+/// History may name a model by its native display label. Only its own provider's exact,
+/// unambiguous catalog match can turn that label into a CLI argument; never guess a slug.
+fn launch_model_in(
+    providers: &[ProviderCatalog],
+    agent: &str,
+    raw: Option<&str>,
+) -> Result<Option<String>, String> {
+    let Some(model) = raw
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "@default")
+    else {
+        return Ok(None);
+    };
+    if model.len() > 128 || model.starts_with('-') || model.chars().any(char::is_control) {
+        return Err("Choose a valid model from the model menu, then try again.".into());
+    }
+    let provider = noyce_core::agent_cli::find(agent).map_or(agent, |cli| cli.provider);
+    let entries: Vec<_> = providers
+        .iter()
+        .filter(|p| p.agent == provider)
+        .flat_map(|p| &p.models)
+        .collect();
+    // Preserve explicit version IDs and native aliases, even if another entry uses one as a label.
+    if entries
+        .iter()
+        .any(|entry| entry.model == model || entry.aliases.iter().any(|a| a == model))
+    {
+        return parse_optional_model(Some(model));
+    }
+    let mut labels = entries.iter().filter(|entry| entry.display_name == model);
+    if let Some(entry) = labels.next() {
+        if labels.any(|other| other.model != entry.model) {
+            return Err(
+                "More than one model has that name on this machine. Choose the model again.".into(),
+            );
+        }
+        return parse_optional_model(Some(&entry.model));
+    }
+    // A safe custom ID need not be in a cached catalog. A missing human label cannot be used
+    // as an ID or silently replaced with a different model.
+    parse_optional_model(Some(model)).map_err(|_| {
+        "This model name could not be resolved on the agent's machine. Refresh the model menu, choose a model, then try again.".into()
+    })
+}
+
+/// Resolves the model where its agent runs, including a WSL workspace or an SSH request scope.
+pub(crate) async fn launch_model(
+    agent: &str,
+    raw: Option<&str>,
+    repo: &str,
+) -> Result<Option<String>, String> {
+    let host = match crate::ssh_host::scoped() {
+        Some(runner) => Host::Ssh(runner.target),
+        None if repo.starts_with("ssh://") => {
+            return Err(
+                "The agent's SSH machine is not available. Reconnect it, then try again.".into(),
+            );
+        }
+        None => Host::parse(Some(&noyce_core::wsl::origin_of(repo))),
+    };
+    launch_model_on(&host, agent, raw).await
+}
+
+/// An SSH launch has an explicit target before a chat (and its request scope) exists.
+pub(crate) async fn ssh_launch_model(
+    target: &crate::ssh::SshTarget,
+    agent: &str,
+    raw: Option<&str>,
+) -> Result<Option<String>, String> {
+    launch_model_on(&Host::Ssh(target.clone()), agent, raw).await
+}
+
+/// [`discover_on`] made here and not in the caller. Many commands resolve a model, and each would
+/// otherwise keep room for the whole discovery on the stack.
+#[inline(never)]
+fn discover_on_heap(host: &Host) -> futures_util::future::BoxFuture<'_, Vec<ProviderCatalog>> {
+    Box::pin(discover_on(host))
+}
+
+async fn launch_model_on(
+    host: &Host,
+    agent: &str,
+    raw: Option<&str>,
+) -> Result<Option<String>, String> {
+    // Default needs no model metadata or connection at all.
+    if raw.is_none_or(|m| m.trim().is_empty() || m.trim() == "@default") {
+        return Ok(None);
+    }
+    // Reject option-like/control input before starting any discovery.
+    if raw.is_some_and(|m| {
+        m.len() > 128 || m.trim().starts_with('-') || m.chars().any(char::is_control)
+    }) {
+        return Err("Choose a valid model from the model menu, then try again.".into());
+    }
+    if let Some(providers) = cached_if_fresh(&host.key()) {
+        return launch_model_in(&providers, agent, raw);
+    }
+    // An explicit ID does not require a catalog connection. Display labels that cannot be
+    // CLI arguments need discovery; cached labels (including ID-shaped ones) are resolved above.
+    if raw.is_some_and(|m| valid_model(m.trim())) {
+        return parse_optional_model(raw);
+    }
+    let providers = discover_on_heap(host).await;
+    launch_model_in(&providers, agent, raw)
+}
+
 fn choices(agent: &str, source: &str, models: &Value) -> Vec<ModelChoice> {
     let mut seen = std::collections::HashSet::new();
     models
@@ -211,11 +317,19 @@ pub(crate) fn effort_levels_in(
         .map(|choices| choices.levels.clone())
 }
 
-/// Where a catalog's CLIs run: this computer, or a WSL distro (with its own sign-ins).
+/// Where a catalog's CLIs run: this computer, a WSL distro, or a saved SSH machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Host {
     Local,
     Wsl(String),
+    Ssh(crate::ssh::SshTarget),
+}
+
+fn ssh_metadata_script() -> String {
+    format!(
+        "{}\np=$(noyce_find \"$1\") || exit 127\nshift\nPATH=\"${{p%/*}}:$PATH\"; export PATH\nd=$(mktemp -d) || exit 1\ntrap 'rm -rf -- \"$d\"' EXIT\ncd \"$d\" || exit 1\n\"$p\" \"$@\"",
+        noyce_core::agent_cli::unix_find_function(),
+    )
 }
 
 impl Host {
@@ -231,6 +345,11 @@ impl Host {
         match self {
             Self::Local => String::new(),
             Self::Wsl(distro) => distro.clone(),
+            Self::Ssh(target) => format!(
+                "ssh:{}:{}",
+                crate::ssh::destination(target),
+                target.port.unwrap_or(22)
+            ),
         }
     }
 
@@ -267,6 +386,18 @@ impl Host {
                 command.creation_flags(0x0800_0000);
                 Some(command)
             }
+            Self::Ssh(target) => {
+                let program = crate::ssh::ssh_program()?;
+                // Metadata runs away from the project, without a PTY, prompts or host-key changes.
+                let mut words = vec![agent];
+                words.extend_from_slice(args);
+                let remote = crate::ssh_remote::remote_sh(&ssh_metadata_script(), &words);
+                let mut command = tokio::process::Command::new(program);
+                command.args(crate::ssh::build_ssh_args(target)).arg(remote);
+                #[cfg(windows)]
+                command.creation_flags(0x0800_0000);
+                Some(command)
+            }
         }
     }
 
@@ -287,6 +418,25 @@ impl Host {
                 .ok()
                 .flatten()
             }
+            Self::Ssh(_) => {
+                let script = format!(
+                    "{}\nnoyce_find \"$1\" >/dev/null",
+                    noyce_core::agent_cli::unix_find_function()
+                );
+                tokio::time::timeout(
+                    DISCOVERY_TIMEOUT,
+                    command_output(
+                        self,
+                        "sh",
+                        &["-c", &script, "sh", executable],
+                        std::path::Path::new("."),
+                    ),
+                )
+                .await
+                .ok()
+                .flatten()
+                .map(|(ok, _)| ok)
+            }
         }
     }
 
@@ -295,6 +445,7 @@ impl Host {
         match self {
             Self::Local => noyce_platform::executables::current_os(),
             Self::Wsl(_) => noyce_core::agent_cli::TargetOs::Linux,
+            Self::Ssh(_) => noyce_core::agent_cli::TargetOs::Linux,
         }
     }
 
@@ -303,6 +454,7 @@ impl Host {
         match self {
             Self::Local => "on this computer".into(),
             Self::Wsl(distro) => format!("in {distro}"),
+            Self::Ssh(target) => format!("on {}", crate::ssh::label(target)),
         }
     }
 }
@@ -455,27 +607,49 @@ async fn discover_provider(host: &Host, agent: &str, name: &str) -> ProviderCata
                     command_output(host, "codex", &["login", "status"], cwd.path()).await?;
                 if !signed_in {
                     result.can_start = Some(false);
-                    result.message = "Codex sign-in could not be confirmed. Check codex login status on your desktop, then sign in with codex login if needed.".into();
+                    result.message = format!(
+                        "Codex sign-in could not be confirmed. Check codex login status {}, then sign in with codex login if needed.",
+                        host.place()
+                    );
                     return Some(());
                 }
                 result.status = "authenticated".into();
-                let host_for_cache = host.clone();
-                result.models = tokio::task::spawn_blocking(move || match host_for_cache {
-                    Host::Local => crate::api::available_models(),
-                    Host::Wsl(distro) => crate::api::wsl_codex_models(&distro),
-                })
-                .await
-                .ok()?
-                .into_iter()
-                .map(|model| ModelChoice {
-                    agent: model.agent,
-                    model: model.model,
-                    display_name: model.display_name,
-                    reasoning_effort: model.reasoning_effort,
-                    availability_source: model.availability_source,
-                    aliases: Vec::new(),
-                })
-                .collect();
+                let models = if matches!(host, Host::Ssh(_)) {
+                    let (true, bytes) = command_output(
+                        host,
+                        "sh",
+                        &[
+                            "-c",
+                            "cat \"${CODEX_HOME:-$HOME/.codex}/models_cache.json\"",
+                        ],
+                        cwd.path(),
+                    )
+                    .await?
+                    else {
+                        return None;
+                    };
+                    crate::api::codex_models_from_cache(&bytes, chrono::Utc::now())
+                } else {
+                    let host_for_cache = host.clone();
+                    tokio::task::spawn_blocking(move || match host_for_cache {
+                        Host::Local => crate::api::available_models(),
+                        Host::Wsl(distro) => crate::api::wsl_codex_models(&distro),
+                        Host::Ssh(_) => Vec::new(),
+                    })
+                    .await
+                    .ok()?
+                };
+                result.models = models
+                    .into_iter()
+                    .map(|model| ModelChoice {
+                        agent: model.agent,
+                        model: model.model,
+                        display_name: model.display_name,
+                        reasoning_effort: model.reasoning_effort,
+                        availability_source: model.availability_source,
+                        aliases: Vec::new(),
+                    })
+                    .collect();
                 result.message=if result.models.is_empty() { "Signed in. Open Codex to refresh its model catalog, then try Refresh." } else { "Signed in to Codex. Models come from its fresh visible CLI catalog; access is checked by Codex when used." }.into();
             }
             "claude" => {
@@ -484,7 +658,7 @@ async fn discover_provider(host: &Host, agent: &str, name: &str) -> ProviderCata
                 let auth: Value = serde_json::from_slice(&bytes).ok()?;
                 if auth.get("loggedIn").and_then(Value::as_bool) == Some(false) {
                     result.status = "signed_out".into();
-                    result.message = "Sign in on your desktop with claude auth login.".into();
+                    result.message = format!("Sign in {} with claude auth login.", host.place());
                     return Some(());
                 }
                 if !success || auth.get("loggedIn").and_then(Value::as_bool) != Some(true) {
@@ -501,7 +675,7 @@ async fn discover_provider(host: &Host, agent: &str, name: &str) -> ProviderCata
                 let mut listed = command_output(host, "agy", &["models"], cwd.path()).await;
                 // The Windows Antigravity CLI started from WSL finds its sign-in only from a
                 // Windows folder, and otherwise says to sign in even when it is signed in.
-                let wsl = inside_wsl();
+                let wsl = !matches!(host, Host::Ssh(_)) && inside_wsl();
                 if wsl && !listed.as_ref().is_some_and(|(ok, _)| *ok) {
                     let windows = std::path::Path::new("/mnt/c");
                     if windows.is_dir() {
@@ -594,6 +768,10 @@ pub async fn discover() -> Vec<ProviderCatalog> {
 /// credential-file reads, caching per host and coalescing concurrent refreshes.
 pub async fn discover_for(origin: Option<&str>) -> Vec<ProviderCatalog> {
     let host = Host::parse(origin);
+    discover_on(&host).await
+}
+
+async fn discover_on(host: &Host) -> Vec<ProviderCatalog> {
     let key = host.key();
     if let Some(cached) = cached_if_fresh(&key) {
         return cached;
@@ -602,7 +780,7 @@ pub async fn discover_for(origin: Option<&str>) -> Vec<ProviderCatalog> {
     if let Some(cached) = cached_if_fresh(&key) {
         return cached;
     }
-    let fresh = discover_uncached(&host).await;
+    let fresh = discover_uncached(host).await;
     let mut guard = CACHE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -653,6 +831,7 @@ pub async fn agent_found(origin: Option<&str>, providers: &[ProviderCatalog]) ->
                 .any(|cli| cli.installed)
                 || crate::plugins::any_agent_installed(),
         ),
+        Host::Ssh(_) => None,
     })
     .await
     .ok()
@@ -692,6 +871,305 @@ pub fn warm() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn ssh_metadata_uses_an_isolated_folder_and_passes_arguments_without_executing_them() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempfile::tempdir().expect("root");
+        let fake = root.path().join("metadata agent's command");
+        std::fs::write(&fake, "#!/bin/sh\nprintf '%s\\n' \"$PWD\" \"$1\" \"$2\"\nprintf 'temporary' > metadata-cache\n").expect("stand-in CLI");
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700))
+            .expect("executable");
+        let injected = root.path().join("must-not-exist");
+        let argument = format!("$(touch '{}')", injected.display());
+        let output = std::process::Command::new("sh")
+            .args([
+                "-c",
+                &ssh_metadata_script(),
+                "sh",
+                fake.to_str().expect("path"),
+                "Model (Medium)",
+                &argument,
+            ])
+            .env("TMPDIR", root.path())
+            .output()
+            .expect("metadata command");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).expect("text");
+        let lines: Vec<_> = stdout.lines().collect();
+        assert_eq!(lines.len(), 3);
+        let folder = std::path::Path::new(lines[0]);
+        assert!(folder.starts_with(root.path()));
+        assert_ne!(folder, root.path());
+        assert!(
+            !folder.exists(),
+            "only the command's temporary folder is cleaned up"
+        );
+        assert_eq!(lines[1], "Model (Medium)");
+        assert_eq!(lines[2], argument);
+        assert!(!injected.exists());
+        assert!(fake.exists());
+    }
+
+    fn provider(agent: &str, models: Value) -> ProviderCatalog {
+        let mut provider = ProviderCatalog::new(agent, agent);
+        provider.models = choices(agent, "test", &models);
+        provider
+    }
+
+    #[test]
+    fn launch_labels_are_provider_scoped_and_ambiguous_names_are_refused() {
+        let providers: Vec<_> = [
+            ("claude", "claude-test"),
+            ("codex", "gpt-test"),
+            ("antigravity", "gemini-test"),
+            ("opencode", "provider/model"),
+        ]
+        .into_iter()
+        .map(|(agent, id)| {
+            provider(
+                agent,
+                serde_json::json!([
+                    {"id": id, "displayName": "Shared Model"}
+                ]),
+            )
+        })
+        .collect();
+        for (agent, want) in [
+            ("claude-code", "claude-test"),
+            ("codex", "gpt-test"),
+            ("agy", "gemini-test"),
+            ("opencode", "provider/model"),
+        ] {
+            assert_eq!(
+                launch_model_in(&providers, agent, Some("Shared Model"))
+                    .expect("label")
+                    .as_deref(),
+                Some(want)
+            );
+        }
+        assert!(launch_model_in(&providers, "other-agent", Some("Shared Model")).is_err());
+        let ambiguous = vec![provider(
+            "antigravity",
+            serde_json::json!([
+                {"id":"model-a", "displayName":"Shared Model"},
+                {"id":"model-b", "displayName":"Shared Model"}
+            ]),
+        )];
+        assert!(launch_model_in(&ambiguous, "antigravity", Some("Shared Model")).is_err());
+        assert_eq!(
+            launch_model_in(&ambiguous, "antigravity", Some("model-b"))
+                .expect("explicit ID")
+                .as_deref(),
+            Some("model-b")
+        );
+    }
+
+    #[test]
+    fn launch_models_preserve_versions_custom_ids_and_default_without_unsafe_arguments() {
+        let providers = vec![provider(
+            "claude",
+            serde_json::json!([
+                {"id":"opus", "displayName":"Opus 5.5"},
+                {"id":"default", "displayName":"Use CLI default"}
+            ]),
+        )];
+        for (raw, want) in [
+            (Some("Opus 5.5"), Some("opus")),
+            (Some("claude-opus-5-5"), Some("claude-opus-5-5")),
+            (Some("private/model:latest"), Some("private/model:latest")),
+            (Some("@default"), None),
+            (Some("Use CLI default"), None),
+            (Some(""), None),
+            (None, None),
+        ] {
+            assert_eq!(
+                launch_model_in(&providers, "claude-code", raw)
+                    .expect("model")
+                    .as_deref(),
+                want,
+                "{raw:?}"
+            );
+        }
+        for raw in ["--yolo", "model --yolo", "model\n/exit", "not in catalog"] {
+            assert!(
+                launch_model_in(&providers, "claude-code", Some(raw)).is_err(),
+                "{raw}"
+            );
+        }
+        // A catalog label cannot take precedence over an explicit version ID.
+        let collision = vec![provider(
+            "claude",
+            serde_json::json!([
+                {"id":"opus", "displayName":"Opus 5.5"},
+                {"id":"other-model", "displayName":"claude-opus-5-5"}
+            ]),
+        )];
+        assert_eq!(
+            launch_model_in(&collision, "claude", Some("claude-opus-5-5"))
+                .expect("version")
+                .as_deref(),
+            Some("claude-opus-5-5")
+        );
+    }
+
+    #[tokio::test]
+    async fn launch_labels_use_the_agents_machine_and_never_fall_back_to_the_desktop() {
+        if !crate::isolated_home(
+            "model_catalog::tests::launch_labels_use_the_agents_machine_and_never_fall_back_to_the_desktop",
+        ) {
+            return;
+        }
+        let remote = crate::ssh::SshTarget {
+            id: "same-id".into(),
+            host: "buildbox".into(),
+            user: Some("dev".into()),
+            port: Some(22),
+            cwd: "/work/project".into(),
+            name: None,
+        };
+        let another = crate::ssh::SshTarget {
+            port: Some(2222),
+            ..remote.clone()
+        };
+        let cases = [
+            (Host::Local, "local-model"),
+            (Host::Wsl("ModelTest".into()), "wsl-model"),
+            (Host::Ssh(remote.clone()), "remote-model"),
+            (Host::Ssh(another.clone()), "another-model"),
+        ];
+        {
+            let mut cache = CACHE.lock().expect("cache");
+            for (host, id) in &cases {
+                cache.insert(
+                    host.key(),
+                    CachedCatalog {
+                        providers: vec![provider(
+                            "antigravity",
+                            serde_json::json!([
+                                {"id":id, "displayName":"Shared Model"}
+                            ]),
+                        )],
+                        refreshed_at: Instant::now(),
+                    },
+                );
+            }
+        }
+        assert_eq!(
+            launch_model("antigravity", Some("Shared Model"), "/work/project")
+                .await
+                .expect("local")
+                .as_deref(),
+            Some("local-model")
+        );
+        assert_eq!(
+            launch_model(
+                "antigravity",
+                Some("Shared Model"),
+                r"\\wsl.localhost\ModelTest\work\project"
+            )
+            .await
+            .expect("WSL")
+            .as_deref(),
+            Some("wsl-model")
+        );
+        for (target, want) in [(&remote, "remote-model"), (&another, "another-model")] {
+            assert_eq!(
+                ssh_launch_model(target, "antigravity", Some("Shared Model"))
+                    .await
+                    .expect("SSH")
+                    .as_deref(),
+                Some(want)
+            );
+            let scoped = crate::ssh_host::in_scope(
+                crate::ssh_host::HostRunner::on(target),
+                launch_model("antigravity", Some("Shared Model"), "/work/project"),
+            )
+            .await
+            .expect("scoped SSH");
+            assert_eq!(scoped.as_deref(), Some(want));
+            assert!(
+                ssh_launch_model(target, "antigravity", Some("@default"))
+                    .await
+                    .expect("default")
+                    .is_none()
+            );
+        }
+        assert!(
+            launch_model(
+                "antigravity",
+                Some("Shared Model"),
+                "ssh://dev@missing/work"
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            launch_model_on(&Host::Wsl("uncached".into()), "codex", Some("custom-model"))
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn model_changes_resolve_native_display_names_for_each_provider() {
+        if !crate::isolated_home(
+            "model_catalog::tests::model_changes_resolve_native_display_names_for_each_provider",
+        ) {
+            return;
+        }
+        let repo = tempfile::tempdir().expect("repo");
+        let db = noyce_store::Database::open_in_memory().expect("database");
+        db.save_conversation_launch(
+            "source",
+            "antigravity",
+            &repo.path().to_string_lossy(),
+            None,
+        )
+        .expect("owned chat");
+        let cases = [
+            (
+                "antigravity",
+                "Gemini Hydrogen (Medium)",
+                "gemini-4-hydrogen-medium",
+            ),
+            ("claude", "Opus 5.5", "opus"),
+            ("codex", "GPT-6.3-Astra", "gpt-6.3-astra"),
+        ];
+        let providers = cases
+            .iter()
+            .map(|(agent, label, id)| {
+                let mut provider = ProviderCatalog::new(agent, agent);
+                provider.models = choices(
+                    agent,
+                    "test",
+                    &serde_json::json!([
+                        {"id": id, "displayName": label}
+                    ]),
+                );
+                provider
+            })
+            .collect();
+        CACHE.lock().expect("cache").insert(
+            String::new(),
+            CachedCatalog {
+                providers,
+                refreshed_at: Instant::now(),
+            },
+        );
+        let db = tokio::sync::Mutex::new(db);
+        for (agent, label, id) in cases {
+            let prepared = crate::prepare_model_change(&db, "source", label, Some(agent))
+                .await
+                .expect("native label can be selected");
+            assert_eq!(prepared.model, id, "{agent}");
+        }
+    }
 
     #[test]
     fn no_agent_is_said_only_when_every_check_answered_no() {

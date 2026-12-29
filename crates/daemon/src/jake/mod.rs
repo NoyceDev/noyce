@@ -32,6 +32,7 @@ mod nudge;
 mod outbox;
 mod phone;
 mod places;
+mod project_view;
 mod projects_ready;
 mod remind;
 mod review;

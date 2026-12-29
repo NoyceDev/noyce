@@ -245,8 +245,23 @@ pub(crate) async fn jobs_running(
     let read = tokio::task::spawn_blocking(move || {
         let now = chrono::Utc::now().to_rfc3339();
         let mut out = BTreeMap::new();
+        let mut processes = None;
         for (chat, input) in asked {
-            let (tasks, _) = chat_tasks(&input, &now);
+            let (mut tasks, _) = chat_tasks(&input, &now);
+            // Antigravity's log does not say that a job ended: it runs while its process does.
+            if tasks.iter().any(|it| it.state == "unknown")
+                && noyce_core::running::lifecycle_gap(&input.agent).is_some()
+                && let Some(host) = &input.host
+            {
+                let all = processes.get_or_insert_with(listening_ports::process_snapshot);
+                let starts: Vec<u64> = all
+                    .owned_processes(&HashSet::from([host.child_pid]))
+                    .into_iter()
+                    .filter(|it| it.pid != host.child_pid)
+                    .map(|it| it.started_at)
+                    .collect();
+                noyce_core::running::confirm_by_process(&mut tasks, &starts, &now);
+            }
             let running = tasks.iter().filter(|it| it.state == "running").count();
             if running > 0 {
                 *out.entry(chat).or_default() += running;

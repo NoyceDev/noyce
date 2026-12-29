@@ -148,6 +148,8 @@ pub(crate) async fn prepare_handoff_summary(
     target_model: &str,
     requested_agent: Option<&str>,
 ) -> Result<Value, crate::HandoffError> {
+    let target_model = crate::model_change_id(db, id, target_model, requested_agent).await?;
+    let target_model = target_model.as_str();
     let target_agent = crate::agent_for_model(target_model, requested_agent)
         .ok_or(crate::HandoffError::UnsupportedTarget)?;
 

@@ -406,12 +406,13 @@ async fn start_opencode(
     model: Option<&str>,
 ) -> Result<(), String> {
     let folder = Path::new(cwd);
+    let model = crate::model_catalog::launch_model("opencode", model, cwd).await?;
     let env = {
         let guard = db.lock().await;
         let profile = guard.conversation_profile(chat).ok().flatten();
         crate::profiles::resolve_profile_env(&guard, "opencode", folder, profile.as_deref())?.1
     };
-    noyce_pty::launch_session_with_env(chat, "opencode", folder, model, None, &env)
+    noyce_pty::launch_session_with_env(chat, "opencode", folder, model.as_deref(), None, &env)
         .await
         .map(drop)
         .map_err(|error| error.to_string())

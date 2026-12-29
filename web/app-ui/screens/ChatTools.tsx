@@ -175,10 +175,10 @@ export function PlanModeToggle({ source, chat, on, onChanged, onError }: { sourc
 
 /* ---------- Agent terminal ---------- */
 
-type XTerm = { options: { theme?: Record<string, string> }; open: (el: HTMLElement) => void; write: (d: Uint8Array | string, callback?: () => void) => void; scrollToBottom: () => void; reset: () => void; dispose: () => void; onData: (fn: (d: string) => void) => void; cols: number; rows: number; resize: (cols: number, rows: number) => void; loadAddon: (a: unknown) => void; modes?: { applicationCursorKeysMode?: boolean };
+type XTerm = { options: { theme?: Record<string, string> }; open: (el: HTMLElement) => void; write: (d: Uint8Array | string, callback?: () => void) => void; scrollToBottom: () => void; scrollToLine: (line: number) => void; reset: () => void; dispose: () => void; onData: (fn: (d: string) => void) => void; cols: number; rows: number; resize: (cols: number, rows: number) => void; loadAddon: (a: unknown) => void; modes?: { applicationCursorKeysMode?: boolean };
   attachCustomKeyEventHandler: (fn: (e: KeyboardEvent) => boolean) => void; getSelection: () => string; hasSelection: () => boolean; clearSelection: () => void; paste: (text: string) => void;
   input: (data: string) => void; textarea?: HTMLTextAreaElement;
-  buffer: { active: { getLine: (y: number) => { isWrapped: boolean; getCell: (x: number) => { getChars: () => string } | undefined } | undefined } };
+  buffer: { active: { viewportY: number; baseY: number; getLine: (y: number) => { isWrapped: boolean; getCell: (x: number) => { getChars: () => string } | undefined } | undefined } };
   registerLinkProvider: (provider: { provideLinks: (line: number, give: (links: TermLink[] | undefined) => void) => void }) => void };
 type TermLink = { text: string; range: { start: { x: number; y: number }; end: { x: number; y: number } } } & TermLinkActs;
 type TermLinkActs = { activate: (event: MouseEvent, url: string) => void; hover: (event: MouseEvent, url: string) => void; leave: () => void };
@@ -259,7 +259,18 @@ export function XTermView({ source, terminalId }: { source: Source; terminalId: 
     let claim = true;
     // A scrollbar appearing after taking a wider size must not count as this viewer resizing.
     let seen = '';
-    const followLatest = () => { if (alive) term?.scrollToBottom(); };
+    const toLatest = () => { if (alive) term?.scrollToBottom(); };
+    // Someone who scrolled up to read stays there while the agent writes. Going back down, or typing,
+    // follows the newest output again.
+    const atLatest = () => { const it = term?.buffer.active; return !it || it.viewportY >= it.baseY; };
+    let following = true;
+    // How much is still being drawn, and the line someone was reading when a redraw began.
+    let drawing = 0;
+    let reading = 0;
+    const followLatest = () => {
+      if (!drawing) following = atLatest();
+      if (following) toLatest();
+    };
     const paneObserver = new MutationObserver(followLatest);
     const observer = new ResizeObserver(([entry]) => {
       const size = `${(entry.target as HTMLElement).offsetWidth}x${(entry.target as HTMLElement).offsetHeight}`;
@@ -306,7 +317,7 @@ export function XTermView({ source, terminalId }: { source: Source; terminalId: 
     retryInput.current = flush;
     sendKey.current = (key) => {
       const seq = keySequence(key, Boolean(term?.modes?.applicationCursorKeysMode));
-      if (seq) { followLatest(); pending += seq; claim = true; flush(); }
+      if (seq) { following = true; toLatest(); pending += seq; claim = true; flush(); }
     };
     loadXterm().then((x) => {
       if (!alive || !host.current) return;
@@ -338,7 +349,7 @@ export function XTermView({ source, terminalId }: { source: Source; terminalId: 
       const pane = host.current.closest('[data-pane]');
       if (pane) paneObserver.observe(pane, { attributes: true, attributeFilter: ['style'] });
       observer.observe(host.current, { box: 'border-box' });
-      term.onData((text) => { followLatest(); pending += text; claim = true; flush(); });
+      term.onData((text) => { following = true; toLatest(); pending += text; claim = true; flush(); });
       // Copy and paste the way Windows Terminal does: Ctrl+C copies a selection and interrupts
       // otherwise, Ctrl+V, Ctrl+Shift+V and Shift+Insert paste, and right-click copies a selection
       // or pastes. Cmd does the same on a Mac.
@@ -404,11 +415,21 @@ export function XTermView({ source, terminalId }: { source: Source; terminalId: 
         },
         onFrame: (bytes, meta) => {
           if (!alive || !term) return;
+          if (!drawing) { following = atLatest(); reading = term.buffer.active.viewportY; }
           // Draw at the size the agent drew for, before writing what it drew.
           if (typeof meta.cols === 'number' && typeof meta.rows === 'number' && (meta.cols !== term.cols || meta.rows !== term.rows)) term.resize(meta.cols, meta.rows);
           if (meta.reset) term.reset();
-          if (bytes && bytes.length) term.write(bytes, followLatest);
-          else if (meta.resized) followLatest();
+          if (bytes && bytes.length) {
+            const redrawn = Boolean(meta.reset);
+            drawing += 1;
+            term.write(bytes, () => {
+              drawing -= 1;
+              if (!alive) return;
+              if (following) toLatest();
+              // Everything was drawn anew: back to the line that was read.
+              else if (redrawn) term?.scrollToLine(reading);
+            });
+          } else if (meta.resized && following) toLatest();
         },
         onError: (msg) => { if (alive) setError(msg); },
         onSizingRejected: () => { claim = true; },

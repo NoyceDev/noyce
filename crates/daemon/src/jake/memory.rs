@@ -69,6 +69,11 @@ pub(super) fn digest(project: &str) -> String {
     memory_digest(&text(project), &text(ME))
 }
 
+/// What is remembered about a project alone.
+pub(super) fn project_digest(project: &str) -> String {
+    memory_digest(&read(project).unwrap_or_default(), "")
+}
+
 /// The project a folder belongs to, worktrees included. Reads Git.
 pub(super) fn project_of(folder: &str) -> String {
     let folder = noyce_pty::mcp_servers::main_checkout(Path::new(folder))

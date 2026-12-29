@@ -929,6 +929,9 @@ async fn start(
     model: Option<String>,
 ) -> Result<JakeChat, Trouble> {
     let folder = folder();
+    let model =
+        crate::model_catalog::launch_model(&agent, model.as_deref(), &folder.to_string_lossy())
+            .await?;
     std::fs::create_dir_all(&folder).map_err(|_| "Noyce could not make my folder.".to_owned())?;
     let id = format!("jake-{}", Utc::now().timestamp_micros());
     let chat = JakeChat {

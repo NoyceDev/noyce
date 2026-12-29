@@ -2146,6 +2146,15 @@ pub(crate) async fn launch_in(db: &Db, request: &Value, given: Option<Given<'_>>
     {
         return refuse("bad_model", "That model name is not valid.");
     }
+    let model = if agent.is_some_and(|a| a.model_flag) {
+        match crate::model_catalog::ssh_launch_model(&target, agent_id, model).await {
+            Ok(model) => model,
+            Err(message) => return refuse("bad_model", message),
+        }
+    } else {
+        None
+    };
+    let model = model.as_deref();
     let prompt = request
         .get("prompt")
         .and_then(Value::as_str)
@@ -2872,7 +2881,17 @@ pub(crate) async fn resume(db: &Db, id: &str, worker: Option<Option<&str>>) -> V
     };
     let tmux = check.tmux.is_some().then(|| tmux_name(id));
     let mut words: Vec<String> = agent.resume.iter().map(|w| (*w).to_owned()).collect();
-    if let Some(model) = worker.flatten().filter(|_| agent.model_flag) {
+    let model = match crate::model_catalog::ssh_launch_model(
+        &target,
+        agent.id,
+        worker.flatten().filter(|_| agent.model_flag),
+    )
+    .await
+    {
+        Ok(model) => model,
+        Err(message) => return refuse("bad_model", message),
+    };
+    if let Some(model) = model {
         words.extend(["--model".to_owned(), model.to_owned()]);
     }
     let project = session

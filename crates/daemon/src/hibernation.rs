@@ -489,7 +489,7 @@ pub(crate) async fn wake_session_inner(
             .is_some_and(|(host, _, _)| host != id);
         (saved, superseded(&db, id), routed_elsewhere)
     };
-    let Some(saved) = saved else {
+    let Some(mut saved) = saved else {
         // A second press, or another device that woke it a moment earlier: the agent is already
         // running again, so this wake is done rather than an error.
         let awake = {
@@ -512,6 +512,16 @@ pub(crate) async fn wake_session_inner(
     };
     if live {
         return Ok((false, None, saved.scrollback));
+    }
+
+    if saved.agent != "acp" {
+        saved.model = crate::model_catalog::launch_model(
+            &saved.agent,
+            saved.model.as_deref(),
+            &saved.repo_path,
+        )
+        .await
+        .map_err(|why| (StatusCode::UNPROCESSABLE_ENTITY, why))?;
     }
 
     let plan = select_resume_plan(

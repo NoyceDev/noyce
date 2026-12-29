@@ -40,6 +40,8 @@ word_enum! {
     BriefKind {
         /// A ticket Jake can take.
         TaskProposed => "task_proposed",
+        /// The person asked him to put work more clearly, and he did. It waits for them.
+        Refined => "refined",
         /// The same, not started because today's number of starts is used up.
         DailyStartsUsed => "daily_starts_used",
         /// The same, not started because the day's token cap is reached.

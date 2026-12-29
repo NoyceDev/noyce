@@ -156,6 +156,8 @@ async fn a_snoozed_chat_comes_back_at_its_time_or_when_it_asks() {
 
 #[tokio::test]
 async fn only_finished_chats_leave_the_list_and_only_when_asked() {
+    // Without it nobody can tell which agents run, and nothing is put away.
+    std::fs::create_dir_all(noyce_platform::noyce_home().join("sessions")).expect("sessions");
     let repo = repo();
     let root = tempfile::tempdir().expect("root");
     let old = SessionState::Idle;

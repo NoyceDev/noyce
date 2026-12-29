@@ -63,14 +63,16 @@ fn daemon_moves_the_old_data_folder_logs_there_and_leaves_its_start_folder() {
     );
     let data = home.path().join(".noyce");
     wait_for("daemon.json", || data.join("daemon.json").is_file());
+    // It says that it started a moment after the file is there.
+    let path = data.join("logs").join("daemon.log");
+    let read = || std::fs::read_to_string(&path).unwrap_or_default();
+    wait_for("the log", || read().contains("daemon started"));
     let cwd = working_dir(daemon.0.id());
     // The start folder can go while the daemon runs (Windows refuses a folder in use).
     let removed = std::fs::remove_dir(start.path());
-    let log = std::fs::read_to_string(data.join("logs").join("daemon.log")).unwrap_or_default();
     drop(daemon);
     assert!(data.join("kept.txt").is_file());
     assert!(!home.path().join(".gnomcode").exists());
-    assert!(log.contains("daemon started"), "{log}");
     assert_eq!(cwd, data.canonicalize().ok());
     removed.expect("start folder removed while the daemon runs");
 }

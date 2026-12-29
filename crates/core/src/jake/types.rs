@@ -370,6 +370,12 @@ pub struct Wanted {
     /// What they said about it, in their words.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub said: Option<String>,
+    /// The work as Jake would put it, because they asked him to. Beside their words, never instead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refined: Option<String>,
+    /// When he wrote that. No agent gets the work until they have looked at it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refined_at: Option<DateTime<Utc>>,
     /// The steps they asked for, in order. Without any the template says what is done.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<super::WantedStep>,
@@ -407,6 +413,9 @@ pub struct JakeSettings {
     pub stay: bool,
     /// Brings up reviews and questions that wait for the person, and what they said they would do.
     pub nudges: bool,
+    /// Offers to put new work more clearly before it starts, with the project read for it. Uses
+    /// extra tokens, so off until the person wants it.
+    pub refines: bool,
     /// When he says good morning, in the person's own time. Without one he does not.
     pub morning_at: Option<NaiveTime>,
     /// The time zone the person is in, like `Asia/Karachi`, as the device they talk to him from
@@ -499,6 +508,7 @@ impl Default for JakeSettings {
             machines: Vec::new(),
             stay: false,
             nudges: true,
+            refines: false,
             morning_at: None,
             time_zone: None,
             keep_days: None,

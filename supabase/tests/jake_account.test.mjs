@@ -338,8 +338,10 @@ it('two computers take Jake at once and exactly one wins', async () => {
   // Held open, so the second really arrives before the first is done.
   await a.run('begin;');
   assert.equal(await a.run(take(proof, one, 1)), '2');
+  // Asked for first: looked up by its query, it is missed when that has not begun yet.
+  const pid = await b.pid();
   const second = b.start(take(proof, two, 1)).then(() => 'won', (it) => it.message);
-  await blocked(await (async () => admin.run(`select pid from pg_stat_activity where query like '%${two}%' and pid<>pg_backend_pid() and state='active';`))());
+  await blocked(pid);
   await a.run('commit;');
   assert.equal(await second, 'old_epoch');
   // And without help, many times.

@@ -128,6 +128,11 @@ pub(crate) struct Identity {
     pub(crate) email: Option<String>,
 }
 
+/// Who is signed in on this computer.
+pub(crate) fn identity_here(provider: &str) -> Identity {
+    read_identity(provider, "")
+}
+
 fn read_identity(provider: &str, origin: &str) -> Identity {
     let home = match origin.strip_prefix("wsl:") {
         None if origin.is_empty() => None,

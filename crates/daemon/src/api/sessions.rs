@@ -136,6 +136,18 @@ pub(crate) async fn launch_with_db(
     if matches!(payload.agent.as_str(), "generic-cli" | "generic-cli-resume") {
         return super::generic_cli::launch_with_db(state.db, payload).await;
     }
+    payload.model = match crate::model_catalog::launch_model(
+        &payload.agent,
+        payload.model.as_deref(),
+        &payload.repo_path,
+    )
+    .await
+    {
+        Ok(model) => model,
+        Err(message) => {
+            return Ok((StatusCode::BAD_REQUEST, Json(json!({"message": message}))).into_response());
+        }
+    };
     if let Some(effort) = &payload.effort
         && !crate::api::allows_effort(
             &payload.agent,
@@ -1184,7 +1196,13 @@ async fn deliver_prompt(
         }
     };
     let text = rewritten.as_str();
-    let mut delivered = crate::deliver_conversation_prompt(&state.db, &id, text).await;
+    let queued_first = payload.queue_if_busy == Some(true)
+        && crate::automation::others_go_first(&state.db, &id).await;
+    let mut delivered = if queued_first {
+        Err(crate::HandoffError::Busy)
+    } else {
+        crate::deliver_conversation_prompt(&state.db, &id, text).await
+    };
     // A freshly woken or freshly launched CLI needs a moment before it accepts input (its
     // banner is drawn before the input box); wait for its prompt instead of queueing the first
     // message, which nothing would then send.

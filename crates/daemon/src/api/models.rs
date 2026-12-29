@@ -189,7 +189,7 @@ pub(super) async fn installed_agents_handler(
     Ok(Json(json!({ "agents": agents })))
 }
 
-pub(super) fn codex_models_from_cache(
+pub(crate) fn codex_models_from_cache(
     bytes: &[u8],
     now: chrono::DateTime<chrono::Utc>,
 ) -> Vec<ModelCatalogItem> {

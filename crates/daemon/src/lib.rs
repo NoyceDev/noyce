@@ -720,12 +720,36 @@ mod control_lock_tests {
     }
 }
 
+/// Shared by the switch preview and execution, so both use the same provider and machine.
+pub(crate) async fn model_change_id(
+    db: &Mutex<Database>,
+    id: &str,
+    model: &str,
+    requested_agent: Option<&str>,
+) -> Result<String, HandoffError> {
+    let source_agent = requested_agent
+        .or_else(|| agent_for_model(model, None))
+        .ok_or(HandoffError::UnsupportedTarget)?;
+    let repo = db
+        .lock()
+        .await
+        .conversation_launch(id)?
+        .map(|launch| launch.repo)
+        .unwrap_or_default();
+    let model = model_catalog::launch_model(source_agent, Some(model), &repo)
+        .await
+        .map_err(HandoffError::Launch)?;
+    Ok(model.unwrap_or_else(|| "@default".into()))
+}
+
 pub(crate) async fn prepare_model_change(
     db: &Mutex<Database>,
     id: &str,
     model: &str,
     requested_agent: Option<&str>,
 ) -> Result<PreparedSwitch, HandoffError> {
+    let model = model_change_id(db, id, model, requested_agent).await?;
+    let model = model.as_str();
     let agent = agent_for_model(model, requested_agent).ok_or(HandoffError::UnsupportedTarget)?;
     let (resume_same_agent, current_host) = {
         let guard = db.lock().await;
@@ -875,6 +899,13 @@ pub(crate) async fn ensure_conversation_running(
                 .to_owned(),
         ));
     }
+    let model = if agent == "acp" {
+        model
+    } else {
+        model_catalog::launch_model(&agent, model.as_deref(), &repo)
+            .await
+            .map_err(HandoffError::Launch)?
+    };
     let saved_effort = if let Some(model) = &model {
         db.lock().await.chat_effort(id, &agent, model)?
     } else {
@@ -1537,6 +1568,11 @@ fn prepare_switch_with_host_state(
 pub(crate) async fn execute_switch(
     mut prepared: PreparedSwitch,
 ) -> Result<noyce_pty::SessionRecord, HandoffError> {
+    prepared.model =
+        model_catalog::launch_model(prepared.agent, Some(&prepared.model), &prepared.repo)
+            .await
+            .map_err(HandoffError::Launch)?
+            .unwrap_or_else(|| "@default".into());
     if let Some(mut record) = prepared.native.take() {
         let model = prepared.model.as_str();
         noyce_pty::switch_model(&record, model)

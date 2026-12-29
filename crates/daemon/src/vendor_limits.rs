@@ -761,6 +761,13 @@ pub(crate) fn claude_token_of(oauth: &serde_json::Value, now_ms: i64) -> Result<
         .ok_or_else(|| signed_out("claude"))
 }
 
+/// This computer's own Claude token, to tell a copy of its sign-in on another machine.
+pub(crate) fn claude_token_here() -> Option<String> {
+    let oauth = claude_oauth_in(&claude_config_dir()).ok()?;
+    let token = oauth.get("accessToken")?.as_str()?;
+    (!token.is_empty()).then(|| token.to_owned())
+}
+
 fn claude_oauth_in(dir: &Path) -> Result<serde_json::Value, String> {
     let file = noyce_platform::read_from_offset(&dir.join(".credentials.json"), 0)
         .map_err(|_| signed_out("claude"))?

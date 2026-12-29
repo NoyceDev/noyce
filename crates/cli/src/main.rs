@@ -449,7 +449,17 @@ async fn cmd_media(action: MediaAction) -> Result<()> {
 }
 
 fn main() -> Result<()> {
-    runtime()?.block_on(run())
+    let runtime = runtime()?;
+    let result = runtime.block_on(run());
+    end(runtime);
+    result
+}
+
+/// Ends without waiting for background work such as reading a long history. Dropping the runtime
+/// would wait for it however long it takes, and the daemon then outlived Ctrl+C and a stop
+/// signal. SQLite undoes a write that is cut off.
+fn end(runtime: tokio::runtime::Runtime) {
+    runtime.shutdown_timeout(std::time::Duration::from_secs(2));
 }
 
 async fn run() -> Result<()> {
@@ -1867,10 +1877,12 @@ async fn cmd_daemon(
             None
         }
     };
-    noyce_daemon::rest_jake().await;
+    // Each gets a moment: a stop must not wait on a busy database, a network or a phone.
+    let moment = std::time::Duration::from_secs(5);
+    let _ = tokio::time::timeout(moment, noyce_daemon::rest_jake()).await;
     // Kill scrcpy servers, remove adb forwards, and close headless Chromium workers before exit.
-    noyce_daemon::shutdown_device_streams().await;
-    noyce_daemon::shutdown_headless_browser().await;
+    let _ = tokio::time::timeout(moment, noyce_daemon::shutdown_device_streams()).await;
+    let _ = tokio::time::timeout(moment, noyce_daemon::shutdown_headless_browser()).await;
     if let Some(res) = served {
         if let Err(error) = &res {
             tracing::error!(%error, "daemon HTTP server stopped unexpectedly");
@@ -3078,6 +3090,22 @@ mod host_cli_tests {
             })
         ));
     }
+    /// The daemon outlived a stop signal for as long as it read a long history.
+    #[test]
+    fn the_end_does_not_wait_for_background_work() {
+        let runtime = super::runtime().expect("runtime");
+        let (go, stop) = std::sync::mpsc::channel::<()>();
+        runtime.block_on(async {
+            tokio::task::spawn_blocking(move || {
+                let _ = stop.recv_timeout(std::time::Duration::from_secs(30));
+            });
+        });
+        let began = std::time::Instant::now();
+        super::end(runtime);
+        assert!(began.elapsed() < std::time::Duration::from_secs(10));
+        drop(go);
+    }
+
     #[test]
     fn a_thread_has_room_for_the_deepest_command() {
         // About 4 MB, twice what a thread has by default.

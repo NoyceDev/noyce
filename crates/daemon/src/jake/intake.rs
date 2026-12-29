@@ -61,6 +61,16 @@ fn act(
                 project_id,
                 template,
             } => {
+                // The person has not looked at his wording of it yet.
+                if let Some(id) = &task_id
+                    && let Some(mut task) = db.jake_task(id)?
+                    && task.status == TaskStatus::Proposed
+                    && task.wanted.as_ref().is_some_and(|it| it.refined.is_some())
+                {
+                    refresh(&mut task, event, now);
+                    db.jake_save_task(&task)?;
+                    continue;
+                }
                 let mut task = offer(db, event, project_id, template, now)?;
                 task.status = TaskStatus::Queued;
                 task.auto_started_at = Some(now);

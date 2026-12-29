@@ -828,12 +828,14 @@ impl Engine {
             _ => None,
         };
         let said = task.wanted.as_ref().and_then(|it| it.said.clone());
+        let refined = task.wanted.as_ref().and_then(|it| it.refined.clone());
         let mut ticket = Ticket {
             key: task.ticket_key.clone(),
             title: task.title.clone(),
             body: task.body.clone(),
             url: task.url.clone(),
             said: said.unwrap_or_default(),
+            refined: refined.unwrap_or_default(),
         };
         // Asked for in the chat: there is no ticket, only their words.
         if ticket.said == ticket.body && !ticket.said.is_empty() {
@@ -908,6 +910,7 @@ impl Engine {
                         .and_then(|it| it.report.as_deref()),
                     chat: chat.as_deref(),
                     points: made.is_some(),
+                    alone: list(task).len() == 1,
                 };
                 listed_prompt(step, &ticket, &known, &handed, runs::MACHINE_REPORT)
             }
@@ -1387,6 +1390,17 @@ pub(super) async fn tell(
     kind: BriefKind,
     text: &str,
 ) -> Result<(), String> {
+    let (task, text) = (task.clone(), text.to_owned());
+    store(db, move |db| tell_in(db, &task, kind, &text)).await
+}
+
+/// [`tell`], for whoever has the database.
+pub(super) fn tell_in(
+    db: &Database,
+    task: &JakeTask,
+    kind: BriefKind,
+    text: &str,
+) -> Result<(), noyce_store::Error> {
     let mut event = super::watch::event(
         EventSource::Local,
         EventKind::ApprovalWaiting,
@@ -1395,14 +1409,10 @@ pub(super) async fn tell(
         Utc::now(),
     );
     event.payload_redacted = redact_chat_content(text);
-    let id = task.id.clone();
-    store(db, move |db| {
-        if let Some(event) = db.jake_insert_event(&event)? {
-            db.jake_add_brief_item(event, kind, Some(&id), Utc::now())?;
-        }
-        Ok(())
-    })
-    .await
+    if let Some(event) = db.jake_insert_event(&event)? {
+        db.jake_add_brief_item(event, kind, Some(&task.id), Utc::now())?;
+    }
+    Ok(())
 }
 
 /// Puts work into another folder of the project on this computer: Windows and WSL each have one.

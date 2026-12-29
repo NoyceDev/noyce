@@ -25,7 +25,7 @@ export type JakeSettings = {
   enabled: boolean; on_phone: boolean; sources: string[]; mappings: Mapping[]; auto_start: Rule[]; templates: Record<string, string>;
   chat_agent: string | null; chat_model: string | null; agent_order: string[]; claude_for: Use[]; daily_auto_start_cap: number; min_left_pct: number; concurrency: number; step_timeout_minutes: number;
   task_cap_input_tokens: number | null; day_cap_input_tokens: number | null; alerts: { scope: string; input_tokens: number | null; cost_usd: number | null }[];
-  trusted: Record<string, string>; nudges: boolean; /** HH:MM:SS. */ morning_at: string | null; keep_days?: number | null; talks_in: { place: string }[]; stay: boolean;
+  trusted: Record<string, string>; nudges: boolean; refines?: boolean; /** HH:MM:SS. */ morning_at: string | null; keep_days?: number | null; talks_in: { place: string }[]; stay: boolean;
   /** Chats with full access he may write in. */ writes_in?: { chat: string; title: string; since: string }[];
 };
 type Place = { id: string; name: string };
@@ -114,6 +114,7 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
         </Row>
         {value.morning_at && <Row title="At"><Clock label="Good morning at" value={value.morning_at.slice(0, 5)} onSave={(it) => void set({ morning_at: `${it}:00` })} /></Row>}
         <Row title="Things you may have forgotten" desc="Reviews and questions waiting for you, and what you said you’d do."><Switch label="Things you may have forgotten" on={value.nudges} onChange={(nudges) => void set({ nudges })} /></Row>
+        <Row title="Offer to refine new work" desc="He asks before new work starts. Only on your yes does he read the project and put the work more clearly, and you approve that before it starts. Uses extra tokens."><Switch label="Offer to refine new work" on={value.refines ?? false} onChange={(refines) => void set({ refines })} /></Row>
       </Group>
 
       <Group title="Chat">

@@ -683,7 +683,8 @@ a.btn { text-decoration: none; cursor: pointer; }
 .chat-column :is(.inline-ask, .notice) { overflow-wrap: anywhere; }
 .notice { border-color: var(--warn-line); background: var(--warn-bg); color: var(--warn-text); }
 .notice .set-desc { color: inherit; opacity: 0.9; }
-.quota-banner { display: block; container-type: inline-size; margin-inline: auto; max-width: 780px; }
+/* A size container has no width of its own, and auto margins keep a flex column from stretching it. */
+.quota-banner { display: block; box-sizing: border-box; container-type: inline-size; margin-inline: auto; width: 100%; max-width: 780px; }
 .quota-banner-row { display: flex; align-items: center; gap: var(--s2); }
 .quota-banner-copy { flex: 1; margin: 0; line-height: 1.45; }
 .quota-banner-copy strong { font-weight: 600; }
@@ -5028,6 +5029,10 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
 .jake-row:not([data-mine]):not([data-last]) .jake-bubble { border-bottom-left-radius: 6px; }
 .jake-row[data-mine]:not([data-first]) .jake-bubble { border-top-right-radius: 6px; }
 .jake-row[data-mine]:not([data-last]) .jake-bubble { border-bottom-right-radius: 6px; }
+/* More of the same message, and what follows buttons or a card, which starts a group of its own. */
+.jake-row .jake-bubble.jake-more { margin-top: 3px; border-top-left-radius: 6px; }
+.jake-row:has(> .jake-replies, > .jake-card) + .jake-row { margin-top: 12px; }
+.jake-row:has(> .jake-replies, > .jake-card) + .jake-row:not([data-mine]) .jake-bubble:not(.jake-more) { border-top-left-radius: 18px; }
 .jake-row[data-new] { animation: jake-in 300ms var(--ease-out) backwards; transform-origin: 0 100%; }
 .jake-row[data-new][data-mine] { transform-origin: 100% 100%; }
 @keyframes jake-in { from { opacity: 0; transform: translateY(10px) scale(.94); } }

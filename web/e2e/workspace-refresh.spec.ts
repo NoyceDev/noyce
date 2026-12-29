@@ -293,7 +293,7 @@ test('new terminal menu lists installed shells, starts the chosen one and saves 
   expect(started).toEqual([undefined, 'cmd']);
 });
 
-test('terminal follows latest output after input, output and pane repositioning', async ({ page, openApp }) => {
+test('terminal follows the newest output, and stays where someone scrolled up to read', async ({ page, openApp }) => {
   await page.route('**/vendor/xterm.js', async (route) => route.fulfill({ contentType: 'text/javascript', body: (await readFile(path.resolve(__dirname, '../public/vendor/xterm.js'), 'utf8')) + '\n;window.__testTerminals=[];const OriginalTerminal=window.Terminal;window.Terminal=class extends OriginalTerminal{constructor(...args){super(...args);window.__testTerminals.push(this)}};' }));
   let output = Array.from({ length: 100 }, (_, i) => `line ${i}\r\n`).join('');
   let cursor = 0;
@@ -319,16 +319,35 @@ test('terminal follows latest output after input, output and pane repositioning'
   await expect.poll(async () => (await buffer()).baseY).toBeGreaterThan(80);
   const scrollUp = () => page.evaluate(() => (window as unknown as { __testTerminals: { scrollToTop(): void }[] }).__testTerminals[0].scrollToTop());
   const expectBottom = () => expect.poll(async () => { const b = await buffer(); return b.baseY - b.viewportY; }).toBe(0);
-  await scrollUp();
   output = 'new response\r\n';
+  await expect.poll(async () => (await buffer()).baseY).toBeGreaterThan(91);
+  await expectBottom();
+  // With the wheel, as a person does it. New output, and moving the pane, leave the view alone.
+  await pane.locator('.xterm').hover();
+  for (let turn = 0; turn < 5; turn += 1) await page.mouse.wheel(0, -400);
+  await expect.poll(async () => { const b = await buffer(); return b.baseY - b.viewportY; }).toBeGreaterThan(5);
+  await page.waitForTimeout(300);
+  const at = (await buffer()).viewportY;
+  const end = (await buffer()).baseY;
+  output = 'more\r\nand more\r\n';
+  await expect.poll(async () => (await buffer()).baseY).toBe(end + 2);
+  expect((await buffer()).viewportY).toBe(at);
+  for (let turn = 0; turn < 12; turn += 1) await page.mouse.wheel(0, 400);
+  await expectBottom();
+  output = 'followed again\r\n';
+  await expect.poll(async () => (await buffer()).baseY).toBe(end + 3);
   await expectBottom();
   await scrollUp();
   await pane.locator('.xterm-helper-textarea').focus();
   await page.keyboard.type('x');
   await expectBottom();
-  await scrollUp();
   await pane.locator('.pane-drag-handle').dragTo(page.locator('[data-pane="chat"]'), { targetPosition: { x: 6, y: 60 } });
   await expectBottom();
+  await scrollUp();
+  await pane.locator('.pane-drag-handle').hover();
+  await page.setViewportSize({ width: 1300, height: 860 });
+  await page.waitForTimeout(500);
+  expect((await buffer()).viewportY).toBeLessThan(end);
 });
 
 test('queued prompts use the delivery queue and cancellation leaves no duplicate bubble', async ({ page, openApp }) => {

@@ -222,7 +222,13 @@ async fn answer(
             let name = word("task").ok_or("Say which task.")?.to_owned();
             let id = find(&*db.lock().await, &name)?.id;
             match op.as_str() {
-                "start" => start_task(&*db.lock().await, &id, Utc::now())?,
+                "start" => {
+                    let db = db.lock().await;
+                    if word("words") == Some("mine") {
+                        super::tools::own_words(&db, &id)?;
+                    }
+                    start_task(&db, &id, Utc::now())?;
+                }
                 "again" | "anyway" => {
                     super::engine::go_on(&*db.lock().await, &id, op == "again", Utc::now())?;
                 }
