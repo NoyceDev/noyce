@@ -148,6 +148,47 @@ fn step(class: StepClass, at: DateTime<Utc>) -> ToolStep {
 }
 
 #[tokio::test]
+async fn prompt_begin_has_a_baseline_before_the_agent_can_edit() {
+    let chat = "codex:prompt-baseline";
+    let world = World::new(&[chat]).await;
+    begin(&world.db, chat).await;
+    let turns = world.turns(chat).await;
+    assert_eq!(turns.len(), 1, "capture must finish before prompt delivery");
+    assert!(turns[0].before.is_some());
+    world.says(chat, "prompt").await;
+    world.write("a.txt", "changed immediately\n");
+    let turn = world.quiet(chat).await;
+    assert_eq!(turn.files, 1);
+    assert!(turn.note.is_none());
+}
+
+#[tokio::test]
+async fn prompt_begin_does_not_wait_forever_for_busy_storage() {
+    let chat = "codex:prompt-busy-storage";
+    let world = World::new(&[chat]).await;
+    let busy = world.db.lock().await;
+    tokio::time::timeout(Duration::from_secs(7), begin(&world.db, chat))
+        .await
+        .expect("prompt must proceed even if storage is busy");
+    drop(busy);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if world
+                .turns(chat)
+                .await
+                .iter()
+                .any(|turn| turn.before.is_some())
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("timed-out capture must still finish in the background");
+}
+
+#[tokio::test]
 async fn a_turn_knows_what_changed_while_it_ran_and_nothing_else() {
     let world = World::new(&[CHAT]).await;
     world.write("mine.txt", "not committed, from before\n");

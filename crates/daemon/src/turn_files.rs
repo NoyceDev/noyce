@@ -1,8 +1,8 @@
 //! The files of a chat's folder before and after each turn, so that a person can see what one
 //! turn changed and bring files back to how they were before it.
 //!
-//! The pictures (`file_picture.rs`) are taken beside the turn, never in its way: the prompt goes
-//! out at once. If the agent may have changed a file before the first picture was complete, the
+//! For prompts Noyce sends, the first picture (`file_picture.rs`) gets a bounded head start.
+//! If the agent may have changed a file before the first picture was complete, the
 //! turn has none and says so. Every agent whose messages Noyce reads is covered alike, also when
 //! the prompt was typed in its terminal. What a picture shows is the folder: it cannot tell who
 //! changed a file in it.
@@ -80,18 +80,25 @@ pub(crate) async fn enabled(db: &Db) -> bool {
     matches!(read, Some(Ok(on)) if on.turn_pictures_enabled)
 }
 
-/// Begins a turn of `chat` now: call it as the prompt goes out. Returns at once.
-pub(crate) fn begin(db: &Db, chat: &str) {
-    spawn_begin(db, chat, false);
+/// Begins a turn before sending its prompt, waiting at most five seconds for its baseline.
+pub(crate) async fn begin(db: &Db, chat: &str) {
+    // On timeout the task finishes in the background; the early-write check still applies.
+    if let Some(task) = spawn_begin(db, chat, false)
+        && let Ok(Err(error)) = tokio::time::timeout(Duration::from_secs(5), task).await
+    {
+        tracing::warn!(%error, "turn baseline task stopped");
+    }
 }
 
-fn spawn_begin(db: &Db, chat: &str, seen_at_work: bool) {
+fn spawn_begin(db: &Db, chat: &str, seen_at_work: bool) -> Option<tokio::task::JoinHandle<()>> {
     // A chat on an SSH machine is a terminal there: Noyce has no messages or turns of it.
     if crate::ssh_host::scoped().is_some() {
-        return;
+        return None;
     }
     let (db, chat, at) = (Arc::clone(db), chat.to_owned(), Utc::now());
-    tokio::spawn(async move { begin_at(&db, &chat, at, seen_at_work).await });
+    Some(tokio::spawn(async move {
+        begin_at(&db, &chat, at, seen_at_work).await;
+    }))
 }
 
 /// `seen_at_work`: Noyce sent no prompt, the agent was found working.
@@ -373,7 +380,7 @@ async fn look(db: &Db) -> bool {
     let (began, over, missed) = judge(&mut seen(), working, open, Utc::now());
     any |= !began.is_empty();
     for chat in began {
-        spawn_begin(db, &chat, true);
+        let _ = spawn_begin(db, &chat, true);
     }
     for (mut turn, missed) in over
         .into_iter()
