@@ -233,7 +233,7 @@ fn an_update_that_fails_at_any_step_changes_nothing() {
     let before = holds(&read(&home.path));
     let mut failed = 0;
     for stop in (0..).step_by(17) {
-        let db = Database::open_migrated(&home.path).expect("open");
+        let mut db = Database::open_migrated(&home.path).expect("open");
         let steps = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&steps);
         db.conn
@@ -269,7 +269,7 @@ fn a_power_cut_at_any_step_leaves_a_whole_database() {
     let home = home();
     let before = holds(&read(&home.path));
     let cuts = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
-    let db = Database::open_migrated(&home.path).expect("open");
+    let mut db = Database::open_migrated(&home.path).expect("open");
     // Little memory, so that unfinished changes really reach the log.
     db.conn.pragma_update(None, "cache_size", 4).expect("cache");
     let (root, seen) = (home.dir.path().to_path_buf(), Arc::clone(&cuts));

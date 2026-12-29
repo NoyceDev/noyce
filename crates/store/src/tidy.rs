@@ -506,19 +506,23 @@ mod tests {
         // The steps of the plain list, and what 20 snoozed and then 20 pinned chats add. They are
         // on the page already, so no row is added.
         let added = |chats_in_all: usize| {
-            let db = many(chats_in_all);
-            let steps = || crate::idle_cost_tests::counted(&db, 1, read_list);
-            let plain = steps();
+            let mut db = many(chats_in_all);
+            let steps = |db: &mut Database| crate::idle_cost_tests::counted(db, 1, read_list);
+            let plain = steps(&mut db);
             for n in 1..=20 {
                 let until = Some(at("2026-12-26T09:00:00Z"));
                 db.snooze_chat(&format!("s{n}"), until, false, at(NOW))
                     .unwrap();
             }
-            let snoozed = steps();
+            let snoozed = steps(&mut db);
             for n in 1..=20 {
                 db.pin_chat(&format!("s{n}"), true, at(NOW)).unwrap();
             }
-            (plain, snoozed.abs_diff(plain), steps().abs_diff(plain))
+            (
+                plain,
+                snoozed.abs_diff(plain),
+                steps(&mut db).abs_diff(plain),
+            )
         };
         let (few, many) = (added(1000), added(3000));
         println!("plain, 20 snoozed, 20 pinned: {few:?} with 1000 chats, {many:?} with 3000");
@@ -535,7 +539,7 @@ mod tests {
     #[test]
     #[ignore = "a measurement; run it by hand with --ignored --nocapture"]
     fn measure_the_list_with_many_chats() {
-        let db = many(5000);
+        let mut db = many(5000);
         db.conn
             .execute_batch(
                 "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<200000)
@@ -543,34 +547,34 @@ mod tests {
                    SELECT 'u'||i,'s'||(i%5000+1),'2026-12-25T00:00:00+00:00','m',1,1,0,0,0,0,0,0,0,'estimated','t' FROM n;",
             )
             .unwrap();
-        let measure = |label: &str| {
+        let measure = |db: &mut Database, label: &str| {
             let mut took: Vec<_> = (0..101)
                 .map(|_| {
                     let start = std::time::Instant::now();
-                    read_list(&db);
+                    read_list(db);
                     start.elapsed()
                 })
                 .collect();
             took.sort();
             println!(
                 "{label}: {} steps, fastest {:?}, median {:?}, {} rows",
-                crate::idle_cost_tests::counted(&db, 1, read_list),
+                crate::idle_cost_tests::counted(db, 1, read_list),
                 took[0],
                 took[50],
-                read_list(&db)
+                read_list(db)
             );
         };
-        measure("no pins");
+        measure(&mut db, "no pins");
         let old = || (4901..=4920).map(|n| format!("s{n}"));
         for id in old() {
             db.snooze_chat(&id, Some(at("2026-12-26T09:00:00Z")), false, at(NOW))
                 .unwrap();
         }
-        measure("20 snoozed");
+        measure(&mut db, "20 snoozed");
         for id in old() {
             db.snooze_chat(&id, None, false, at(NOW)).unwrap();
             db.pin_chat(&id, true, at(NOW)).unwrap();
         }
-        measure("20 old pins");
+        measure(&mut db, "20 old pins");
     }
 }

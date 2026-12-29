@@ -91,7 +91,7 @@ fn open(path: &Path) -> rusqlite::Result<Connection> {
 }
 
 /// Every question gets its own time.
-fn hurry(db: &Connection) -> rusqlite::Result<()> {
+fn hurry(db: &mut Connection) -> rusqlite::Result<()> {
     let started = Instant::now();
     db.progress_handler(10_000, Some(move || started.elapsed() > PATIENCE))
 }
@@ -131,7 +131,7 @@ fn columns(db: &Connection, table: &str) -> rusqlite::Result<Vec<Column>> {
     all.take(COLUMNS).collect()
 }
 
-fn read_table(db: &Connection, name: &str, notes: &mut Vec<String>) -> rusqlite::Result<Part> {
+fn read_table(db: &mut Connection, name: &str, notes: &mut Vec<String>) -> rusqlite::Result<Part> {
     let mut part = Part {
         kind: PartKind::Table,
         name: name.to_owned(),
@@ -157,6 +157,8 @@ fn read_table(db: &Connection, name: &str, notes: &mut Vec<String>) -> rusqlite:
     }
     if part.grid.len() > ROWS {
         part.grid.truncate(ROWS);
+        drop(rows);
+        drop(all);
         hurry(db)?;
         let count = db.query_row(&format!("SELECT count(*) FROM {table}"), [], |it| {
             it.get::<_, i64>(0)
@@ -180,12 +182,13 @@ fn why(error: &rusqlite::Error) -> Unreadable {
 }
 
 fn read_database(path: &Path) -> rusqlite::Result<Document> {
-    let db = open(path)?;
-    let mut all = db.prepare(
+    let mut db = open(path)?;
+    let mut names = db.prepare(
         "SELECT type, name, coalesce(sql, '') FROM sqlite_schema WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY rowid",
     )?;
-    let all = all.query_map([], |it| Ok((it.get(0)?, it.get(1)?, it.get(2)?)))?;
+    let all = names.query_map([], |it| Ok((it.get(0)?, it.get(1)?, it.get(2)?)))?;
     let all: Vec<(String, String, String)> = all.collect::<Result<_, _>>()?;
+    drop(names);
     let mut read = Document::default();
     let mut beside = path.as_os_str().to_owned();
     beside.push("-wal");
@@ -219,7 +222,7 @@ fn read_database(path: &Path) -> rusqlite::Result<Document> {
         let part = if virtual_ {
             Ok(Part::default())
         } else {
-            read_table(&db, name, &mut read.notes)
+            read_table(&mut db, name, &mut read.notes)
         };
         let mut part = part.unwrap_or_else(|_| {
             read.notes.push(format!(

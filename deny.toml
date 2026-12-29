@@ -5,11 +5,12 @@ all-features = true
 
 [advisories]
 ignore = [
-    # RUSTSEC-2026-0459: upstream C SQLite WAL page-cache advisory bundled in rusqlite 0.40.2 / libsqlite3-sys 0.38.2.
-    # Local-only database files accessed through validated loopback daemon paths.
-    "RUSTSEC-2026-0459",
     # RUSTSEC-2026-0543: chrono marked unmaintained; workspace-wide migration to jiff/time tracked separately.
     "RUSTSEC-2026-0543",
+    # RUSTSEC-2026-0555: chrono-tz marked unmaintained; only through calcard, which reads calendar files.
+    "RUSTSEC-2026-0555",
+    # RUSTSEC-2026-0441: pin-utils marked unmaintained; only through async-imap, which has no release without it.
+    "RUSTSEC-2026-0441",
 ]
 
 [licenses]
@@ -23,6 +24,7 @@ allow = [
     "0BSD", # MIT without the notice; quoted_printable, through lettre.
     "BSD-2-Clause",
     "BSD-3-Clause",
+    "BSL-1.0", # Boost, MIT style; xxhash-rust, through notify.
     "bzip2-1.0.6", # BSD style; bzip2 in 7z archives, through sevenz-rust2.
     "ISC",
     "Zlib",

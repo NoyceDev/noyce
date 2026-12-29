@@ -30,8 +30,8 @@ clap = { version = "4.5", features = ["derive", "env"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tokio = { version = "1.40", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "net", "signal", "process"] }
-rusqlite = { version = "0.40", features = ["chrono", "bundled", "backup", "serialize"] }
-notify = "8.0"
+rusqlite = { version = "0.44", features = ["chrono", "bundled", "backup", "serialize"] }
+notify = "9.0"
 sysinfo = "0.36"
 axum = { version = "0.8", features = ["ws", "macros"] }
 tower = { version = "0.5", features = ["util"] }
@@ -76,14 +76,14 @@ calamine = { version = "0.41", features = ["chrono"] }
 # Already here through parquet; the pieces of Pages, Numbers and Keynote files.
 snap = "1.1"
 # Already here through image; the black and white pages of scanned PDF files.
-fax = "0.2"
+fax = "0.3"
 lopdf = { version = "0.48", default-features = false }
 # Unpacks the parts of Word, PowerPoint and Excel files (zip). lopdf brings it already.
 flate2 = "1.1"
 # Data files, pictures agents cannot open and text that is not UTF-8. Only what each needs.
 parquet = { version = "60", default-features = false, features = ["snap", "flate2-rust_backened", "zstd", "lz4", "brotli"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff"] }
-resvg = { version = "0.50", default-features = false, features = ["text", "system-fonts", "raster-images"] }
+resvg = { version = "0.51", default-features = false, features = ["text", "system-fonts", "raster-images"] }
 encoding_rs = "0.8"
 chardetng = "1.0"
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "aws-lc-rs", "rustls-platform-verifier"] }
