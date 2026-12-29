@@ -43,8 +43,6 @@ const ALLOWED_PREF: &str = "agent_tool_allowed_writes";
 
 /// Longest text an agent may write in one call, in characters (Discord and Slack are lower).
 const MAX_WRITE_CHARS: usize = 10_000;
-/// Longest body, description or comment returned, in characters.
-const MAX_BODY_CHARS: usize = 4_000;
 /// Longest title or summary returned, in characters.
 const MAX_TITLE_CHARS: usize = 300;
 /// Most comments returned with one issue or pull request.
@@ -1165,7 +1163,7 @@ fn comment_line(author: &Value, created: &Value, body: &str) -> Value {
     json!({
         "author": author,
         "created_at": created,
-        "body": clip(body, 1_500),
+        "body": body,
     })
 }
 
@@ -1234,7 +1232,7 @@ async fn github(ctx: &Ctx<'_>, args: &Value) -> Out {
             let mut out = github_issue_line(&issue);
             out["repo"] = json!(repo);
             out["is_pull_request"] = json!(issue.get("pull_request").is_some());
-            out["body"] = json!(clip(s(&issue["body"]), MAX_BODY_CHARS));
+            out["body"] = json!(s(&issue["body"]));
             out["recent_comments"] = json!(comments);
             Ok(out)
         }
@@ -1279,7 +1277,7 @@ async fn github(ctx: &Ctx<'_>, args: &Value) -> Out {
             out["changed_files"] = pr["changed_files"].clone();
             out["comments"] = pr["comments"].clone();
             out["review_comments"] = pr["review_comments"].clone();
-            out["body"] = json!(clip(s(&pr["body"]), MAX_BODY_CHARS));
+            out["body"] = json!(s(&pr["body"]));
             Ok(out)
         }
         GithubCall::GetChecks { repo, number } => {
@@ -1658,7 +1656,7 @@ async fn gitlab(ctx: &Ctx<'_>, args: &Value) -> Out {
             out["project"] = json!(project);
             out["merge_status"] = mr["detailed_merge_status"].clone();
             out["comments"] = mr["user_notes_count"].clone();
-            out["description"] = json!(clip(s(&mr["description"]), MAX_BODY_CHARS));
+            out["description"] = json!(s(&mr["description"]));
             out["recent_comments"] = json!(recent);
             Ok(out)
         }
@@ -1680,7 +1678,7 @@ async fn gitlab(ctx: &Ctx<'_>, args: &Value) -> Out {
                 "title": clip(s(&issue["title"]), MAX_TITLE_CHARS),
                 "state": issue["state"],
                 "labels": issue["labels"],
-                "body": clip(s(&issue["description"]), MAX_BODY_CHARS),
+                "body": s(&issue["description"]),
                 "updated_at": issue["updated_at"],
                 "url": issue["web_url"],
             }))
@@ -1974,7 +1972,7 @@ async fn bitbucket(ctx: &Ctx<'_>, args: &Value) -> Out {
             recent.reverse();
             let mut out = bitbucket_pr_line(&pr);
             out["repo"] = json!(repo);
-            out["description"] = json!(clip(s(&pr["description"]), MAX_BODY_CHARS));
+            out["description"] = json!(s(&pr["description"]));
             out["recent_comments"] = json!(recent);
             Ok(out)
         }
@@ -2110,7 +2108,7 @@ async fn jira(ctx: &Ctx<'_>, args: &Value) -> Out {
             let issue = client.get_issue(&key).await.map_err(failed)?;
             let mut out = jira_issue_line(&issue);
             out["project"] = json!(issue.project_key);
-            out["description"] = json!(clip(&issue.description, MAX_BODY_CHARS));
+            out["description"] = json!(issue.description);
             Ok(out)
         }
         JiraCall::Comment { key, body } => {
@@ -2498,7 +2496,7 @@ async fn linear(ctx: &Ctx<'_>, args: &Value) -> Out {
                 .collect();
             let mut out = linear_issue_line(issue);
             out["assignee"] = issue["assignee"]["name"].clone();
-            out["description"] = json!(clip(s(&issue["description"]), MAX_BODY_CHARS));
+            out["description"] = json!(s(&issue["description"]));
             out["recent_comments"] = json!(comments);
             Ok(out)
         }
