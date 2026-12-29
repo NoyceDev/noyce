@@ -87,7 +87,7 @@ async fn diff_base(repo: &std::path::Path) -> &'static str {
     }
 }
 
-pub(super) async fn git_output(
+pub(crate) async fn git_output(
     repo: &std::path::Path,
     args: &[&str],
 ) -> Result<(String, bool), StatusCode> {

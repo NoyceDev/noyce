@@ -35,8 +35,8 @@ export type JakeStep = {
 export type JakeTask = {
   /** Its steps, when the person asked for several. */
   rows?: JakeStep[];
-  task: { id: string; source: string; ticket_key: string; title: string; status: string; url: string | null; wait: { reason: string } | null; updated_at: string };
-  steps: { id: string; kind: string; agent: string | null; run_id: string | null; finished_at: string | null; verdict: string | null }[];
+  task: { id: string; source: string; ticket_key: string; title: string; status: string; url: string | null; wait: { reason: string } | null; updated_at: string; /** The ticket's own text. */ body?: string; /** Their words, and Jake's when they asked him to refine them. */ wanted?: { said?: string | null; refined?: string | null } | null };
+  steps: { id: string; kind: string; agent: string | null; run_id: string | null; /** Where it runs and its chat there, when that is not his computer. */ machine_id?: string | null; chat?: string | null; finished_at: string | null; verdict: string | null }[];
   outbox: JakeDraft[];
   /** The person answered on this device, and no computer has the answer yet. */
   asked?: boolean;
@@ -45,7 +45,7 @@ export type JakeReminder = { id: number; text: string; repeat: string; act: bool
 export type JakeListItem = { id: number; list: string; text: string; done_at: string | null };
 export type JakeState = {
   mood: JakeMood; line: string; /** What he wears. An older desktop does not say. */ outfit?: string; chats: string[];
-  settings: Record<string, unknown> & { met: boolean; enabled: boolean; paused: boolean };
+  settings: Record<string, unknown> & { met: boolean; enabled: boolean; paused: boolean; /** Offers to refine new work. An older desktop does not say. */ refines?: boolean };
   tasks: JakeTask[];
   brief: { id: number; kind: string; task_id: string | null; event: { url: string | null } }[];
   reminders: JakeReminder[]; lists: JakeListItem[];
@@ -121,7 +121,16 @@ export function elsewhere({ machines }: JakeState): JakeComputer | null {
 /** A calendar or mailbox he looks after. */
 export type JakeAccount = { id: string; name: string; mail: boolean; calendars: string[]; read_only: boolean };
 
-export type JakeReply = 'start' | 'later' | 'send' | 'discard' | 'open-chat' | 'open-link' | 'settings' | 'again';
+export type JakeReply = 'start' | 'start-mine' | 'refine' | 'later' | 'send' | 'discard' | 'open-chat' | 'open-link' | 'settings' | 'again';
+
+/** The step whose chat a task's Open button means: the newest that has one. The same place its card opens. */
+export function stepToOpen(task: JakeTask, machines?: JakeMachines): Pick<JakeStep, 'chat' | 'machine' | 'step'> | null {
+  if (task.rows?.length) return task.rows.findLast((it) => it.chat && it.step) ?? null;
+  const step = task.steps.findLast((it) => it.chat || it.run_id);
+  if (!step) return null;
+  const machine = machines?.list?.some((it) => it.id === step.machine_id) ? step.machine_id! : null;
+  return { chat: step.chat ?? step.run_id, machine, step: step.id };
+}
 
 /** The quick replies under a message. Only the newest message about a task has them. */
 export function repliesTo(message: JakeMessage, thread: JakeMessage[], state: JakeState | null): JakeReply[] {
@@ -135,16 +144,18 @@ export function repliesTo(message: JakeMessage, thread: JakeMessage[], state: Ja
   if (message.about === 'unmapped') return item ? [...(state.account ? [] : ['settings' as const]), ...link] : [];
   if (!message.task_id) return link;
   if (state.account && message.about === 'working') return [];
-  if (message.about === 'working') return state.tasks.some((it) => it.task.id === message.task_id && it.rows?.length) ? [] : state.tasks.some((it) => it.task.id === message.task_id && it.steps.some((step) => step.run_id)) ? ['open-chat'] : [];
+  if (message.about === 'working') return state.tasks.some((it) => it.task.id === message.task_id && it.rows?.length) ? [] : state.tasks.some((it) => it.task.id === message.task_id && stepToOpen(it)) ? ['open-chat'] : [];
   if (thread.findLast((it) => it.task_id === message.task_id)?.id !== message.id) return [];
   const about = state.tasks.find((it) => it.task.id === message.task_id);
   if (!about || about.asked) return [];
   const { status, wait } = about.task;
   if (status === 'drafted') return ['send', 'discard'];
-  if (status === 'waiting' && wait?.reason === 'approval') return about.outbox.some((it) => it.state === 'draft' || it.state === 'failed') ? ['send', 'discard'] : state.account ? [] : ['open-chat'];
+  if (status === 'waiting' && wait?.reason === 'approval') return about.outbox.some((it) => it.state === 'draft' || it.state === 'failed') ? ['send', 'discard'] : state.account || !stepToOpen(about) ? [] : ['open-chat'];
   if (status === 'proposed') {
+    if (about.task.wanted?.refined) return ['start', 'start-mine', 'later'];
     if (message.about === 'review_requested') return item?.event.url ? ['start', 'open-link', 'later'] : ['start', 'later'];
-    return ['start', 'later'];
+    // Only when they turned it on, and without a computer nobody could write it.
+    return state.account || !state.settings.refines ? ['start', 'later'] : ['start', 'refine', 'later'];
   }
   return [];
 }

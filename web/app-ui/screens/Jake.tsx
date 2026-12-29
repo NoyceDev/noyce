@@ -4,7 +4,7 @@ import { sentFrom } from '../ui/touch-keyboard';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  JAKE_CHAT, NOT_APPROVED, askJake, dayName, dueWords, elsewhere, openTasks, outfitOf, repliesTo, rowsOf, taskName, taskWords, useJakeState, useJakeThread,
+  JAKE_CHAT, NOT_APPROVED, askJake, dayName, dueWords, elsewhere, openTasks, outfitOf, repliesTo, rowsOf, stepToOpen, taskName, taskWords, useJakeState, useJakeThread,
   type JakeDraft, type JakeListItem, type JakeMessage, type JakeQuote, type JakeReply, type JakeState, type JakeStep, type JakeTask,
 } from '../data/jake';
 import { WaitingMessages } from './WaitingMessages';
@@ -40,7 +40,7 @@ const TRY = ['What can you do for me?', 'Remind me in 20 minutes to stretch', 'W
 
 // The first is said and shown; the ones with no word are clear from their picture.
 const REPLY: Record<JakeReply, [name: string, icon: string, word?: string]> = {
-  start: ['Start on it', 'forward', 'Start'], later: ['Not now', 'close'], send: ['Send it', 'send', 'Send'], discard: ['Throw it away', 'trash'],
+  start: ['Start on it', 'forward', 'Start'], 'start-mine': ['Use my words and start', 'quote', 'Use my words'], refine: ['Refine first. Jake reads the project and puts it more clearly, and you look at it before anything starts. Uses extra tokens.', 'pencil', 'Refine first'], later: ['Not now', 'close'], send: ['Send it', 'send', 'Send'], discard: ['Throw it away', 'trash'],
   'open-chat': ['Open its chat', 'chats', 'Open'], 'open-link': ['Open', 'external', 'Open'], settings: ['Choose the project', 'folder', 'Project'], again: ['Try again', 'reload'],
 };
 /** A change to the calendar is done, not sent. */
@@ -158,7 +158,7 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
     if (remote && source.connection?.hosts?.some((it) => it.id === remote && it.remoteEnabled)) { source.connection.selectHost?.(remote); onOpenChat(chat); return; }
     onOpenChat(far(at));
   };
-  const openStep = (step: JakeStep) => openAt(step.chat!, step.machine, () => stepChatId(step.step!));
+  const openStep = (step: Pick<JakeStep, 'chat' | 'machine' | 'step'>) => openAt(step.chat!, step.machine, () => stepChatId(step.step!));
   const reply = (kind: JakeReply, id: string, task: JakeTask | undefined) => {
     if (kind === 'again') { const it = messages.find((m) => m.id === id); if (it) void say(it.text, { id, files: it.files, replyTo: it.reply_to }); return; }
     if (kind === 'settings') { onOpenSettings(); return; }
@@ -168,11 +168,15 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
     const chat = told?.chat_id;
     if (!task && !chat) return;
     if (kind === 'open-chat') {
-      const at = chat ?? task?.steps.findLast((it) => it.run_id)?.run_id;
-      if (at) openAt(at, told?.chat_on, (machine) => farChatId(machine, at));
+      if (chat) { openAt(chat, told?.chat_on, (machine) => farChatId(machine, chat)); return; }
+      const step = task && stepToOpen(task, state?.machines);
+      if (step) openStep(step);
       return;
     }
     if (!task) return;
+    // Their own message: it is Jake's next turn, and nothing else runs.
+    if (kind === 'refine') { void say(`Refine ${taskName(task)} before you start it, and show me first.`); return; }
+    if (kind === 'start-mine') { void run(id, 'start', { task: task.task.id, words: 'mine' }); return; }
     const seen = Object.fromEntries(task.outbox.map((it) => [it.id, it.body]));
     void run(id, { start: 'start', later: 'cancel', send: 'approve', discard: 'discard' }[kind], { task: task.task.id, ...(kind === 'send' ? { seen } : {}) });
   };
@@ -212,6 +216,7 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
                 <Bubble key={it.id} source={source} row={row} isNew={Boolean(seen.current && !seen.current.has(it.id))} onReply={(m) => answer(quoteOf(m))} onReact={(id, emoji) => void react(id, emoji)} onStar={(id, on) => void star(id, on)} onJump={(id) => show({ id })} onView={view} onNotice={setNotice}>
                   {it.about === 'working' && task?.rows?.length ? <Steps task={task} onOpen={openStep} /> : null}
                   {drafts.map((d) => <Draft key={d.id} draft={d} />)}
+                  {replies.includes('start-mine') && task ? <Refined task={task.task} /> : null}
                   {(it.waits || (task?.asked && it.task_id && messages.findLast((m) => m.task_id === it.task_id) === it)) && <p className="jake-waits">{it.waits ? 'Waits for his computer' : 'Your answer waits for his computer'}</p>}
                   {it.error && (
                     <div className="jake-failed">
@@ -273,6 +278,14 @@ function Ask({ ask, onAnswer }: { ask: Approval; onAnswer: (yes: boolean) => Pro
       </div>
     </div>
   );
+}
+
+/** How he would put it, said like anything else he says. Their own words are in their message; a ticket's are not, so those are kept at hand. */
+function Refined({ task }: { task: JakeTask['task'] }) {
+  return <>
+    <div className="jake-bubble jake-more"><ReplyMarkdown text={task.wanted?.refined ?? ''} /></div>
+    {!task.wanted?.said && task.body && <details className="jake-card"><summary><Icon name="quote" size={16} /><span className="jake-card-text"><strong>The ticket</strong></span><Icon name="chevronRight" size={14} /></summary><p className="jake-card-body jake-words">{task.body}</p></details>}
+  </>;
 }
 
 /** Something he wrote for others, as an attachment that opens in place. */

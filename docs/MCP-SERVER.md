@@ -114,7 +114,9 @@ The server exposes the Noyce tools below, plus one typed tool for each connected
   He takes 20 notes an hour. Needs the running daemon.
 - `noyce_jake`: Only in the chat that speaks as Jake: his tasks and drafts, the user's lists,
   reminders and timers, reading a file or picture the user sent him, and reacting to a message. It
-  cannot approve or send anything.
+  cannot approve or send anything, and work it puts in clearer words (`refine`) waits until the user
+  has looked at it. Before that it is shown the project: its agent rules, what is remembered, the
+  files and lines that fit, and the newest commits.
 - `noyce_steps`: Only in the chat that speaks as Jake: a task for several agents or computers, one
   after the other. `start` takes the `project` or `ticket`, `what` the user said, a short `title` and the `steps`; each
   step has its own words (`what`), whether it may edit (`changes`) and, when the user named them, the

@@ -62,6 +62,7 @@ use copies::*;
 pub(crate) use copies::{chat_copies, copies_holding};
 use device::*;
 use doctor::*;
+pub(crate) use files::git_output;
 pub use files::*;
 pub use handoff::*;
 pub use models::*;

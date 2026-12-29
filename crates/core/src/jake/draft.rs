@@ -151,6 +151,7 @@ mod tests {
             body: "It crashes on empty rows.".into(),
             url: Some("https://linear.app/acme/issue/NOY-42".into()),
             said: String::new(),
+            refined: String::new(),
         }
     }
 

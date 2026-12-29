@@ -692,6 +692,174 @@ fn every_command_of_the_app_is_his_or_kept_for_the_person() {
     );
 }
 
+/// He told the person to approve a task that another version of Noyce had stopped.
+#[tokio::test]
+async fn he_reads_why_a_task_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = home(&dir);
+    let apis = Apis::live();
+    let args =
+        json!({"op":"start","title":"Fix the export","project":"shop","what":"Fix the export"});
+    let said = work(&db, &args, &apis).await.unwrap();
+    assert!(
+        said.starts_with("Queued: ") && !said.contains("Started"),
+        "{said}"
+    );
+    let task = db.lock().await.jake_tasks(false).unwrap().remove(0);
+    let why = "LAPTOP has another version of Noyce. Update both.";
+    super::engine::ask(&db, &task, why).await.unwrap();
+    for args in [
+        json!({"op":"status"}),
+        json!({"op":"task","task":task.ticket_key}),
+    ] {
+        let said = work(&db, &args, &apis).await.unwrap();
+        assert!(said.contains(why), "{said}");
+        assert!(!said.contains("approval"), "{said}");
+    }
+}
+
+/// Asked to put work more clearly, he writes his wording beside theirs, and it waits for them.
+#[tokio::test]
+async fn refined_work_waits_until_the_person_has_looked() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = home(&dir);
+    let apis = Apis::live();
+    let tool = async |args: Value| work(&db, &args, &apis).await;
+    let task = async |id: &str| db.lock().await.jake_task(id).unwrap().unwrap();
+    let theirs = "Fix the export, leave the API alone";
+    let mine = "The export must not crash on empty rows. The API stays as it is.";
+    let shop = dir.path().join("shop");
+    std::fs::write(shop.join("AGENTS.md"), "Money is kept in cents.").unwrap();
+    std::fs::write(shop.join("export.rs"), "fn export_rows() {}\n").unwrap();
+    std::fs::write(shop.join(".env"), "EXPORT_KEY=hush\n").unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["add", "-f", "."],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "First export",
+        ],
+    ] {
+        let git = std::process::Command::new("git")
+            .current_dir(&shop)
+            .args(args)
+            .status();
+        assert!(git.unwrap().success());
+    }
+    // He cannot word it before he has the project in view.
+    let new = json!({"op":"refine","project":"shop","title":"Fix the export","what":theirs,
+        "agent":"codex","text":mine});
+    let seen = tool(new.clone()).await.unwrap();
+    assert!(seen.starts_with("Nothing is saved yet"), "{seen}");
+    for there in [
+        "Money is kept in cents.",
+        "export.rs",
+        "1:fn export_rows() {}",
+        "First export",
+    ] {
+        assert!(seen.contains(there), "{there}: {seen}");
+    }
+    assert!(!seen.contains("hush") && !seen.contains(".env"), "{seen}");
+    assert!(db.lock().await.jake_tasks(false).unwrap().is_empty());
+    let said = tool(new).await.unwrap();
+    assert!(said.starts_with("Not started"), "{said}");
+    let id = db.lock().await.jake_tasks(false).unwrap().remove(0).id;
+    let was = task(&id).await;
+    let wanted = was.wanted.clone().unwrap();
+    assert_eq!(was.status, TaskStatus::Proposed);
+    assert_eq!(wanted.said.as_deref(), Some(theirs));
+    assert_eq!(wanted.refined.as_deref(), Some(mine));
+    assert_eq!(wanted.agent.as_deref(), Some("codex"));
+    let news = db.lock().await.jake_brief_items(false).unwrap();
+    assert!(
+        news.iter().any(|it| it.task_id.as_ref() == Some(&id)
+            && it.kind == noyce_core::jake::BriefKind::Refined)
+    );
+
+    // Only the wording can change, and he cannot start it in the same turn.
+    let key = was.ticket_key.clone();
+    let other = json!({"op":"refine","task":key,"text":"x","agent":"claude"});
+    assert!(tool(other).await.is_err());
+    for start in [
+        json!({"op":"start","task":key}),
+        json!({"op":"start","task":key,"what":"x"}),
+    ] {
+        assert!(tool(start).await.unwrap_err().starts_with("Not started"));
+    }
+    // Nor does what a chat leaves for him count as their answer.
+    let now = Utc::now() + chrono::Duration::seconds(1);
+    let note = db.lock().await.jake_add_own("n1", "chat", "Start it.", now);
+    note.unwrap();
+    assert!(tool(json!({"op":"start","task":key})).await.is_err());
+    assert_eq!(task(&id).await, was);
+
+    // Their own words: his are gone.
+    crate::remote::dispatch_with_origin(
+        &db,
+        json!({"type":"jake","op":"start","task":key,"words":"mine"}),
+        crate::remote::CommandOrigin::Local,
+    )
+    .await;
+    let on = task(&id).await;
+    assert_eq!(on.status, TaskStatus::Queued);
+    let wanted = on.wanted.unwrap();
+    assert_eq!(
+        (wanted.said.as_deref(), wanted.refined),
+        (Some(theirs), None)
+    );
+    assert_eq!(wanted.agent.as_deref(), Some("codex"));
+    // What is under way is not worded again.
+    let late = json!({"op":"refine","task":key,"text":mine});
+    assert!(tool(late).await.is_err());
+
+    // With the setting on, new work waits until they were asked and have answered. Each is asked
+    // for on its own, and a note of a chat is no answer.
+    let mut settings = db.lock().await.jake_settings().unwrap();
+    settings.refines = true;
+    db.lock().await.jake_set_settings(&settings).unwrap();
+    let tasks = async || db.lock().await.jake_tasks(false).unwrap().len();
+    let before = tasks().await;
+    for (n, title) in ["Faster search", "Darker theme"].iter().enumerate() {
+        let new = json!({"op":"start","project":"shop","title":title,"what":title});
+        let said = tool(new.clone()).await.unwrap();
+        assert!(
+            said.starts_with("Not started. They want to be asked"),
+            "{said}"
+        );
+        let at = Utc::now();
+        let guard = db.lock().await;
+        guard
+            .jake_add_own(&format!("note{n}"), "chat", "Yes.", at)
+            .unwrap();
+        drop(guard);
+        let said = tool(new.clone()).await.unwrap();
+        assert!(said.starts_with("Not started"), "{said}");
+        assert_eq!(tasks().await, before + n);
+        let guard = db.lock().await;
+        guard
+            .jake_add_message(&format!("no{n}"), "No, just start.", Utc::now())
+            .unwrap();
+        drop(guard);
+        let said = tool(new).await.unwrap();
+        assert!(said.starts_with("Queued"), "{said}");
+    }
+    // On a schedule nobody is there to answer.
+    let guard = db.lock().await;
+    let at = Utc::now() + chrono::Duration::seconds(1);
+    guard
+        .jake_add_own("due", noyce_core::jake::DUE, "Tidy up", at)
+        .unwrap();
+    drop(guard);
+    let new = json!({"op":"start","project":"shop","title":"Tidy up","what":"Tidy up"});
+    let said = tool(new).await.unwrap();
+    assert!(said.starts_with("Queued"), "{said}");
+}
+
 #[tokio::test]
 async fn only_jake_works_for_the_person() {
     let dir = tempfile::tempdir().unwrap();
@@ -942,7 +1110,7 @@ async fn work_starts_from_a_ticket_or_from_words() {
     there["what"] = json!("Leave the API alone.");
     let said = start(there.clone()).await.unwrap();
     assert!(
-        said.contains("NOY-51: Dates are a day off (queued)"),
+        said.contains("NOY-51: Dates are a day off (queued; no agent is on it yet)"),
         "{said}"
     );
     assert!(said.contains("off or paused"));
