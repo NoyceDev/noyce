@@ -35,6 +35,12 @@ body{margin:0;min-height:100vh;box-sizing:border-box;padding:60px 24px 24px;disp
 svg{width:48px;height:48px;flex:none}h1{margin:0;font-size:20px;font-weight:600}p{margin:0;max-width:52ch;color:${quiet}}h1+p,p+p{margin-top:8px}
 nav{display:flex;flex-wrap:wrap;justify-content:center;gap:8px}a{padding:7px 14px;border:1px solid ${quiet};border-radius:8px;color:inherit;text-decoration:none;cursor:default}
 a.main{border-color:${button};background:${button};color:${dark ? '#0a0d02' : '#ddf686'}}a:focus-visible{outline:2px solid ${text};outline-offset:2px}
+@media(prefers-reduced-motion:no-preference){
+  body>div,body>p,nav{animation:start-in 260ms cubic-bezier(.2,.8,.2,1)}
+  a{transition:scale 120ms ease-out}
+  a:active{scale:.93}
+}
+@keyframes start-in{from{opacity:.3;translate:0 14px}}
 </style></head><body><header></header>
 <svg viewBox="0 0 256 256" aria-hidden="true"><path fill="${button}" d="M72 24H115.81L160.48 146.74A8 8 0 0 0 176 144V24H184A48 48 0 0 1 232 72V184A48 48 0 0 1 184 232H140.19L95.52 109.26A8 8 0 0 0 80 112V232H72A48 48 0 0 1 24 184V72A48 48 0 0 1 72 24Z"/></svg>
 ${body}</body></html>`)}`;

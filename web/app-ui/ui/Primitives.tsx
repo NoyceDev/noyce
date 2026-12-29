@@ -15,14 +15,14 @@ export function StatusBadge({ tone = 'neutral', children, title }: { tone?: Badg
  * Say which it is: nothing yet, nothing matches, or not available here. A read that failed is
  * never this: that is LoadError (Skeleton.tsx).
  */
-export function EmptyState({ title, reason, action, icon, size = 'block' }: { title: ReactNode; reason?: ReactNode; action?: ReactNode; /** Only with `fill`. */ icon?: ReactNode; size?: 'fill' | 'block' | 'inline' }) {
+export function EmptyState({ title, reason, action, icon, size = 'block' }: { title: ReactNode; reason?: ReactNode; action?: ReactNode; icon?: ReactNode; size?: 'fill' | 'block' | 'inline' }) {
   if (size === 'inline') return <p className="empty-state" data-size="inline">{title}{reason ? <> {reason}</> : null}{action ? <> {action}</> : null}</p>;
   return (
     <div className="empty-state" data-size={size} role="status">
-      {icon}
+      {icon ? <div className="state-icon" aria-hidden="true">{icon}</div> : null}
       <p className="empty-title">{title}</p>
-      {reason ? <p>{reason}</p> : null}
-      {action}
+      {reason ? <p className="empty-desc">{reason}</p> : null}
+      {action ? <div className="state-actions">{action}</div> : null}
     </div>
   );
 }

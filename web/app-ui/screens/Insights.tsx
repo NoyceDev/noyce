@@ -4,6 +4,7 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { heatSlice, type Span } from '../ui/heat';
 import type { Cost, Insights as Data, InsightsComputer, ProviderLimits, Range, Source } from '../data/source';
 import { ago, compact, costTotal, money, unpricedNote, usedTone, when } from '../ui/format';
+import { Icon } from '../ui/Icon';
 import { Segmented } from './Settings';
 import { Select, SelectOption } from '../ui/Select';
 import { LoadingState, SkInsights, SkLimits } from '../ui/Skeleton';
@@ -126,19 +127,47 @@ export function Insights({ source, limits, limitsError, onRetryLimits, onOpenLim
 
   return (
     <main className="panel page" aria-labelledby="insights-title">
-      <div className="page-inner insights-page">
-        <div className="page-head">
+      <div className="op-page insights-page">
+        <header className="op-toolbar">
           <h1 id="insights-title">Insights</h1>
+          <div className="op-seg" role="group" aria-label="Period">
+            {RANGES.map(([id, label]) => (
+              <button key={id} type="button" className="op-seg-btn" aria-pressed={range === id} onClick={() => setRange(id)}>{label}</button>
+            ))}
+          </div>
+          <span className="op-toolbar-spacer" />
           {computers.length > 1 && (
             <Select aria-label="Computer" value={computer} onValueChange={setComputer}>
               <SelectOption value="">All computers</SelectOption>
               {computers.map((it) => <SelectOption key={it.id} value={it.id}>{it.name}</SelectOption>)}
             </Select>
           )}
-          <Segmented label="Period" value={range} options={RANGES} onChange={setRange} />
-        </div>
-        <div className="insights-grid">
-        <div className="insights-main">
+          <button type="button" className="btn sm outline icon-only" aria-label="Refresh insights" title="Refresh" onClick={() => setReload((n) => n + 1)}><Icon name="refresh" size={14} /></button>
+        </header>
+
+        {data && (used || ever) && (
+          <section className="op-spec aligned-360" aria-label="Usage summary">
+            <div className="op-spec-cell">
+              <span className="op-spec-label">API value ({RANGE_TEXT[range]})</span>
+              <span className="op-spec-val">{data.costUsd == null ? 'Unknown' : <Spend cost={data} />}</span>
+            </div>
+            <div className="op-spec-cell">
+              <span className="op-spec-label">Total tokens</span>
+              <span className="op-spec-val">{compact(data.tokens)}</span>
+            </div>
+            <div className="op-spec-cell">
+              <span className="op-spec-label">Cache savings</span>
+              <span className="op-spec-val">{data.cacheSavedUsd > 0 ? money(data.cacheSavedUsd, 'estimated') : '-'}</span>
+            </div>
+            <div className="op-spec-cell">
+              <span className="op-spec-label">Active days</span>
+              <span className="op-spec-val">{data.activeDays} <span className="op-spec-sub">{data.streak} day streak</span></span>
+            </div>
+          </section>
+        )}
+
+        <div className="op-auto-split">
+        <div className="op-auto-left" style={{ padding: '20px 24px', gap: 20 }}>
         <LoadingState
           loading={!data}
           error={error}
@@ -147,23 +176,15 @@ export function Insights({ source, limits, limitsError, onRetryLimits, onOpenLim
           onRetry={() => setReload((n) => n + 1)}
           skeleton={<SkInsights />}
         />
-        {data && !used && <EmptyState title={ever ? 'No usage in this period' : 'No usage yet'} reason={ever ? 'Choose a longer period to see earlier work.' : 'Tokens, cost and activity show here after an agent answers in a chat.'}
+        {data && !used && <EmptyState size="fill" icon={<Icon name="insights" size={22} />} title={ever ? 'No usage in this period' : 'No usage yet'} reason={ever ? 'Choose a longer period to see earlier work.' : 'Tokens, cost and activity show here after an agent answers in a chat.'}
           action={ever ? undefined : <a className="btn primary" href="#/home">New chat</a>} />}
         {data && (used || ever) && (
           <>
-            {used && <p className="summary">
-              {RANGE_TEXT[range]} your agents used <b>{compact(data.tokens)} tokens</b>
-              {data.costUsd == null
-                ? <>. Their cost is not known, because none of it has a known price</>
-                : <>, worth <b><Spend cost={data} /></b> at API prices</>}
-              {data.cacheSavedUsd > 0 && <>. Caching saved another <b>{money(data.cacheSavedUsd, 'estimated')}</b></>}.
-            </p>}
-
             <Silent computers={computers.filter((it) => !computer || it.id === computer)} />
 
             {data.days.length > 0 && (
               <section aria-label="Activity" className="heat-wrap">
-                <div className="heat-head"><h2>Activity</h2><Segmented label="Activity span" value={span} options={SPANS} onChange={setSpan} /></div>
+                <div className="heat-head"><h2 className="op-spec-label" style={{ margin: 0 }}>Activity</h2><Segmented label="Activity span" value={span} options={SPANS} onChange={setSpan} /></div>
                 <div className="heat-scroll" tabIndex={0} role="region" aria-label="Activity heatmap">
                 <div className="heat-frame" style={{ ['--weeks' as string]: Math.ceil(shown.length / 7) }}>
                   <div className="heat-months" aria-hidden="true">
@@ -180,28 +201,28 @@ export function Insights({ source, limits, limitsError, onRetryLimits, onOpenLim
             )}
 
             {used && <section aria-label="By agent">
-              <h2>By agent</h2>
+              <h2 className="op-spec-label" style={{ margin: '0 0 10px' }}>By agent</h2>
               <div className="table-scroll" tabIndex={0}>
               <table className="table">
                 <thead><tr><th scope="col">Agent</th><th scope="col">Spend at API prices</th><th scope="col">Your plan</th><th scope="col">Value</th></tr></thead>
                 <tbody>
                   {data.agents.map((a) => (
-                    <tr key={a.name}><td>{a.name}</td><td><Spend cost={a} /></td><td>{a.planUsd ? `$${Math.round(a.planUsd)}/mo` : 'Not set'}</td><td>{a.multiplier ? `${a.multiplier < 10 ? a.multiplier.toFixed(1) : Math.round(a.multiplier)}x your plan` : '-'}</td></tr>
+                    <tr key={a.name}><td>{a.name}</td><td className="op-num"><Spend cost={a} /></td><td className="op-num">{a.planUsd ? `$${Math.round(a.planUsd)}/mo` : 'Not set'}</td><td className="op-num">{a.multiplier ? `${a.multiplier < 10 ? a.multiplier.toFixed(1) : Math.round(a.multiplier)}x your plan` : '-'}</td></tr>
                   ))}
                 </tbody>
               </table>
               </div>
-              <p className="faint small">Plan is the monthly price you set, whatever period is shown. Value compares API prices with the share of your plan for that period. Set your plan prices in Settings, Advanced.</p>
+              <p className="faint small" style={{ marginTop: 8 }}>Plan is the monthly price you set, whatever period is shown. Set your plan prices in Settings, Advanced.</p>
             </section>}
 
             {data.projects.length > 0 && (
               <section aria-label="Projects">
-                <h2>Projects</h2>
+                <h2 className="op-spec-label" style={{ margin: '0 0 10px' }}>Projects</h2>
                 <div className="table-scroll" tabIndex={0}>
                 <table className="table">
                   <thead><tr><th scope="col">Project</th><th scope="col">Chats</th><th scope="col">Tokens</th><th scope="col">Spend</th></tr></thead>
                   <tbody>
-                    {data.projects.map((p) => <tr key={p.name}><td>{p.name}</td><td>{p.chats}</td><td>{compact(p.tokens)}</td><td><Spend cost={p} /></td></tr>)}
+                    {data.projects.map((p) => <tr key={p.name}><td>{p.name}</td><td className="op-num">{p.chats}</td><td className="op-num">{compact(p.tokens)}</td><td className="op-num"><Spend cost={p} /></td></tr>)}
                   </tbody>
                 </table>
                 </div>
@@ -210,7 +231,9 @@ export function Insights({ source, limits, limitsError, onRetryLimits, onOpenLim
           </>
         )}
         </div>
-        <Limits limits={limits} error={limitsError} onRetry={onRetryLimits} onOpenLimitsSettings={onOpenLimitsSettings}>{source.desktop && <SpendingRules api={source.desktop} />}</Limits>
+        <div className="op-inspector">
+          <Limits limits={limits} error={limitsError} onRetry={onRetryLimits} onOpenLimitsSettings={onOpenLimitsSettings}>{source.desktop && <SpendingRules api={source.desktop} />}</Limits>
+        </div>
         </div>
       </div>
     </main>

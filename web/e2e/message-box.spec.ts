@@ -3,7 +3,7 @@
 // suggested messages, the "/" menu and Find in chat, which use keys there too.
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { Page } from '@playwright/test';
+import { test as componentTest, type Page } from '@playwright/test';
 import { componentFixture } from './component-fixture';
 import { startDaemon, type Daemon } from './daemon';
 import { AxeBuilder, expect, setTheme, test } from './fixtures';
@@ -184,11 +184,11 @@ test.describe('in a chat', () => {
   });
 });
 
-test.describe('in the new-chat box, and on a phone', () => {
+componentTest.describe('in the new-chat box, and on a phone', () => {
   let fixture: Awaited<ReturnType<typeof componentFixture>>;
-  test.beforeAll(async () => { fixture = await componentFixture('fixtures/composer.tsx'); });
-  test.afterAll(async () => { await fixture?.dispose(); });
-  test.beforeEach(async ({ page }) => {
+  componentTest.beforeAll(async () => { fixture = await componentFixture('fixtures/composer.tsx'); });
+  componentTest.afterAll(async () => { await fixture?.dispose(); });
+  componentTest.beforeEach(async ({ page }) => {
     await page.route('http://composer.test/**', (route) => {
       const pathname = new URL(route.request().url()).pathname;
       if (pathname === '/fixture.js') return route.fulfill({ path: fixture.script, contentType: 'text/javascript' });
@@ -197,7 +197,7 @@ test.describe('in the new-chat box, and on a phone', () => {
     });
   });
 
-  test('brings back what was sent from it, with its picture after a reload', async ({ page }) => {
+  componentTest('brings back what was sent from it, with its picture after a reload', async ({ page }) => {
     await page.goto('http://composer.test/?started=1');
     await box(page).fill('Start the work');
     await page.keyboard.press('Enter');
@@ -212,7 +212,7 @@ test.describe('in the new-chat box, and on a phone', () => {
     await expect(chips(page)).toHaveCount(0);
   });
 
-  test('a recalled message that was not sent is back, with what was half-written still behind it', async ({ page }) => {
+  componentTest('a recalled message that was not sent is back, with what was half-written still behind it', async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('noyce-sent:', JSON.stringify([{ text: 'old one', at: 1 }])));
     await page.goto('http://composer.test/?failSend=1');
     await box(page).fill('half');
@@ -228,10 +228,32 @@ test.describe('in the new-chat box, and on a phone', () => {
     await expect(box(page)).toHaveValue('half');
   });
 
+  componentTest('locks launch controls until the request finishes and restores a failed draft', async ({ page }) => {
+    await page.goto('http://composer.test/?holdSend=1');
+    const message = page.getByRole('textbox', { name: 'Message' });
+    await message.fill('Start once');
+    await message.press('Enter');
+    await expect(message).toBeDisabled();
+    await expect(page.getByRole('status').filter({ hasText: 'Starting the agent...' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Attach files' })).toBeDisabled();
+    await page.keyboard.press('Enter');
+    const output = await page.evaluate(() => {
+      const fixture = window as unknown as { fixtureSends: unknown[]; fixtureFinishSend: () => void };
+      fixture.fixtureFinishSend();
+      return fixture.fixtureSends.length;
+    });
+    expect(output).toBe(1);
+    await expect(message).toBeEnabled();
+    await expect(page.getByText('Starting the agent...')).toHaveCount(0);
+    await expect(message).toBeFocused();
+    await expect(message).toHaveValue('Start once');
+    await expect(page.getByRole('button', { name: 'Attach files' })).toBeVisible();
+  });
+
   for (const width of [320, 390]) {
-    test.describe(`${width}px phone`, () => {
-      test.use({ viewport: { width, height: 700 }, hasTouch: true, isMobile: true });
-      test('the pasted file fits, its buttons are a finger wide, and axe passes in both themes', async ({ page }) => {
+    componentTest.describe(`${width}px phone`, () => {
+      componentTest.use({ viewport: { width, height: 700 }, hasTouch: true, isMobile: true });
+      componentTest('the pasted file fits, its buttons are a finger wide, and axe passes in both themes', async ({ page }) => {
         await page.goto('http://composer.test/?phone=1');
         await box(page).click();
         await paste(page, BIG);

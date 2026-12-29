@@ -11,7 +11,6 @@ import { useDataChanged } from '../data/changes';
 import { Confirm } from '../ui/Confirm';
 import { Icon } from '../ui/Icon';
 import { Select, SelectOption } from '../ui/Select';
-import { SectionHelp } from '../ui/SectionHelp';
 import { LoadError, SkRows } from '../ui/Skeleton';
 import { useRefreshOnReturn, useTransientNotice } from '../ui/live';
 import {
@@ -355,33 +354,51 @@ export function WorkersPane({ source, chat, position, layoutControl, onClose, on
   const states = [...activeSingles.map((w) => w.state), ...steered.flatMap((p) => p.workers.map((w) => w.status))];
   const several = states.filter((s) => ['starting', 'running', 'stalled', 'pausing', 'paused'].includes(s)).length > 1;
   const nothing = !loading && activeSingles.length === 0 && activePlans.length === 0 && archivedSingles.length === 0 && archivedPlans.length === 0;
+  const runningCount = states.filter((s) => ['starting', 'running'].includes(s)).length;
+  const needsCount = workersNeedsUserCount(activeSingles, activePlans);
+  const totalCount = activeSingles.length + activePlans.reduce((n, p) => n + p.workers.length, 0);
+
   return (
     <section className="panel wk-pane" data-pane="workers" style={position} aria-label="Workers">
       <header className="diff-head">
         {layoutControl}
         <span className="grow ellipsis"><b>Workers</b> <span className="faint">{chat.project}</span></span>
+        {!composing && several && <PauseButtons states={states} target={{}} name="" busy={busy} onControl={control} />}
+        {!composing && <button type="button" className="btn sm primary" onClick={() => { setComposing(true); setNote(''); }}><Icon name="plus" size={14} />New plan</button>}
         <button type="button" className="icon-btn" aria-label="Refresh workers" title="Read the workers again" onClick={() => void reload()}><Icon name="refresh" size={16} /></button>
         <button type="button" className="icon-btn" aria-label="Close Workers" title="Close. Workers keep running." onClick={onClose}><Icon name="close" size={16} /></button>
       </header>
+      <div className="wk-spec" aria-label="Workers summary">
+        <div className="op-spec-cell"><span className="op-spec-label">Running</span><span className="op-spec-val">{runningCount} <span className="op-spec-sub">of {totalCount}</span></span></div>
+        <div className="op-spec-cell"><span className="op-spec-label">Needs you</span><span className={`op-spec-val${needsCount > 0 ? ' warn' : ''}`}>{needsCount}</span></div>
+        <div className="op-spec-cell"><span className="op-spec-label">Plans</span><span className="op-spec-val">{activePlans.length}</span></div>
+        <div className="op-spec-cell" style={{ justifyContent: 'center' }}>
+          <span className="op-spec-label" id="wk-auto-label">Auto-merge</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 2 }}>
+            <button type="button" role="switch" aria-checked={autoMerge} aria-labelledby="wk-auto-label" title="Open and merge pull requests automatically when checks pass" className="switch" onClick={() => toggleAuto(!autoMerge)}><span /></button>
+            <span className="op-spec-sub">{autoMerge ? 'On' : 'Off'}</span>
+          </div>
+        </div>
+      </div>
       <div className="wk-pane-body">
-        <SectionHelp doc="workers" topic="Workers">
-          Hand parts of a job to other agents. Each worker runs in its own worktree; Noyce starts the next ones as earlier ones finish.
-        </SectionHelp>
-        {composing
-          ? <PlanForm source={source} chat={chat} agents={agents} models={models} onCancel={() => setComposing(false)}
-              onStarted={(text, plan) => {
-                setComposing(false);
-                if (plan) data.setPlans((list) => [...list.filter((p) => p.id !== plan.id), plan]);
-                report(true, text);
-              }} />
-          : <div className="wk-actions"><button type="button" className="btn primary" onClick={() => { setComposing(true); setNote(''); }}><Icon name="plus" size={15} />New plan</button>
-            {several && <PauseButtons states={states} target={{}} name="" busy={busy} onControl={control} />}</div>}
-        {note && <p className="error" role="alert">{note}</p>}
+        {composing && (
+          <PlanForm source={source} chat={chat} agents={agents} models={models} onCancel={() => setComposing(false)}
+            onStarted={(text, plan) => {
+              setComposing(false);
+              if (plan) data.setPlans((list) => [...list.filter((p) => p.id !== plan.id), plan]);
+              report(true, text);
+            }} />
+        )}
+        {note && <div className="op-attention-bar" role="alert" style={{ margin: '0 calc(var(--s3) * -1)' }}><span className="op-attention-msg">{note}</span></div>}
         <Toast of={toast} />
         {failed && !stale && <LoadError what="workers" reason={failed} recovery="Noyce keeps workers on your computer. Check that it is running, then retry." onRetry={() => void reload()} compact />}
-        {stale && <p className="wk-hint" role="status">This list may be out of date: Noyce could not reach your computer. It tries again every few seconds.</p>}
+        {stale && <div className="op-attention-bar" role="status" style={{ margin: '0 calc(var(--s3) * -1)' }}><span className="op-status warn"><span className="op-dot" aria-hidden="true" /></span><span className="op-attention-msg">List may be out of date. Retrying automatically.</span></div>}
         {loading && <SkRows n={3} />}
-        {nothing && !failed && !composing && <EmptyState size="inline" title="No workers yet." reason="Choose New plan to hand off the first task." />}
+        {nothing && !failed && !composing && (
+          <EmptyState size="fill" icon={<Icon name="branch" size={20} />} title="No workers in this chat"
+            reason="Split a larger job into parallel agents. Each worker runs in its own Git worktree and opens a PR when checks pass."
+            action={<button type="button" className="btn sm primary" onClick={() => { setComposing(true); setNote(''); }}><Icon name="plus" size={14} />New plan</button>} />
+        )}
 
         {activePlans.map((plan) => (
           <PlanCard key={plan.id} plan={plan} busy={busy} onOpenChat={onOpenChat} onRun={() => actOnPlan(plan, 'run')} onCancel={() => actOnPlan(plan, 'cancel')} onRetry={(w) => actOnPlan(plan, 'run', w)} onCleanup={() => requestPlanCleanup(plan)}
@@ -390,8 +407,7 @@ export function WorkersPane({ source, chat, position, layoutControl, onClose, on
 
         {activeSingles.length > 0 && (
           <div className="wk-group" role="group" aria-labelledby="wk-singles">
-            <h3 id="wk-singles" className="wk-group-title">One-task workers</h3>
-            <p className="wk-hint">When one finishes, Noyce runs your project checks. Then open its pull request and merge it here, or let Noyce do both with the switch below.</p>
+            <h3 id="wk-singles" className="op-spec-label" style={{ margin: '4px 0 6px' }}>One-task workers</h3>
             {[...activeSingles].reverse().map((w) => <WorkerCard key={w.id} worker={w} now={now} busy={busy} onOpenChat={() => onOpenChat(w.session_id)} onAct={(a) => actOnWorker(w, a)} onMessage={message} onControl={control} />)}
           </div>
         )}
@@ -406,16 +422,6 @@ export function WorkersPane({ source, chat, position, layoutControl, onClose, on
             ))}
             {[...archivedSingles].reverse().map((w) => <WorkerCard key={w.id} worker={w} now={now} busy={busy} onOpenChat={() => onOpenChat(w.session_id)} onAct={(a) => actOnWorker(w, a)} />)}
           </details>
-        )}
-
-        {(activeSingles.length > 0 || steered.length > 0 || composing) && (
-          <div className="wk-auto">
-            <button type="button" role="switch" aria-checked={autoMerge} aria-labelledby="wk-auto-label" aria-describedby="wk-auto-desc" className="switch" onClick={() => toggleAuto(!autoMerge)}><span /></button>
-            <div>
-              <div id="wk-auto-label">Open and merge pull requests automatically</div>
-              <p id="wk-auto-desc" className="wk-hint">When a worker from this chat finishes and its checks pass, Noyce opens a pull request and merges it into the base branch. This holds for one-task workers and for each worker of a plan. If no check command runs, it stops at the open pull request.</p>
-            </div>
-          </div>
         )}
       </div>
       {cleanupPrompt && (

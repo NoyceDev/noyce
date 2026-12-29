@@ -38,6 +38,7 @@ pub(super) async fn switch_session_handler(
         Err(error) => return Ok(handoff_error_response(error)),
     };
     let after_turn = prepared.after_turn;
+    let needs_handoff = prepared.needs_handoff();
     let record = match crate::execute_switch(prepared).await {
         Ok(value) => value,
         Err(error) => return Ok(handoff_error_response(error)),
@@ -45,7 +46,7 @@ pub(super) async fn switch_session_handler(
     crate::remote::persist_model_change(&state.db, &id, &record)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    if !payload.pending.is_empty() {
+    if needs_handoff && !payload.pending.is_empty() {
         state
             .db
             .lock()
@@ -166,38 +167,22 @@ pub(crate) async fn prepare_handoff_summary(
             });
         }
         let native = crate::remote::active_conversation_id(&guard, id, &sessions, &hosted)?;
-        let is_same_agent = matches!(target_agent, "codex" | "claude-code" | "antigravity")
-            && target_model != "@default"
-            && current
-                .map(|r| r.agent.as_str())
-                .or_else(|| {
-                    guard
-                        .get_session_focus_target(&native)
-                        .ok()
-                        .flatten()
-                        .map(|t| t.agent)
-                        .as_deref()
-                        .map(|_| "")
-                })
-                .is_some()
-            && outgoing_agent_for_session(&guard, id, &native, current)
-                .as_deref()
-                .and_then(|a| crate::agent_for_model("@default", Some(a)))
-                == Some(target_agent);
+        let outgoing = outgoing_agent_for_session(&guard, id, &native, current).unwrap_or_default();
+        let is_same_agent =
+            crate::agent_for_model("@default", Some(&outgoing)) == Some(target_agent);
         let mode = guard.get_handoff_summary_mode().unwrap_or_default();
         if is_same_agent {
             return Ok(json!({
                 "needs_question": false,
                 "trimmed": false,
                 "mode": mode.as_str(),
-                "outgoing_agent": outgoing_agent_for_session(&guard, id, &native, current).unwrap_or_default(),
+                "outgoing_agent": outgoing,
                 "outgoing_agent_name": "",
                 "ai_available": false,
                 "ai_unavailable_reason": Value::Null,
                 "noyce_summary": ""
             }));
         }
-        let outgoing = outgoing_agent_for_session(&guard, id, &native, current).unwrap_or_default();
         let mut handoff = Handoff::read(&guard, id, &hosted, target_agent)?;
         // The dialog shows a fresh brief, not what was prepared for an earlier switch.
         handoff.pending = noyce_store::PendingHandoff::default();

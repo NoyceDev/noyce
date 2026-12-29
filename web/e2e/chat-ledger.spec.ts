@@ -141,8 +141,13 @@ test('nothing cuts off or covers the menu of marks', async ({ page, openApp }, t
 });
 
 test('a chat that was handed over says so, with the brief it was given', async ({ page, openApp }) => {
+  const at = '2020-01-01T00:00:00Z';
+  await page.route(/\/api\/v1\/sessions\/[^/]+\/chat\?/, (route) => route.fulfill({ json: [
+    { event_id: 'handoff-prompt', role: 'user', content: 'Continue the work', created_at: at, tool_name: null },
+    { event_id: 'later-prompt', role: 'user', content: 'Review the changes', created_at: '2020-01-01T00:10:00Z', tool_name: null },
+  ] }));
   await page.route('**/api/v1/command', (route) => route.request().postDataJSON().type === 'chat_handoff'
-    ? route.fulfill({ json: { type: 'chat_handoff', handoff: { from: 'Claude Code', to: 'Codex', at: '2020-01-01T00:00:00Z', tasks: 2, requests: 1, files: 0, approx_tokens: 900, brief: 'BRIEF TEXT' } } })
+    ? route.fulfill({ json: { type: 'chat_handoff', handoff: { from: 'Claude Code', to: 'Codex', at, tasks: 2, requests: 1, files: 0, approx_tokens: 900, brief: 'BRIEF TEXT' } } })
     : route.fallback());
   await openApp();
   await page.locator('.chat-row').first().click();

@@ -19,6 +19,7 @@ let modelFailure = false;
 const params = new URLSearchParams(location.search);
 const requests: unknown[] = [];
 const sends: unknown[] = [];
+let finishSend: (() => void) | undefined;
 const source = {
   kind: 'account', connection,
   models: async () => {
@@ -40,7 +41,7 @@ const source = {
   },
 } as unknown as Source;
 
-Object.assign(window, { fixtureRequests: requests, fixtureSends: sends, fixtureConnection: (state: Connection['state'], desktopId = 'one', failModels = false) => {
+Object.assign(window, { fixtureRequests: requests, fixtureSends: sends, fixtureFinishSend: () => finishSend?.(), fixtureConnection: (state: Connection['state'], desktopId = 'one', failModels = false) => {
   connection.state = state;
   connection.desktopId = desktopId;
   modelFailure = failModels;
@@ -55,6 +56,11 @@ function Fixture() {
     planModeControl={params.has('phone') ? <button className="btn plan-toggle" aria-label="Plan mode"><span>Plan mode</span></button> : undefined}
     sessionId={params.has('compact') ? 'chat-a8' : undefined} running={params.has('running')}
     onAgent={(agent, model) => { setAgent(agent); setModel(model); }} effortOnLaunch
-    placeholder="Write a message" onSend={async (text, { effort, files }) => { sends.push({ agent, model, text, effort, ...(files.length ? { files: files.map((f) => f.name) } : {}) }); if (params.has('failSend')) { await new Promise((r) => setTimeout(r, 100)); return false; } return params.has('started') ? { chat: 'chat-new', body: `${text}\n\nAttached files:\n- /n/attachments/chat-new/0123456789ab-shot.png` } : true; }} onPreviewFile={() => {}} />;
+    placeholder="Write a message" onSend={async (text, { effort, files }) => {
+      sends.push({ agent, model, text, effort, ...(files.length ? { files: files.map((f) => f.name) } : {}) });
+      if (params.has('holdSend')) { await new Promise<void>((resolve) => { finishSend = resolve; }); return false; }
+      if (params.has('failSend')) { await new Promise((r) => setTimeout(r, 100)); return false; }
+      return params.has('started') ? { chat: 'chat-new', body: `${text}\n\nAttached files:\n- /n/attachments/chat-new/0123456789ab-shot.png` } : true;
+    }} onPreviewFile={() => {}} />;
 }
 createRoot(document.getElementById('fixture')!).render(<Fixture />);

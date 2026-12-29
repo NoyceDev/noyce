@@ -508,7 +508,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
           busy={busy}
           sendBlocked={Boolean(blocked)}
           sendBlockedBy={blockedId}
-          placeholder={busy ? (startFrom === 'repo' ? 'Preparing the repository...' : 'Starting the agent...') : 'Ask anything, / for commands'}
+          placeholder="Ask anything, / for commands"
           onPreviewFile={(file) => {
             void previewLocalFile(file)
               .then(setPreview)

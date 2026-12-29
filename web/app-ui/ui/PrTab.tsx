@@ -4,7 +4,7 @@
 // Files reuses the diff pane for the pull request diff; Checks lists CI with failing logs.
 // `pr:new` is the create form for the chat's branch; once created it becomes `pr:<number>`.
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { EmptyState } from './Primitives';
+import { EmptyState, StatusBadge } from './Primitives';
 import type { Change, Chat, Source } from '../data/source';
 import { revealActiveTab } from './tabStrip';
 import { DiffView } from './DiffView';
@@ -32,7 +32,7 @@ import {
   type PrView,
   type ReviewThread,
 } from './pr-review';
-import { SkRows } from './Skeleton';
+import { LoadError, SkRows } from './Skeleton';
 import { renderPrMarkdown } from './pr-markdown';
 
 type Tab = 'conversation' | 'files' | 'checks';
@@ -337,10 +337,7 @@ function PrDetail({
     return section(
       <div className="pr-tab-body">
         {loadError ? (
-          <div className="load-error" role="alert">
-            <p className="error">Could not read {label}. {loadError}</p>
-            <button type="button" className="btn outline sm" disabled={loading} onClick={() => void load()}>{loading ? 'Retrying...' : 'Retry'}</button>
-          </div>
+          <LoadError what={label} title={`Could not read ${label}`} reason={loadError} retryLabel={loading ? 'Retrying...' : 'Retry'} onRetry={() => void load()} />
         ) : <div className="sk-wrap" aria-label={`Loading ${label}`}><SkRows n={6} icon={false} /></div>}
       </div>,
     );
@@ -366,21 +363,23 @@ function PrDetail({
     <>
       <div className="pr-tab-summary">
         <div className="pr-tab-meta">
-          <span className={`badge-pill ${state.tone}`}>{state.label}</span>
-          <span className="mono pr-tab-branches" title={`${view.head_branch} into ${view.base_branch}`}>{view.head_branch} -&gt; {view.base_branch}</span>
-          {view.author && <span className="faint">by @{view.author}</span>}
-          <button type="button" className={`badge-pill ${checks.tone} pr-tab-checks-pill`} onClick={() => setTab('checks')} title="Show checks">{checks.label}</button>
-          {view.review_decision && <span className="badge-pill">{reviewStateLabel(view.review_decision)}</span>}
-          {view.mergeable === 'CONFLICTING' && <span className="badge-pill danger" title={`Resolve the conflicts with ${view.base_branch} before merging`}>Has conflicts</span>}
+          <StatusBadge tone={state.tone === 'merged' ? 'ok' : state.tone === 'ok' || state.tone === 'warn' || state.tone === 'danger' || state.tone === 'muted' ? state.tone : 'neutral'}>{state.label}</StatusBadge>
+          <span className="op-port-tag" title={`${view.head_branch} into ${view.base_branch}`}>{view.head_branch} -&gt; {view.base_branch}</span>
+          {view.author && <span className="faint small">by @{view.author}</span>}
+          <button type="button" className="pr-checks-btn" onClick={() => setTab('checks')} title="Show checks">
+            <span className={`op-status ${checks.tone === 'ok' || checks.tone === 'warn' || checks.tone === 'danger' ? checks.tone : 'muted'}`}><span className="op-dot" aria-hidden="true" />{checks.label}</span>
+          </button>
+          {view.review_decision && <StatusBadge>{reviewStateLabel(view.review_decision)}</StatusBadge>}
+          {view.mergeable === 'CONFLICTING' && <StatusBadge tone="danger" title={`Resolve the conflicts with ${view.base_branch} before merging`}>Has conflicts</StatusBadge>}
         </div>
         {(open || view.state === 'CLOSED') && (
           <div className="pr-tab-actions" role="group" aria-label="Pull request actions">
             {open && (view.is_draft
-              ? <ActionButton can={caps.ready} busy={working} onClick={() => void act('ready')}>{busy === 'ready' ? 'Marking ready...' : 'Mark ready for review'}</ActionButton>
-              : <ActionButton can={caps.draft} busy={working} onClick={() => void act('draft')}>{busy === 'draft' ? 'Converting...' : 'Convert to draft'}</ActionButton>)}
+              ? <ActionButton can={caps.ready} busy={working} className="btn sm outline" onClick={() => void act('ready')}>{busy === 'ready' ? 'Marking ready...' : 'Mark ready for review'}</ActionButton>
+              : <ActionButton can={caps.draft} busy={working} className="btn sm outline" onClick={() => void act('draft')}>{busy === 'draft' ? 'Converting...' : 'Convert to draft'}</ActionButton>)}
             {open && <ActionButton can={caps.merge} busy={working} className={`btn sm${checks.tone === 'ok' || checks.tone === 'muted' ? ' primary' : ' outline'}`} onClick={() => setConfirm('merge')}>{busy === 'merge' ? 'Merging...' : 'Merge'}</ActionButton>}
             {open && <ActionButton can={caps.close} busy={working} className="btn sm danger" onClick={() => setConfirm('close')}>{busy === 'close' ? 'Closing...' : view.forge === 'bitbucket' ? 'Decline' : 'Close'}</ActionButton>}
-            {view.state === 'CLOSED' && <ActionButton can={caps.reopen} busy={working} onClick={() => void act('reopen')}>{busy === 'reopen' ? 'Reopening...' : 'Reopen'}</ActionButton>}
+            {view.state === 'CLOSED' && <ActionButton can={caps.reopen} busy={working} className="btn sm outline" onClick={() => void act('reopen')}>{busy === 'reopen' ? 'Reopening...' : 'Reopen'}</ActionButton>}
           </div>
         )}
         {offReasons.length > 0 && (
@@ -389,34 +388,38 @@ function PrDetail({
           </ul>
         )}
         {confirm && (
-          <div className="notice warn pr-tab-confirm" role="alertdialog" aria-label={confirm === 'merge' ? 'Confirm merge' : 'Confirm close'}>
-            <span className="grow">
+          <div className="op-attention-bar pr-tab-confirm" role="alertdialog" aria-label={confirm === 'merge' ? 'Confirm merge' : 'Confirm close'}>
+            <span className="op-attention-msg">
               {confirm === 'merge'
                 ? `Merge ${label} into ${view.base_branch}? This uses a merge commit and cannot be undone from Noyce.`
                 : view.forge === 'bitbucket'
                   ? `Decline ${label}? Bitbucket cannot reopen a declined pull request.`
                   : `Close ${label} without merging? You can reopen it later.`}
             </span>
-            <button type="button" className={`btn sm ${confirm === 'merge' ? 'primary' : 'danger'}`} disabled={working} onClick={() => void (confirm === 'merge' ? merge() : (setConfirm(null), act('close')))}>
-              {confirm === 'merge' ? 'Merge' : view.forge === 'bitbucket' ? 'Decline' : 'Close'}
-            </button>
-            <button type="button" className="btn sm" onClick={() => setConfirm(null)}>Cancel</button>
+            <div className="op-attention-actions">
+              <button type="button" className={`btn sm ${confirm === 'merge' ? 'primary' : 'danger-solid'}`} disabled={working} onClick={() => void (confirm === 'merge' ? merge() : (setConfirm(null), act('close')))}>
+                {confirm === 'merge' ? 'Merge' : view.forge === 'bitbucket' ? 'Decline' : 'Close'}
+              </button>
+              <button type="button" className="btn sm ghost" onClick={() => setConfirm(null)}>Cancel</button>
+            </div>
           </div>
         )}
         {actionError && <p className="error small pr-tab-error" role="alert">{actionError}</p>}
         {view.notes.map((note) => <p key={note} className="small faint pr-tab-note" role="note">{note}</p>)}
       </div>
 
-      <div className="pr-tab-tabs tab-strip" ref={(el) => revealActiveTab(el, tab)} role="tablist" aria-label={`${label} sections`}>
-        {([
-          ['conversation', 'Conversation', counts.open ? `${counts.open} open` : ''],
-          ['files', 'Files', files ? String(files.length) : ''],
-          ['checks', 'Checks', view.checks.length ? (checks.failing ? `${checks.failing} failing` : String(view.checks.length)) : ''],
-        ] as const).map(([id, name, extra]) => (
-          <button key={id} type="button" role="tab" id={`${paneId}-tab-${id}`} aria-selected={tab === id} aria-controls={`${paneId}-panel-${id}`} className="pr-tab-tab" onClick={() => setTab(id)}>
-            {name}{extra && <span className="pr-tab-count">{extra}</span>}
-          </button>
-        ))}
+      <div className="pr-tab-bar">
+        <div className="op-seg" ref={(el) => revealActiveTab(el, tab)} role="tablist" aria-label={`${label} sections`}>
+          {([
+            ['conversation', 'Conversation', counts.open ? `${counts.open}` : '', counts.open > 0],
+            ['files', 'Files', files ? String(files.length) : '', false],
+            ['checks', 'Checks', view.checks.length ? (checks.failing ? `${checks.failing} failing` : String(view.checks.length)) : '', Boolean(checks.failing)],
+          ] as const).map(([id, name, extra, warn]) => (
+            <button key={id} type="button" role="tab" id={`${paneId}-tab-${id}`} aria-selected={tab === id} aria-controls={`${paneId}-panel-${id}`} className="op-seg-btn" onClick={() => setTab(id)}>
+              {name}{extra && <span className={`op-count${warn ? ' warn' : ''}`}>{extra}</span>}
+            </button>
+          ))}
+        </div>
       </div>
 
       {tab === 'conversation' && (
@@ -518,9 +521,8 @@ function PrDetail({
       {tab === 'files' && (
         <div className="pr-tab-files" role="tabpanel" id={`${paneId}-panel-files`} aria-labelledby={`${paneId}-tab-files`}>
           {diffError ? (
-            <div className="load-error pr-tab-body" role="alert">
-              <p className="error">Could not read the diff of {label}. {diffError}</p>
-              <button type="button" className="btn outline sm" disabled={diffLoading} onClick={() => void loadDiff()}>Retry</button>
+            <div className="pr-tab-body">
+              <LoadError what={`the diff of ${label}`} title={`Could not read the diff of ${label}`} reason={diffError} retryLabel={diffLoading ? 'Retrying...' : 'Retry'} onRetry={() => void loadDiff()} />
             </div>
           ) : files === null ? (
             <div className="sk-wrap pr-tab-body" aria-label="Loading the diff"><SkRows n={5} /></div>
@@ -714,10 +716,15 @@ function PrCreate({ source, chat, paneId, position, layoutControl, onClose, onTo
       </header>
       <div className="pr-tab-body">
         {loadError ? (
-          <div className="load-error" role="alert">
-            <p className="error">Could not read this branch. {loadError}</p>
-            <button type="button" className="btn outline sm" disabled={loading} onClick={() => void load()}>Retry</button>
-          </div>
+          <LoadError
+            what="this branch"
+            title={/not inside a git repository|not a git repository/i.test(loadError) ? 'Not a Git repository' : 'Could not read this branch'}
+            reason={loadError}
+            tone={/not inside a git repository|not a git repository/i.test(loadError) ? 'neutral' : 'danger'}
+            icon={/not inside a git repository|not a git repository/i.test(loadError) ? <Icon name="branch" size={20} /> : undefined}
+            retryLabel={loading ? 'Checking...' : 'Check again'}
+            onRetry={() => void load()}
+          />
         ) : !status ? <div className="sk-wrap" aria-label="Loading the branch"><SkRows n={4} icon={false} /></div> : (
           <form className="pr-create" onSubmit={(e) => { e.preventDefault(); if (!blocked && !sameBranch && title.trim()) void create(); }}>
             {status.gh_error && <p className="error small" role="alert">{status.gh_error}</p>}

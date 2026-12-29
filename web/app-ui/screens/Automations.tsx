@@ -42,19 +42,45 @@ export function Automations({ source }: { source: Source }) {
     void refresh();
   };
   const needsYou = (runs ?? []).filter((run) => runView(run).tone === 'needs').length;
+  const awaiting = (runs ?? []).find((run) => run.status === 'awaiting_approval') ?? null;
+  const [approving, setApproving] = useState(false);
+  const decideAwaiting = (action: 'start' | 'stop') => {
+    if (!awaiting || approving) return;
+    setApproving(true);
+    source.command({ type: 'automation_run_action', id: awaiting.id, action }, 'automation_run_updated', 90000)
+      .then((r) => changed(r.run as Run | undefined))
+      .catch((e: Error) => setRunsError(e.message || 'the desktop did not answer'))
+      .finally(() => setApproving(false));
+  };
 
   return (
     <main className="panel page" aria-labelledby="auto-title">
-      <div className="page-inner automation-page">
-        <div className="page-head"><div><h1 id="auto-title">Automations</h1><p className="set-desc">Let agents work without you starting each chat.</p></div></div>
-        <div className="auto-tabs" role="tablist" aria-label="Automations" onKeyDown={(e) => onRovingKey(e, (i) => setTab(TABS[i][0]))}>
-          {TABS.map(([id, label]) => (
-            <button key={id} type="button" role="tab" id={`auto-tab-${id}`} aria-selected={tab === id} aria-controls={`auto-panel-${id}`} tabIndex={tab === id ? 0 : -1} className="auto-tab-btn" onClick={() => setTab(id)}>
-              {label}{id === 'runs' && needsYou > 0 && <span className="auto-count" aria-label={`${needsYou} need you`}>{needsYou}</span>}
-            </button>
-          ))}
-        </div>
-        <div role="tabpanel" id={`auto-panel-${tab}`} aria-labelledby={`auto-tab-${tab}`}>
+      <div className="op-page automation-page">
+        <header className="op-toolbar">
+          <h1 id="auto-title">Automations</h1>
+          <div className="op-seg" role="tablist" aria-label="Automations" onKeyDown={(e) => onRovingKey(e, (i) => setTab(TABS[i][0]))}>
+            {TABS.map(([id, label]) => (
+              <button key={id} type="button" role="tab" id={`auto-tab-${id}`} aria-selected={tab === id} aria-controls={`auto-panel-${id}`} tabIndex={tab === id ? 0 : -1} className="op-seg-btn" onClick={() => setTab(id)}>
+                {label}
+                {id === 'runs' && needsYou > 0 && <span className="op-count warn" aria-label={`${needsYou} need you`}>{needsYou}</span>}
+              </button>
+            ))}
+          </div>
+          <span className="op-toolbar-spacer" />
+          <span className="op-toolbar-meta">Let agents work without you starting each chat.</span>
+        </header>
+        {awaiting && (
+          <div className="op-attention-bar" role="status">
+            <span className="op-status warn"><span className="op-dot" aria-hidden="true" /></span>
+            <span className="op-attention-msg"><strong>Awaiting approval:</strong> {awaiting.name}</span>
+            <div className="op-attention-actions">
+              <button type="button" className="btn sm outline" onClick={() => setTab('runs')}>Inspect</button>
+              <button type="button" className="btn sm ghost" disabled={approving} onClick={() => decideAwaiting('stop')}>Decline</button>
+              <button type="button" className="btn sm warn-solid" disabled={approving} onClick={() => decideAwaiting('start')}>Approve and start</button>
+            </div>
+          </div>
+        )}
+        <div className="op-scroll" role="tabpanel" id={`auto-panel-${tab}`} aria-labelledby={`auto-tab-${tab}`}>
           {tab === 'tasks' && <ScheduledTasksTab source={source} runs={runs ?? []} cliProfiles={cliProfiles} onShowRuns={() => setTab('runs')} />}
           {tab === 'bots' && <BotsTab source={source} onShowRuns={() => setTab('runs')} />}
           {tab === 'runs' && <RunsTab source={source} runs={runs} cliProfiles={cliProfiles} error={runsError} onRetry={() => void refresh()} onChanged={changed} onShowTasks={() => setTab('tasks')} />}

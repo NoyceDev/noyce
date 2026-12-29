@@ -297,26 +297,23 @@ export function Tasks({ source, projects: read, projectsFailed, chats, initialPr
 
   return (
     <main className="panel page" aria-labelledby={`${uid}-title`}>
-      <div className="page-inner tasks-page">
-        <div className="page-head"><div><h1 id={`${uid}-title`}>Tasks</h1><p className="set-desc">Pick up an issue from GitHub, Linear or Jira and hand it to an agent.</p></div></div>
-
-        <div className="tasks-sources" role="tablist" aria-label="Task source" onKeyDown={(e) => onRovingKey(e, (i) => pickProvider(PROVIDERS[i][0]))}>
-          {PROVIDERS.map(([id, label]) => (
-            <button key={id} type="button" role="tab" aria-selected={provider === id} tabIndex={provider === id ? 0 : -1} className="tasks-source" onClick={() => pickProvider(id)}>
-              <BrandIcon brand={id} size={15} />{label}
-            </button>
-          ))}
-        </div>
-
-        <form className="tasks-filters" onSubmit={(e) => { e.preventDefault(); setPage(0); setApplied(query.trim()); }}>
+      <div className="op-page tasks-page">
+        <header className="op-toolbar">
+          <h1 id={`${uid}-title`}>Tasks</h1>
+          <div className="op-seg" role="tablist" aria-label="Task source" onKeyDown={(e) => onRovingKey(e, (i) => pickProvider(PROVIDERS[i][0]))}>
+            {PROVIDERS.map(([id, label]) => (
+              <button key={id} type="button" role="tab" aria-selected={provider === id} tabIndex={provider === id ? 0 : -1} className="op-seg-btn" onClick={() => pickProvider(id)}>
+                <BrandIcon brand={id} size={14} />{label}
+              </button>
+            ))}
+          </div>
+          <span className="op-toolbar-spacer" />
           {provider === 'github' && (
             <Select aria-label="Repository" className="tasks-repo" value={folder} disabled={live.length === 0} onValueChange={(next) => { setFolder(next); setPage(0); }}>
               {live.length === 0 ? <SelectOption value="">{source.connection && source.connection.state !== 'ready' ? 'Your computer is not connected' : 'No projects yet'}</SelectOption> : live.map((p) => <SelectOption key={p.id} value={p.folder}>{p.name}</SelectOption>)}
             </Select>
           )}
-          <input type="search" className="input grow" aria-label={`Search ${listLabel}`} placeholder={provider === 'github' ? 'Search issues' : provider === 'linear' ? 'Search by title or key (ENG-42)' : 'Search by key or summary'} value={query}
-            onChange={(e) => { setQuery(e.target.value); if (!e.target.value) { setPage(0); setApplied(''); } }} />
-          <button type="button" className="btn outline tasks-mine" aria-pressed={mine} onClick={() => { setMine((v) => !v); setPage(0); }}>
+          <button type="button" className="btn sm outline tasks-mine" aria-pressed={mine} onClick={() => { setMine((v) => !v); setPage(0); }}>
             <Icon name="user" size={14} />Assigned to me
           </button>
           {provider !== 'jira' && (
@@ -326,115 +323,146 @@ export function Tasks({ source, projects: read, projectsFailed, chats, initialPr
               <SelectOption value="all">All</SelectOption>
             </Select>
           )}
-          <button type="button" className="icon-btn" aria-label="Refresh" title="Refresh" disabled={loading} onClick={() => void load()}><Icon name="refresh" size={16} /></button>
-        </form>
+          <button type="button" className="btn sm outline icon-only" aria-label="Refresh" title="Refresh" disabled={loading} onClick={() => void load()}><Icon name="refresh" size={14} /></button>
+        </header>
 
-        {stale && <p className="faint small" role="status">Showing the last list Noyce saw. {stale}</p>}
+        {stale && (
+          <div className="op-attention-bar" role="status">
+            <span className="op-status warn"><span className="op-dot" aria-hidden="true" /></span>
+            <span className="op-attention-msg"><strong>Showing the last list Noyce saw:</strong> {stale}</span>
+            <button type="button" className="btn sm outline" onClick={() => void load()}>Retry</button>
+          </div>
+        )}
 
-        <div className="tasks-split">
-          <div className="tasks-list" aria-label={listLabel} aria-busy={loading}>
-            {(items === null || (homeless && read === null && !projectsFailed && !away)) && <SkRows n={6} icon={false} />}
-            {homeless && projectsFailed && !away && <LoadError what="your projects" onRetry={() => announceChange(source, ['projects'])} />}
-            {unavailable && (
-              <EmptyState title={`${SETTINGS[provider]} is not connected`} reason={unavailable}
-                action={<button type="button" className="btn outline" onClick={() => onOpenSettings(SETTINGS[provider])}>Open {SETTINGS[provider]} settings</button>} />
-            )}
-            {error && (
-              <div className="tasks-error" role="alert">
-                <p className="error">{error}</p>
-                <div className="row-actions">
-                  <button type="button" className="btn sm outline" onClick={() => void load()}>Try again</button>
-                  <button type="button" className="btn sm outline" onClick={() => onOpenSettings(SETTINGS[provider])}>{SETTINGS[provider]} settings</button>
+        <div className="op-tasks-split">
+          <div className="op-tasks-list-col" aria-label={listLabel} aria-busy={loading}>
+            <form className="op-tasks-search" onSubmit={(e) => { e.preventDefault(); setPage(0); setApplied(query.trim()); }}>
+              <input type="search" className="input grow" aria-label={`Search ${listLabel}`} placeholder={provider === 'github' ? 'Search issues...' : provider === 'linear' ? 'Search by title or key (ENG-42)...' : 'Search by key or summary...'} value={query}
+                onChange={(e) => { setQuery(e.target.value); if (!e.target.value) { setPage(0); setApplied(''); } }} />
+            </form>
+            <div className="op-tasks-scroll">
+              {(items === null || (homeless && read === null && !projectsFailed && !away)) && <div style={{ padding: '12px 16px' }}><SkRows n={6} icon={false} /></div>}
+              {homeless && projectsFailed && !away && <LoadError what="your projects" onRetry={() => announceChange(source, ['projects'])} />}
+              {unavailable && (
+                <EmptyState size="fill" icon={<BrandIcon brand={provider} size={20} />} title={`${SETTINGS[provider]} is not connected`} reason={unavailable}
+                  action={<button type="button" className="btn primary sm" onClick={() => onOpenSettings(SETTINGS[provider])}>Open {SETTINGS[provider]} settings</button>} />
+              )}
+              {error && (
+                <LoadError
+                  what={listLabel}
+                  title={`Could not load ${listLabel}`}
+                  reason={error}
+                  onRetry={() => void load()}
+                  action={<button type="button" className="btn sm primary" onClick={() => onOpenSettings(SETTINGS[provider])}>{SETTINGS[provider]} settings</button>}
+                />
+              )}
+              {items && items.length === 0 && !unavailable && !error && !loading && (!homeless || away || read !== null) && <EmptyState size="fill" icon={<Icon name="issue" size={20} />} {...noTasks} />}
+              {(items || []).map((item) => (
+                <button key={`${item.provider}:${item.key}`} type="button" className="op-task-row" aria-pressed={selected?.key === item.key} onClick={() => {
+                  setSelected(item);
+                  if (window.matchMedia?.('(max-width: 900px)').matches) requestAnimationFrame(() => previewRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' }));
+                }}>
+                  <span className="op-task-row-top">
+                    <span className="op-mono" style={{ color: selected?.key === item.key ? 'var(--accent)' : 'var(--muted)' }}>{item.key}</span>
+                    <StatusBadge tone={tone(item)}>{item.status}</StatusBadge>
+                    <span className="op-toolbar-spacer" />
+                    {item.updated && <span className="faint small op-num">{updatedLabel(item.updated)}</span>}
+                  </span>
+                  <span className="op-row-title" title={item.title}>{item.title}</span>
+                  {(item.labels.length > 0 || item.assignee) && (
+                    <span className="op-row-sub">
+                      {item.labels.slice(0, 3).map((l) => <span key={l} className="chip">{l}</span>)}
+                      <span className="op-toolbar-spacer" />
+                      {item.assignee && <span>{item.assignee}</span>}
+                    </span>
+                  )}
+                </button>
+              ))}
+              {(page > 0 || hasMore) && (
+                <div className="tasks-pager" style={{ padding: '10px 16px' }}>
+                  <button type="button" className="btn sm outline" disabled={page === 0 || loading} onClick={() => setPage((p) => Math.max(0, p - 1))}>Previous</button>
+                  <span className="faint small op-num">Page {page + 1}</span>
+                  <button type="button" className="btn sm outline" disabled={!hasMore || loading} onClick={() => setPage((p) => p + 1)}>Next</button>
                 </div>
-              </div>
-            )}
-            {items && items.length === 0 && !unavailable && !error && !loading && (!homeless || away || read !== null) && <EmptyState {...noTasks} />}
-            {(items || []).map((item) => (
-              <button key={`${item.provider}:${item.key}`} type="button" className="tasks-row" aria-pressed={selected?.key === item.key} onClick={() => {
-                setSelected(item);
-                // Stacked on a narrow screen: bring the preview and its actions into view.
-                if (window.matchMedia?.('(max-width: 900px)').matches) requestAnimationFrame(() => previewRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' }));
-              }}>
-                <span className="tasks-row-top">
-                  <span className="tasks-key">{item.key}</span>
-                  <StatusBadge tone={tone(item)}>{item.status}</StatusBadge>
-                  {item.assignee && <span className="faint tasks-who">{item.assignee}</span>}
-                </span>
-                <span className="tasks-title" title={item.title}>{item.title}</span>
-              </button>
-            ))}
-            {(page > 0 || hasMore) && (
-              <div className="tasks-pager">
-                <button type="button" className="btn sm outline" disabled={page === 0 || loading} onClick={() => setPage((p) => Math.max(0, p - 1))}>Previous</button>
-                <span className="faint small">Page {page + 1}</span>
-                <button type="button" className="btn sm outline" disabled={!hasMore || loading} onClick={() => setPage((p) => p + 1)}>Next</button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
 
-          {(selected || (items && items.length > 0)) && <aside ref={previewRef} className="tasks-preview" aria-label="Task preview">
+          <aside ref={previewRef} className="op-task-detail-col" aria-label="Task preview">
             {selected ? (
               <>
-                <div className="tasks-row-top">
-                  <span className="tasks-key">{selected.key}</span>
-                  <StatusBadge tone={tone(selected)}>{selected.status}</StatusBadge>
-                  {selected.jira?.issue_type && <span className="faint">{selected.jira.issue_type}</span>}
+                <div className="op-task-detail-scroll">
+                  <div className="op-task-row-top" style={{ marginBottom: 12 }}>
+                    <span className="op-mono faint">{selected.key}</span>
+                    <StatusBadge tone={tone(selected)}>{selected.status}</StatusBadge>
+                    {selected.jira?.issue_type && <span className="chip">{selected.jira.issue_type}</span>}
+                    {selected.labels.map((l) => <span key={l} className="chip">{l}</span>)}
+                    <span className="op-toolbar-spacer" />
+                    {safeUrl(selected.url, selected.provider) && (
+                      <a className="btn sm ghost" href={safeUrl(selected.url, selected.provider)} target="_blank" rel="noopener noreferrer">Open in {SETTINGS[selected.provider]}<Icon name="external" size={12} /></a>
+                    )}
+                  </div>
+                  <h2 className="tasks-preview-title" style={{ fontSize: 20, margin: '0 0 6px' }}>{selected.title}</h2>
+                  <p className="faint small" style={{ margin: 0, paddingBottom: 16, borderBottom: '1px solid var(--line)' }}>
+                    {[selected.assignee ? `Assigned to ${selected.assignee}` : 'Unassigned', selected.jira?.priority ? `Priority ${selected.jira.priority}` : '', selected.updated ? `Updated ${updatedLabel(selected.updated)}` : ''].filter(Boolean).join(' · ')}
+                  </p>
+                  {selected.body.trim() ? <div className="op-task-prose">{selected.body}</div> : <p className="faint small" style={{ marginTop: 16 }}>No description provided.</p>}
                 </div>
-                <h2 className="tasks-preview-title">{selected.title}</h2>
-                <p className="faint small">{[selected.assignee ? `Assigned to ${selected.assignee}` : 'Unassigned', selected.jira?.priority ? `Priority ${selected.jira.priority}` : '', selected.updated ? `Updated ${updatedLabel(selected.updated)}` : ''].filter(Boolean).join(' · ')}</p>
-                {selected.labels.length > 0 && <p className="tasks-labels">{selected.labels.map((l) => <span key={l} className="chip">{l}</span>)}</p>}
-                {selected.body.trim() ? <div className="tasks-body">{selected.body}</div> : <p className="set-desc">No description.</p>}
-                {safeUrl(selected.url, selected.provider) && (
-                  <a className="tasks-open" href={safeUrl(selected.url, selected.provider)} target="_blank" rel="noopener noreferrer">Open in {SETTINGS[selected.provider]}<Icon name="external" size={12} /></a>
-                )}
 
-                <div className="tasks-actions">
-                  <p className="ov-subhead">Start a chat for it</p>
-                  <div className="tasks-pickers">
-                    {machines.length > 0 && <RunsOnSelect machines={machines} value={runOn} onChange={setRunOn} />}
+                <footer className="op-launch-dock">
+                  <div className="op-dock-pickers">
+                    {machines.length > 0 && <div className="op-dock-field"><span className="op-spec-label">Runs on</span><RunsOnSelect machines={machines} value={runOn} onChange={setRunOn} /></div>}
                     {provider !== 'github' && !machine && (
-                      <Select aria-label="Project folder" value={folder} disabled={live.length === 0} onValueChange={setFolder}>
-                        {live.length === 0 ? <SelectOption value="">{source.connection && source.connection.state !== 'ready' ? 'Your computer is not connected' : 'No projects yet'}</SelectOption> : live.map((p) => <SelectOption key={p.id} value={p.folder}>{p.name}</SelectOption>)}
-                      </Select>
+                      <div className="op-dock-field">
+                        <span className="op-spec-label">Project</span>
+                        <Select aria-label="Project folder" value={folder} disabled={live.length === 0} onValueChange={setFolder}>
+                          {live.length === 0 ? <SelectOption value="">{source.connection && source.connection.state !== 'ready' ? 'Not connected' : 'No projects yet'}</SelectOption> : live.map((p) => <SelectOption key={p.id} value={p.folder}>{p.name}</SelectOption>)}
+                        </Select>
+                      </div>
                     )}
-                    <Select aria-label="Agent" value={agent} onValueChange={(v) => { setAgent(v); setModel(''); }}>
-                      {agentChoices.map(([id, name]) => <SelectOption key={id} value={id}>{name}</SelectOption>)}
-                    </Select>
+                    <div className="op-dock-field">
+                      <span className="op-spec-label">Agent</span>
+                      <Select aria-label="Agent" value={agent} onValueChange={(v) => { setAgent(v); setModel(''); }}>
+                        {agentChoices.map(([id, name]) => <SelectOption key={id} value={id}>{name}</SelectOption>)}
+                      </Select>
+                    </div>
                     {!agent.startsWith('cli:') && (
-                      <Select aria-label="Model" value={pickedModel} onValueChange={setModel}>
-                        <SelectOption value="">Default model</SelectOption>
-                        {agentModels.map((m) => <SelectOption key={m.id} value={m.id}>{m.name}</SelectOption>)}
-                      </Select>
+                      <div className="op-dock-field">
+                        <span className="op-spec-label">Model</span>
+                        <Select aria-label="Model" value={pickedModel} onValueChange={setModel}>
+                          <SelectOption value="">Default model</SelectOption>
+                          {agentModels.map((m) => <SelectOption key={m.id} value={m.id}>{m.name}</SelectOption>)}
+                        </Select>
+                      </div>
                     )}
                   </div>
-                  {usesAgentDefaults(agent) && <p className="faint small">Uses this agent&apos;s own permission defaults. Noyce has no scoped permission options for it and never passes a bypass flag.</p>}
-                  {machine ? <p className="faint small">Starts in {machine.folder || 'the project folder'} on {machine.name}.</p> : branch && <p className="faint small">Start in worktree creates branch {branch}.</p>}
-                  <div className="row-actions">
-                    <button type="button" className="btn primary" disabled={busy !== '' || (!folder && !machine)} onClick={() => void start(selected, true)}>{busy === 'worktree' ? 'Starting...' : 'Start in worktree'}</button>
-                    <button type="button" className="btn outline" disabled={busy !== '' || (!folder && !machine)} onClick={() => void start(selected, false)}>{busy === 'chat' ? 'Starting...' : 'Start chat'}</button>
-                  </div>
-                  {openChats.length > 0 && (
-                    <>
-                      <p className="ov-subhead">Or send it to a chat</p>
-                      <div className="tasks-pickers">
-                        <Select aria-label="Chat" className="grow" value={target} onValueChange={setTarget}>
-                          <SelectOption value="">Choose a chat</SelectOption>
+                  {usesAgentDefaults(agent) && <p className="faint small" style={{ margin: 0 }}>Uses this agent&apos;s own permission defaults. Noyce never passes a bypass flag.</p>}
+                  <div className="op-dock-actions">
+                    <span className="op-row-sub" style={{ margin: 0 }}>
+                      {machine ? `Starts in ${machine.folder || 'project folder'} on ${machine.name}` : branch ? <>Branch <span className="op-mono">{branch}</span></> : null}
+                    </span>
+                    <span className="op-toolbar-spacer" />
+                    {openChats.length > 0 && (
+                      <>
+                        <Select aria-label="Send to open chat" value={target} onValueChange={setTarget}>
+                          <SelectOption value="">Send to open chat...</SelectOption>
                           {openChats.slice(0, 40).map((c) => <SelectOption key={c.id} value={c.id}>{c.title || 'Untitled chat'}</SelectOption>)}
                         </Select>
-                        <button type="button" className="btn outline" disabled={busy !== '' || !target} onClick={() => void sendTo(selected)}>{busy === 'send' ? 'Sending...' : 'Send'}</button>
-                      </div>
-                    </>
-                  )}
+                        {target && <button type="button" className="btn sm outline" disabled={busy !== ''} onClick={() => void sendTo(selected)}>{busy === 'send' ? 'Sending...' : 'Send'}</button>}
+                      </>
+                    )}
+                    <button type="button" className="btn sm outline" disabled={busy !== '' || (!folder && !machine)} onClick={() => void start(selected, false)}>{busy === 'chat' ? 'Starting...' : 'Start chat'}</button>
+                    <button type="button" className="btn sm primary" disabled={busy !== '' || (!folder && !machine)} onClick={() => void start(selected, true)}>{busy === 'worktree' ? 'Starting...' : 'Start in worktree'}</button>
+                  </div>
                   {actionError && (
-                    <div className="tasks-error" role="alert">
-                      <p className="error small">{actionError}</p>
-                      {retry && <button type="button" className="btn sm outline" disabled={busy !== ''} onClick={retry}>Retry</button>}
-                    </div>
+                    <LoadError what={selected.key} title="Could not start task" reason={actionError} compact onRetry={retry ?? undefined} />
                   )}
-                </div>
+                </footer>
               </>
-            ) : <p className="set-desc">Select a task to see it here.</p>}
-          </aside>}
+            ) : (
+              <EmptyState size="fill" icon={<Icon name="issue" size={22} />} title="Select a task" reason="Choose an issue from the list to inspect its details and launch a worktree chat." />
+            )}
+          </aside>
         </div>
       </div>
     </main>

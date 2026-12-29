@@ -226,6 +226,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
 }) {
   const [text, setTextState] = useState(() => recalledAt(draftKey)?.text ?? drafts.get(draftKey));
   const [sending, setSending] = useState(false);
+  const launching = !sessionId && (busy || sending);
   const setText = (value: string) => {
     if (recall.keepsDraft()) drafts.set(draftKey, value);
     setTextState(value);
@@ -323,6 +324,12 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const [effortSaving, setEffortSaving] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const area = useRef<HTMLTextAreaElement>(null);
+  const restoreLaunchFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (launching || !restoreLaunchFocus.current) return;
+    restoreLaunchFocus.current = false;
+    if (document.activeElement === document.body) area.current?.focus();
+  }, [launching]);
   const picker = useRef<HTMLInputElement>(null);
   const recall = useRecall({ source, sessionId, place: repo ?? project ?? '', history, draftKey, area, text, files, setFiles, setTextState, onError: setFileError });
   // What a screen reader hears when a paste turned into a file.
@@ -800,7 +807,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   }, [menu, distros, source, target?.ssh?.id]);
 
   const addFiles = (incoming: File[]) => {
-    if (incoming.length === 0) return;
+    if (launching || incoming.length === 0) return;
     const { accepted, errors } = validateAttachmentFiles(files, incoming);
     setFileError(errors.join(' '));
     if (accepted.length > 0) setFiles((prev) => [...prev, ...uniqueNames(prev, accepted)]);
@@ -872,6 +879,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     }
     const controller = new AbortController();
     abortRef.current = controller;
+    restoreLaunchFocus.current = !sessionId && document.activeElement === area.current;
     controller.signal.addEventListener('reading', (event) => {
       const { detail } = event as CustomEvent<Reading>;
       if (detail.missing) setCommandNotice({ text: detail.text, terminal: false, limits: false });
@@ -949,6 +957,12 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
 
   return (
     <div ref={box} style={{ position: 'relative' }}>
+      <div className={launching ? 'composer-launch-status' : 'sr-only'} role="status">
+        {launching && <>
+          <span className="working-dots" aria-hidden="true"><i /><i /><i /></span>
+          {repo ? 'Preparing the repository...' : 'Starting the agent...'}
+        </>}
+      </div>
       {menu !== null && <div className="menu-backdrop" aria-hidden="true" onPointerDown={() => { setMenu(null); }} />}
       {menu === 'agent' && (
         // The menu grows and shrinks upward when More agents opens or closes, so another row
@@ -1224,6 +1238,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
 
       <div
         className={`composer${disabled ? ' is-disabled' : ''}`}
+        data-launching={launching || undefined}
         data-compact={compact ? 'true' : undefined}
         data-expanded={expanded ? 'true' : undefined}
         data-dragging={dragging ? 'true' : undefined}
@@ -1259,7 +1274,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           const away = Boolean(target?.distro || target?.ssh);
           const shown = repo || projects?.find((p) => p.folder === project)?.name || (project ? project.split(/[\\/]/).filter(Boolean).pop() : 'Choose a folder');
           return (
-            <div className="chips">
+            <div className="chips" inert={launching}>
               <button type="button" ref={folderTrigger} className="chip" aria-haspopup="menu" aria-expanded={menu === 'folder'} aria-label={`${repo ? 'Repository' : 'Folder'}: ${shown} on ${place}`}
                 onClick={() => setMenu(menu === 'folder' ? null : 'folder')}>
                 <Icon name={repo ? 'branch' : 'folder'} size={15} /><span className="ellipsis">{shown}</span>
@@ -1270,7 +1285,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           );
         })()}
         {files.length > 0 && (
-          <ul className="attachments" aria-label="Attached files">
+          <ul className="attachments" aria-label="Attached files" inert={launching}>
             {files.map((f, i) => (
               <li key={`${f.name}-${f.size}-${i}`} className="attachment" data-paste={pastedText.has(f) || undefined}>
                 {onPreviewFile ? (
@@ -1338,7 +1353,6 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             {!target?.ssh && <button type="button" className="btn outline" onClick={() => setAgentsRevision((n) => n + 1)}>Refresh</button>}
           </section>
         ) : <>
-        <label htmlFor="composer-input" className="sr">Message</label>
         {offered && <div className="suggestion-use">
           <button type="button" tabIndex={-1} aria-label="Tab: use the suggested message" onMouseDown={(e) => e.preventDefault()} onClick={takeSuggestion}>
             {matchMedia('(pointer: coarse)').matches ? 'Use' : <kbd>Tab</kbd>}
@@ -1348,7 +1362,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           id="composer-input"
           ref={area}
           rows={1}
-          disabled={disabled}
+          disabled={disabled || launching}
+          aria-label="Message"
           placeholder={offered || placeholder}
           data-suggested={offered ? '' : undefined}
           aria-describedby={offered ? `${slashId}-suggested` : undefined}
@@ -1391,7 +1406,9 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             }
             if (recall.keyDown(e, menu !== null || showSlash || (mentions.length > 0 && Boolean(at)))) return;
             if (e.key === 'Enter' && !e.shiftKey) {
+              if (e.nativeEvent.isComposing) return;
               e.preventDefault();
+              if (e.repeat) return;
               if (showSlash && !shouldSendSlashOnEnter(text, slashChoices, slashActive)) {
                 const choice = slashActive >= 0 ? slashChoices[slashActive] : slashChoices[0];
                 if (choice) { pickSlash(choice); return; }
@@ -1403,7 +1420,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
         />
         <span id={`${slashId}-suggested`} className="sr-only" role="status">{offered && `Suggested message: ${offered}. Press Tab to edit it.`}</span>
         <input className="control-file" ref={picker} type="file" multiple hidden onChange={(e) => { addFiles(Array.from(e.target.files || [])); e.target.value = ''; }} />
-        <div className="bar">
+        <fieldset className="bar" disabled={launching} aria-label="Composer controls">
           <button type="button" className="icon-btn attach-btn" aria-label="Attach files" onClick={() => picker.current?.click()}><Icon name="attach" size={17} /></button>
           {/* Logo and model only; limits are in the menu it opens. No agent says which model its default is. */}
           <button type="button" className="model-btn" aria-haspopup="menu" aria-expanded={menu === 'agent'}
@@ -1457,10 +1474,10 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             <div className="profile-new" role="group" aria-label="Add a profile">
               <div className="profile-new-head">Add a profile</div>
               <label className="profile-field"><span>Name</span>
-                <input type="text" placeholder="Work" value={profileLabel} onChange={(e) => setProfileLabel(e.target.value)} disabled={profileSaving} />
+                <input type="text" aria-label="Profile name" placeholder="Work" value={profileLabel} onChange={(e) => setProfileLabel(e.target.value)} disabled={profileSaving} />
               </label>
               <label className="profile-field"><span>Config folder</span>
-                <input type="text" placeholder="C:\Users\you\.claude-work" value={profileRoot} onChange={(e) => setProfileRoot(e.target.value)} disabled={profileSaving} />
+                <input type="text" aria-label="Profile folder" placeholder="C:\Users\you\.claude-work" value={profileRoot} onChange={(e) => setProfileRoot(e.target.value)} disabled={profileSaving} />
               </label>
               <div className="profile-actions">
                 <button type="button" className="btn outline" disabled={profileSaving}
@@ -1558,7 +1575,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           ) : (
             <button type="button" className="send" aria-label={running ? 'Queue message' : 'Send'} aria-describedby={sendBlocked ? sendBlockedBy : undefined} disabled={(!text.trim() && files.length === 0) || busy || sending || recall.restoring || sendBlocked || disabled} onClick={() => send()}><Icon name="send" size={17} /></button>
           )}
-        </div>
+        </fieldset>
         </>}
       </div>
       <Toast of={ownToast} />
