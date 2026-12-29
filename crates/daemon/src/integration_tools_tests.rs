@@ -134,7 +134,7 @@ async fn fake() -> (Apis, Writes) {
             get(|headers: HeaderMap| async move {
                 AxJson(json!({"id": 3, "title": "Tidy", "state": "OPEN", "author": {"display_name": "Ada"},
                     "source": {"branch": {"name": "tidy"}}, "destination": {"branch": {"name": "main"}},
-                    "description": format!("Seen with {}", auth(&headers)), "links": {"html": {"href": "https://bitbucket.org/acme/app/pull-requests/3"}}}))
+                    "description": format!("{} Seen with {}", "\u{754c}".repeat(5000), auth(&headers)), "links": {"html": {"href": "https://bitbucket.org/acme/app/pull-requests/3"}}}))
             }),
         )
         .route(
@@ -343,7 +343,7 @@ fn linear_fake(w: &Writes, key: &str, body: &Value) -> axum::response::Response 
         };
         json!({"users": {"nodes": users}})
     } else if query.contains("issue(id:") && vars["id"] == "ENG-12" {
-        json!({"issue": {"id": "issue-uuid-12", "identifier": "ENG-12", "title": "Polish the editor", "state": {"name": "Todo"},
+        json!({"issue": {"id": "issue-uuid-12", "identifier": "ENG-12", "title": "Polish the editor", "description": "\u{754c}".repeat(5000), "state": {"name": "Todo"},
         "team": {"key": "ENG", "name": "Engineering", "states": {"nodes": [
             state("state-backlog", "Backlog"),
             state("state-todo", "Todo"),
@@ -917,6 +917,12 @@ async fn the_other_providers_read_and_write_through_their_own_clients() {
     .await
     .expect("bitbucket");
     assert_eq!(pr["title"], "Tidy");
+    assert!(
+        pr["description"]
+            .as_str()
+            .unwrap()
+            .starts_with(&"\u{754c}".repeat(5000))
+    );
     assert_eq!(pr["recent_comments"][0]["body"], "Looks good");
 
     let found = call(
@@ -965,6 +971,16 @@ async fn the_other_providers_read_and_write_through_their_own_clients() {
     .expect("linear, with the pasted key");
     assert_eq!(mine["issues"][0]["id"], "ENG-12");
 
+    let full = call(
+        &db,
+        &apis,
+        &host,
+        "noyce_linear",
+        json!({"action": "get_issue", "id": "ENG-12"}),
+    )
+    .await
+    .expect("full Linear issue");
+    assert_eq!(full["description"], "\u{754c}".repeat(5000));
     // Everyone's, by a word or a state of their own: what an agent cannot see it calls impossible.
     let args = json!({"action": "list_issues", "state": "Todo", "query": "shop", "after": "c0", "limit": 1});
     let all = call(&db, &apis, &host, "noyce_linear", args)
