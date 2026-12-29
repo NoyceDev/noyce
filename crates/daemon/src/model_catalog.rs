@@ -877,11 +877,12 @@ mod tests {
     fn ssh_metadata_uses_an_isolated_folder_and_passes_arguments_without_executing_them() {
         use std::os::unix::fs::PermissionsExt as _;
         let root = tempfile::tempdir().expect("root");
-        let fake = root.path().join("metadata agent's command");
+        let root_dir = root.path().canonicalize().expect("canonical root");
+        let fake = root_dir.join("metadata agent's command");
         std::fs::write(&fake, "#!/bin/sh\nprintf '%s\\n' \"$PWD\" \"$1\" \"$2\"\nprintf 'temporary' > metadata-cache\n").expect("stand-in CLI");
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700))
             .expect("executable");
-        let injected = root.path().join("must-not-exist");
+        let injected = root_dir.join("must-not-exist");
         let argument = format!("$(touch '{}')", injected.display());
         let output = std::process::Command::new("sh")
             .args([
@@ -892,7 +893,7 @@ mod tests {
                 "Model (Medium)",
                 &argument,
             ])
-            .env("TMPDIR", root.path())
+            .env("TMPDIR", &root_dir)
             .output()
             .expect("metadata command");
         assert!(
@@ -904,8 +905,13 @@ mod tests {
         let lines: Vec<_> = stdout.lines().collect();
         assert_eq!(lines.len(), 3);
         let folder = std::path::Path::new(lines[0]);
-        assert!(folder.starts_with(root.path()));
-        assert_ne!(folder, root.path());
+        assert!(
+            folder.starts_with(&root_dir),
+            "folder={} root={}",
+            folder.display(),
+            root_dir.display()
+        );
+        assert_ne!(folder, root_dir.as_path());
         assert!(
             !folder.exists(),
             "only the command's temporary folder is cleaned up"

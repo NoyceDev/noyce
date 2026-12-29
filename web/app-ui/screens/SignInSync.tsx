@@ -204,11 +204,20 @@ export function SignInSync({ source, host }: { source: Source; host?: string }) 
             {view.fingerprint && <code className="pair-own">{view.fingerprint}</code>}
           </Row>
         )}
-        {view.enabled && view.agents.map((a) => (
-          <Row key={a.id} title={a.name} desc={a.note || (a.on ? 'Waiting for the next sync.' : 'Not synced.')}>
-            <Switch label={`Sync the ${a.name} sign-in`} disabled={locked || (!a.available && !a.on)} on={a.on} onChange={(on) => void send({ action: 'set', items: on ? [...chosen, a.id] : chosen.filter((id) => id !== a.id) })} />
-          </Row>
-        ))}
+        {view.enabled && view.agents.map((a) => {
+          const baseNote = a.note || (a.on ? 'Waiting for the next sync.' : a.id === 'claude-code' ? 'Not synced (optional).' : 'Not synced.');
+          const desc = a.id === 'claude-code' && (a.available || a.on)
+            ? <>
+              {baseNote}
+              <span className="pair-warn"> Claude Code refresh tokens are single-use: sharing one sign-in across machines can sign you out on both sides. Prefer signing in directly on each machine (<code>claude auth login</code>) or using a long-lived token (<code>claude setup-token</code>).</span>
+            </>
+            : baseNote;
+          return (
+            <Row key={a.id} title={a.name} desc={desc}>
+              <Switch label={`Sync the ${a.name} sign-in`} disabled={locked || (!a.available && !a.on)} on={a.on} onChange={(on) => void send({ action: 'set', items: on ? [...chosen, a.id] : chosen.filter((id) => id !== a.id) })} />
+            </Row>
+          );
+        })}
         {view.enabled && view.account_note && <p className="set-desc">{view.account_note}</p>}
         {error && <p className="error" role="alert">{error}</p>}
       </Group>

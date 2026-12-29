@@ -453,7 +453,9 @@ export function SshPanel({ source, refreshKey = 0, onLoading }: { source: Source
       .then((r) => {
         const plan = r.plan as AlwaysOnPlan;
         const signInSync = (r.sign_in_sync as AlwaysOnSignInSyncInfo | null) ?? null;
-        const defaultAgents = (signInSync?.agents || []).filter((a) => a.available && (a.on || !signInSync?.enabled)).map((a) => a.id);
+        const defaultAgents = (signInSync?.agents || [])
+          .filter((a) => a.available && (a.on || (!signInSync?.enabled && a.id !== 'claude-code')))
+          .map((a) => a.id);
         setAlwaysOnModal({ target: t, plan, signInSync, provider: 'github', syncSignIns: false, syncAgents: defaultAgents });
       })
       .catch((e: Error) => setError(`Could not inspect ${machineName(t)} for always-on setup: ${reason(e, 'no answer')}.`))
@@ -773,7 +775,7 @@ export function SshPanel({ source, refreshKey = 0, onLoading }: { source: Source
               />
               <span>
                 <strong>Also sync my agent sign-ins to this machine</strong>
-                <span className="faint small">Copies your chosen agent sign-ins over SSH and keeps renewals in sync.</span>
+                <span className="faint small">Copies your chosen agent sign-ins over SSH and keeps renewals in sync. Claude Code stays off by default because its single-use refresh tokens can sign out both machines; run claude auth login on each machine instead.</span>
               </span>
             </label>
           )}

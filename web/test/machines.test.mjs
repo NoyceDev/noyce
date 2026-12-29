@@ -134,3 +134,15 @@ test('parseInventory preserves always_on status per SSH target', () => {
   assert.equal(parsed.alwaysOn.t1.service_kind, 'systemd_user');
   assert.equal(parsed.alwaysOn.t1.last_seen, '2026-12-20T12:00:00Z');
 });
+
+test('Claude Code sign-in sync stays optional and warns about single-use refresh tokens', () => {
+  const read = (p) => readFileSync(new URL(p, import.meta.url), 'utf8');
+  const signInSync = read('../app-ui/screens/SignInSync.tsx');
+  assert.match(signInSync, /a\.id === 'claude-code'/);
+  assert.match(signInSync, /single-use/);
+  assert.match(signInSync, /claude auth login/);
+  assert.match(signInSync, /claude setup-token/);
+  const remoteSession = read('../app-ui/shell/RemoteSession.tsx');
+  assert.match(remoteSession, /a\.id !== 'claude-code'/);
+  assert.match(remoteSession, /Claude Code stays off by default/);
+});
