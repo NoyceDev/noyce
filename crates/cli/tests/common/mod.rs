@@ -20,6 +20,8 @@ pub(crate) fn noyce(home: &Path) -> Command {
         command.env_remove(var);
     }
     command
+        // A distro on this computer has chats of the person too.
+        .env("NOYCE_DISABLE_WSL", "1")
         .env("HOME", home)
         .env("USERPROFILE", home)
         .env("APPDATA", home)
