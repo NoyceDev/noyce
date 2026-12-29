@@ -100,13 +100,18 @@ fn by_the_system(bytes: &[u8], end: &str) -> Result<Vec<u8>, Unreadable> {
 
 /// Draws an SVG. Pictures it names on this computer or the web are not loaded.
 fn draw(bytes: &[u8]) -> Result<Vec<u8>, Unreadable> {
-    let mut options = usvg::Options {
+    let options = usvg::Options {
         font_family: "sans-serif".to_owned(),
         ..usvg::Options::default()
     };
-    options.image_href_resolver.resolve_string = Box::new(|_, _| None);
-    options.fontdb_mut().load_system_fonts();
-    let tree = usvg::Tree::from_data(bytes, &options).map_err(|_| Unreadable::Damaged)?;
+    let fonts = usvg::FontdbResolver::system();
+    let mut resolvers = usvg::Resolvers {
+        font: &fonts,
+        ..usvg::Resolvers::default()
+    };
+    resolvers.image_href.resolve_string = Box::new(|_, _, _| None);
+    let tree =
+        usvg::Tree::from_data(bytes, &options, &resolvers).map_err(|_| Unreadable::Damaged)?;
     let (width, height) = (tree.size().width(), tree.size().height());
     let long = width.max(height);
     #[allow(clippy::cast_precision_loss)]

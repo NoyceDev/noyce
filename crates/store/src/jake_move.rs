@@ -95,7 +95,7 @@ impl Database {
             let mut query = self
                 .conn
                 .prepare_cached(&format!("SELECT * FROM {table}"))?;
-            let names: Vec<String> = query.column_names().iter().map(|&it| it.into()).collect();
+            let names: Vec<String> = query.column_names().map(Into::into).collect();
             let mut rows = query.query([])?;
             while let Some(row) = rows.next()? {
                 let mut out = Map::new();
@@ -137,7 +137,7 @@ impl Database {
             .conn
             .prepare_cached(&format!("SELECT * FROM {table} LIMIT 0"))?;
         // Names come from the table, never from the other machine.
-        let names: Vec<&str> = known.column_names();
+        let names: Vec<&str> = known.column_names().collect();
         let values = names
             .iter()
             .map(|it| row.get(*it).map_or(Sql::Null, to_sql));

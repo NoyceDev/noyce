@@ -351,10 +351,9 @@ fn fax(
     let turned = turned != first.is_some_and(|it| it > 0.5);
     let mut out = GrayImage::from_pixel(width, height, Luma([255]));
     let mut y = 0;
-    let columns = u16::try_from(width).ok()?;
-    let line = |changes: &[u16]| {
+    let line = |changes: &[u32]| {
         if y < height {
-            for (x, color) in (0..width).zip(fax::decoder::pels(changes, columns)) {
+            for (x, color) in (0..width).zip(fax::decoder::pels(changes, width)) {
                 if color == fax::Color::Black {
                     out.put_pixel(x, y, Luma([0]));
                 }
@@ -363,12 +362,7 @@ fn fax(
         y += 1;
     };
     if kind < 0 {
-        fax::decoder::decode_g4(
-            bytes.iter().copied(),
-            columns,
-            u16::try_from(height).ok(),
-            line,
-        )?;
+        fax::decoder::decode_g4(bytes.iter().copied(), width, Some(height), line)?;
     } else if kind == 0 {
         // A page without the mark for its end still has its lines.
         let _ = fax::decoder::decode_g3(bytes.iter().copied(), line);

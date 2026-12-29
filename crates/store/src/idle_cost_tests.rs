@@ -109,12 +109,12 @@ fn heavy_database() -> (tempfile::TempDir, Database) {
 }
 
 /// Thousands of virtual-machine steps `read` takes on `db`.
-fn cost<T>(db: &Database, read: impl FnOnce(&Database) -> T) -> u64 {
+fn cost<T>(db: &mut Database, read: impl FnOnce(&Database) -> T) -> u64 {
     counted(db, STEP, read)
 }
 
 /// Virtual-machine steps `read` takes on `db`, in units of `every`.
-pub(crate) fn counted<T>(db: &Database, every: i32, read: impl FnOnce(&Database) -> T) -> u64 {
+pub(crate) fn counted<T>(db: &mut Database, every: i32, read: impl FnOnce(&Database) -> T) -> u64 {
     let steps = Arc::new(AtomicU64::new(0));
     let counter = Arc::clone(&steps);
     db.conn
@@ -141,7 +141,7 @@ type Read = Box<dyn Fn(&Database)>;
 /// retention pass. A walk over the history blows these budgets many times over.
 #[test]
 fn repeated_reads_stay_cheap_on_a_heavy_database() {
-    let (_dir, db) = heavy_database();
+    let (_dir, mut db) = heavy_database();
     db.purge_quota_snapshots_older_than(2).expect("retention");
     let checks: [(&str, u64, Read); 6] = [
         (
@@ -196,7 +196,7 @@ fn repeated_reads_stay_cheap_on_a_heavy_database() {
     let over: Vec<String> = checks
         .iter()
         .filter_map(|(name, budget, read)| {
-            let spent = cost(&db, read);
+            let spent = cost(&mut db, read);
             (spent > *budget).then(|| format!("{name}: {spent}k steps (budget {budget}k)"))
         })
         .collect();
