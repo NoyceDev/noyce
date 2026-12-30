@@ -104,6 +104,7 @@ import { isRemoteChat, RemoteChatBar } from '../shell/RemoteSession';
 import { PrLoopSection } from '../ui/PrPanel';
 import { PrTab } from '../ui/PrTab';
 import { AgentGraphPane, AgentGraphRow } from '../ui/AgentGraphPane';
+import { TaskOutputPane } from '../ui/TaskOutput';
 import { WorktreeSetupPanel } from '../shell/WorktreeSetupPanel';
 import type { WorkspaceBridge } from '../shell/Search';
 import { changesFromFiles, changesFromStatus, diffStats } from '../data/local';
@@ -1010,7 +1011,7 @@ type ConversationState = ReturnType<typeof useConversation>;
  * The transcript and composer of one chat, used by the main chat and by chat panes. Files,
  * links and terminals it opens go to the workspace through the callbacks.
  */
-function Conversation({ conv, source, chat, limits, onChanged, onOpenPreview, onOpenChange, onOpenBrowser, onOpenTerminal, onAskSideChat, onOpenChat }: {
+function Conversation({ conv, source, chat, limits, onChanged, onOpenPreview, onOpenChange, onOpenBrowser, onOpenTerminal, onAskSideChat, onOpenChat, onOpenTask }: {
   conv: ConversationState;
   source: Source;
   chat: ChatT;
@@ -1021,6 +1022,7 @@ function Conversation({ conv, source, chat, limits, onChanged, onOpenPreview, on
   onOpenChange?: (change: Change) => void;
   onOpenBrowser: (url?: string) => void;
   onOpenTerminal: () => void;
+  onOpenTask: (task: { id: string; label: string }) => void;
   /** Ask in side chat from the selection toolbar, with the selected text. */
   onAskSideChat?: (text: string, question?: string) => Promise<boolean>;
   /** Opens another chat, e.g. a side chat's main chat. */
@@ -1240,7 +1242,7 @@ function Conversation({ conv, source, chat, limits, onChanged, onOpenPreview, on
             A problem stays until dismissed, so it can be read in full. */}
         {error && !(toast && noteNewer) ? <p className="chat-toast notice" role="alert"><span className="grow">{error}</span><button type="button" className="icon-btn chat-toast-close" aria-label="Dismiss" onClick={() => setError('')}><Icon name="close" size={14} /></button></p>
           : <Toast of={notice} />}
-        <LiveActivityPill source={source} chat={chat} onOpenChat={onOpenChat} onError={setError} />
+        <LiveActivityPill source={source} chat={chat} onOpenChat={onOpenChat} onOpenTask={onOpenTask} onError={setError} />
         {source.desktop && <GuestBar source={source} chat={chat} />}
         {setup && setupShown && <div id={isOffline ? undefined : blockedId} className="composer-notice"><SetupNotice source={source} chat={chat} setup={setup} onDone={() => { reloadSetup(); load(); }} onTerminal={() => openTerminal()} /></div>}
         {chat.hibernated && (
@@ -1447,7 +1449,7 @@ function chatStateLabel(item: ChatT, short = false): string {
  * two agents can be watched and answered side by side. Closing the pane only hides it; the
  * agent keeps running.
  */
-function ChatPane({ paneId, source, chat, limits, position, onChanged, onSwitchedSession, onOpenMain, onClose, onOpenPreview, onOpenChange, onOpenBrowser, onOpenTerminal, onAskSideChat, onOpenChat }: {
+function ChatPane({ paneId, source, chat, limits, position, onChanged, onSwitchedSession, onOpenMain, onClose, onOpenPreview, onOpenChange, onOpenBrowser, onOpenTerminal, onAskSideChat, onOpenChat, onOpenTask }: {
   paneId: WorkspacePane;
   source: Source;
   chat: ChatT;
@@ -1461,6 +1463,7 @@ function ChatPane({ paneId, source, chat, limits, position, onChanged, onSwitche
   onOpenChange?: (change: Change) => void;
   onOpenBrowser: (url?: string) => void;
   onOpenTerminal: () => void;
+  onOpenTask: (task: { id: string; label: string }) => void;
   onAskSideChat?: (text: string, question?: string) => Promise<boolean>;
   onOpenChat?: (id: string) => void;
 }) {
@@ -1483,7 +1486,7 @@ function ChatPane({ paneId, source, chat, limits, position, onChanged, onSwitche
         <button type="button" className="icon-btn" aria-label={`Close chat pane: ${title}`} title="Close pane. The agent keeps running." onClick={onClose}><Icon name="close" size={16} /></button>
       </header>
       <Conversation conv={conv} source={source} chat={chat} limits={limits} onChanged={onChanged}
-        onOpenPreview={onOpenPreview} onOpenChange={onOpenChange} onOpenBrowser={onOpenBrowser} onOpenTerminal={onOpenTerminal} onAskSideChat={onAskSideChat} onOpenChat={onOpenChat} />
+        onOpenPreview={onOpenPreview} onOpenChange={onOpenChange} onOpenBrowser={onOpenBrowser} onOpenTerminal={onOpenTerminal} onAskSideChat={onAskSideChat} onOpenChat={onOpenChat} onOpenTask={onOpenTask} />
     </section>
   );
 }
@@ -1610,6 +1613,8 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   const [prViews, setPrViews] = useState<(number | 'new')[]>([]);
   // Agent graphs open as tabs: a chat id, or `all` for every active chat (AgentGraphPane.tsx).
   const [graphViews, setGraphViews] = useState<string[]>([]);
+  // What background tasks print (TaskOutput.tsx), each of this chat or of one beside it.
+  const [taskViews, setTaskViews] = useState<{ chat: string; id: string; label: string }[]>([]);
   // The Workers pane: this chat's workers and its folder's plans (WorkersPane.tsx).
   const [workersPaneOpen, setWorkersPaneOpen] = useState(false);
   const [spotifyPaneOpen, setSpotifyPaneOpen] = useState(false);
@@ -1659,6 +1664,10 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   const openPrPane =(n: number | 'new') => withRoom(`pr:${n}`, n === 'new' ? 'a new pull request' : `pull request ${n}`, () => {
     setPrViews((ids) => ids.includes(n) ? ids : [...ids, n]);
     activatePane(`pr:${n}`);
+  });
+  const openTaskPane = (of: string, { id, label }: { id: string; label: string }) => withRoom(`task:${of}/${id}`, label, () => {
+    setTaskViews((views) => views.some((view) => view.chat === of && view.id === id) ? views : [...views, { chat: of, id, label }]);
+    activatePane(`task:${of}/${id}`);
   });
   const openGraphPane = (target: string) => withRoom(`graph:${target}`, target === 'all' ? 'the agent graph of every active chat' : 'the agent graph', () => {
     setGraphViews((ids) => ids.includes(target) ? ids : [...ids, target]);
@@ -1825,6 +1834,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
       if (stored.spotify === true) setSpotifyPaneOpen(true);
       if (stored.device === true) setDevicePaneOpen(true);
       if (Array.isArray(stored.graphs)) setGraphViews(stored.graphs.filter((id: unknown): id is string => typeof id === 'string' && /^[^\x00-\x1f]{1,512}$/.test(id)).slice(0, 4));
+      if (Array.isArray(stored.tasks)) setTaskViews(stored.tasks.filter((view: { chat?: unknown; id?: unknown; label?: unknown }) => [view?.chat, view?.id, view?.label].every((word) => typeof word === 'string' && /^[^\x00-\x1f]{1,512}$/.test(word))).slice(0, 8));
       if (Array.isArray(stored.prs)) setPrViews(stored.prs.filter((n: unknown): n is number | 'new' => n === 'new' || (Number.isInteger(n) && (n as number) > 0)).slice(0, 8));
       if (Array.isArray(stored.chats)) setChatViews(stored.chats.filter((id: unknown): id is string => typeof id === 'string' && id !== chat.id && /^[^\x00-\x1f]{1,512}$/.test(id)).slice(0, 8));
       const paths: string[] = Array.isArray(stored.files) ? stored.files.filter((path: unknown): path is string => typeof path === 'string').slice(0, 64) : [];
@@ -1852,9 +1862,9 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   }, [source, resourceKey]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (restoringResources) return;
-    try { localStorage.setItem(resourceKey, JSON.stringify({ version: 1, browsers: browserViews, files: previews.filter((item) => item.inRepo).map((item) => item.path), agentTerminal: terminal === 'agent', terminals: terminalViews.map((view) => ({ id: view.id, chatId: view.chat.id, workspace: view.workspace })), chats: chatViews, prs: prViews, graphs: graphViews, workers: workersPaneOpen, spotify: spotifyPaneOpen, device: devicePaneOpen })); }
+    try { localStorage.setItem(resourceKey, JSON.stringify({ version: 1, browsers: browserViews, files: previews.filter((item) => item.inRepo).map((item) => item.path), agentTerminal: terminal === 'agent', terminals: terminalViews.map((view) => ({ id: view.id, chatId: view.chat.id, workspace: view.workspace })), chats: chatViews, prs: prViews, graphs: graphViews, tasks: taskViews, workers: workersPaneOpen, spotify: spotifyPaneOpen, device: devicePaneOpen })); }
     catch { /* Resource views remain usable without persistent storage. */ }
-  }, [previews, terminalViews, terminal, browserViews, chatViews, prViews, graphViews, workersPaneOpen, spotifyPaneOpen, devicePaneOpen, restoringResources, resourceKey]);
+  }, [previews, terminalViews, terminal, browserViews, chatViews, prViews, graphViews, taskViews, workersPaneOpen, spotifyPaneOpen, devicePaneOpen, restoringResources, resourceKey]);
   const [gitPaneOpen, setGitPaneOpen] = useState(false);
   // The toolbar and Git pane need branch, dirty status, and upstream sync info even when Overview is
   // unmounted (phone or collapsed desktop sidebar), so read whenever Overview is absent or Git opens.
@@ -1906,6 +1916,10 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   for (const target of graphViews) {
     paneTitles.set(`graph:${target}`, target === 'all' ? 'Agent graph · All active' : 'Agent graph');
     panes.push(`graph:${target}`);
+  }
+  for (const { chat: of, id, label } of taskViews) {
+    paneTitles.set(`task:${of}/${id}`, label);
+    panes.push(`task:${of}/${id}`);
   }
   for (const n of prViews) {
     paneTitles.set(`pr:${n}`, n === 'new' ? 'New pull request' : `PR #${n}`);
@@ -2076,6 +2090,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
     else if (pane.startsWith('browser:')) closeBrowser(pane);
     else if (pane.startsWith('chat:')) closeChatPane(pane.slice(5));
     else if (pane.startsWith('graph:')) setGraphViews((ids) => ids.filter((id) => `graph:${id}` !== pane));
+    else if (pane.startsWith('task:')) setTaskViews((views) => views.filter(({ chat: of, id }) => `task:${of}/${id}` !== pane));
     else if (pane.startsWith('pr:')) setPrViews((ids) => ids.filter((n) => `pr:${n}` !== pane));
     else if (pane.startsWith('plugin:')) setPluginViews((keys) => keys.filter((key) => `plugin:${key}` !== pane));
     else if (pane.startsWith('file:')) closePreview(pane.slice(5));
@@ -2387,7 +2402,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
           onToast={setToast}
         />
         <Conversation conv={conv} source={source} chat={chat} limits={limits} onChanged={onChanged}
-          onOpenPreview={openPreview} onOpenChange={openChange} onOpenBrowser={openBrowser} onOpenTerminal={() => openTerminal()}
+          onOpenPreview={openPreview} onOpenChange={openChange} onOpenBrowser={openBrowser} onOpenTerminal={() => openTerminal()} onOpenTask={(task) => openTaskPane(chat.id, task)}
           onAskSideChat={(text, question) => sideChats.ask(chat, text, question)} onOpenChat={(target) => (findChat(target) ? openChatPane(target) : onOpenChat(target))} />
       </section>
 
@@ -2517,7 +2532,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
           onOpenMain={() => openAsMain(id, other)} onClose={() => closeChatPane(id)}
           // Files from another chat open read-only here: saving would write into this chat's folder.
           onOpenPreview={(p) => openPreview({ ...p, inRepo: false })} onOpenChange={openChange} onOpenBrowser={openBrowser}
-          onOpenTerminal={() => attachTerminal(other.hostedId || other.id, other, false)}
+          onOpenTerminal={() => attachTerminal(other.hostedId || other.id, other, false)} onOpenTask={(task) => openTaskPane(other.id, task)}
           onAskSideChat={(text, question) => sideChats.ask(other, text, question)}
           onOpenChat={(target) => (target === chat.id || target === chat.hostedId ? activatePane('chat') : findChat(target) ? openChatPane(target) : onOpenChat(target))} />;
       })}
@@ -2540,6 +2555,13 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
           onClose={() => closePane(`graph:${target}`)} onOpenChat={(id) => (id === chat.id || id === chat.hostedId ? activatePane('chat') : findChat(id) ? openChatPane(id) : onOpenChat(id))}
           onOpenGraph={openGraphPane} onOpenDiff={openGraphDiff} onToast={setToast} />
       ))}
+      {taskViews.map(({ chat: of, id, label }) => {
+        const paneId: WorkspacePane = `task:${of}/${id}`;
+        return (
+          <SendToAgent.Provider key={paneId} value={agentTarget(findPaneChat(of) ?? chat)}><TaskOutputPane paneId={paneId} source={source} chatId={of} taskId={id} label={label}
+            position={splitPanes.positions[paneId]} layoutControl={<PaneDragHandle pane={paneId} />} onClose={() => closePane(paneId)} /></SendToAgent.Provider>
+        );
+      })}
       {prViews.map((n) => (
         <SendToAgent.Provider key={n} value={agentTarget(targetChatFor(`pr:${n}`))}><PrTab source={source} chat={targetChatFor(`pr:${n}`)} number={n} paneId={`pr:${n}`} position={splitPanes.positions[`pr:${n}`]}
           layoutControl={<><PaneDragHandle pane={`pr:${n}`} />{pinControl(`pr:${n}`)}</>} onClose={() => closePane(`pr:${n}`)} onCreated={prCreated} onSendToAgent={sendPrPrompt} onToast={setToast} /></SendToAgent.Provider>

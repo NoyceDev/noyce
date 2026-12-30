@@ -2748,6 +2748,7 @@ async fn dispatch_request(
             | "worktree_setup_retry",
         ) => on_heap(|| crate::worktree_api::remote_command(db, &request)).await,
         Some("running") => crate::running::command(db, &request).await,
+        Some("task_output") => crate::task_output::command(db, &request).await,
         Some("pull_requests" | "pull_request_chat") => {
             crate::pull_requests::command(db, &request).await
         }
@@ -8509,6 +8510,7 @@ mod remote_sharing_tests {
             json!({"type":"chat","session_id":id,"from":format!("ev-{id}")}),
             json!({"type":"chat_find","session_id":id,"query":"deploy"}),
             json!({"type":"message_being_written","session_id":id}),
+            json!({"type":"task_output","session_id":id,"task_id":"b1"}),
             json!({"type":"prompt","session_id":id,"text":"hello"}),
             json!({"type":"repo_files","session_id":id}),
             json!({"type":"repo_file","session_id":id,"path":"README.md"}),

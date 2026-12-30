@@ -6,6 +6,7 @@ pub mod agent_tools;
 pub mod claude_token;
 mod claude_trust;
 pub mod codex_app_server;
+mod command_output;
 mod history;
 pub mod mcp_servers;
 pub mod protocol_host;
@@ -14,6 +15,7 @@ mod web_access;
 mod worktree_ports;
 mod writing;
 pub mod wsl;
+pub use command_output::command_output;
 pub use web_access::{
     WEB_ACCESS_ENV, set_web_enabled, web_access_env, web_allowed, web_args, web_enabled,
 };
@@ -1249,6 +1251,8 @@ pub struct Scrollback {
     suggestion: String,
     /// The message the agent is writing, in memory only.
     writing: noyce_core::writing::Writing,
+    /// What the commands of a protocol host's agent print, in memory only.
+    commands: noyce_core::task_output::CommandOutputs,
     /// Reads it from the screen, for the agent that hands it to nobody (Codex in its terminal).
     reply: Option<writing::ScreenReader>,
     /// Its position when a reader last asked, and since when it has been that.
@@ -1292,6 +1296,7 @@ impl Scrollback {
             limit_message: None,
             suggestion: String::new(),
             writing: noyce_core::writing::Writing::default(),
+            commands: noyce_core::task_output::CommandOutputs::default(),
             reply: None,
             written: None,
             reader: None,
@@ -2200,6 +2205,7 @@ pub(crate) async fn serve_host(parts: HostParts<'_>) -> Result<(), Error> {
             "/writing",
             get(writing::get_handler).post(writing::post_handler),
         )
+        .route("/command-output", get(command_output::get_handler))
         .route("/input", post(host_input_handler))
         .route("/retry-enter", post(host_retry_enter_handler))
         .route(

@@ -52,6 +52,7 @@ pub mod slash_commands;
 pub mod spotify;
 pub mod subagent;
 pub mod suggestion;
+pub mod task_output;
 pub mod tidy;
 pub mod update;
 pub mod worker_lifecycle;

@@ -3717,6 +3717,16 @@ span.git-hunk-pick { display: inline-block; width: 14px; }
 .plugin-pane-head .faint { font-size: var(--t-small); }
 .plugin-pane-frame { flex: 1; width: 100%; min-height: 0; border: 0; background: var(--panel); }
 .plugin-pane-note { padding: var(--s4); color: var(--muted); }
+/* What a background task prints: a pane of a chat, and a window on the Running page. */
+.task-output-bar { flex: none; display: flex; align-items: center; gap: var(--s2); min-height: 36px; padding: 0 var(--s2) 0 var(--s3); border-bottom: 1px solid var(--line); }
+.task-output-bar > * { margin-block: 0; }
+.task-output-bar .dot.failed { background: var(--danger); }
+.task-output-note { flex: none; margin: var(--s2) var(--s3) 0; }
+.task-output-scroll { flex: 1; min-height: 0; overflow: auto; padding: var(--s3); overscroll-behavior: contain; }
+.task-output-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.task-output-scroll pre { margin: 0; font-family: var(--mono); font-size: var(--t-small); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.task-output-window { display: flex; flex-direction: column; width: min(860px, calc(100vw - 32px)); height: min(620px, 80dvh); padding: 0; overflow: hidden; }
+.task-output-window h2 { min-width: 0; }
 .spend-explain { margin: 0; padding-left: 1.2em; display: grid; gap: var(--s1); }
 
 /* Status bar: percentage, window letter (S session, W weekly) and a hover card with every window. */

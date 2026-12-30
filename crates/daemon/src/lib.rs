@@ -148,6 +148,7 @@ mod ssh_limits;
 mod ssh_remote;
 mod support;
 pub mod sync;
+mod task_output;
 mod tasks;
 mod tidy;
 mod tidy_review;
