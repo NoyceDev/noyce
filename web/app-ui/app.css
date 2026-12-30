@@ -275,9 +275,12 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
     --rail-ease: cubic-bezier(0.32, 0.72, 0, 1);
     width: var(--sidebar-width, 300px);
     overflow: hidden;
-    transition: width 260ms var(--rail-ease);
+    /* The gap to the page grows with the width. The handle lies in it: it comes and goes at once. */
+    margin-right: var(--s3);
+    transition: width 260ms var(--rail-ease), margin-right 260ms var(--rail-ease);
   }
-  .sidebar-shell[data-collapsed='true'] { width: 56px; }
+  .sidebar-shell + .resizer { margin-left: calc(-1 * var(--s3)); }
+  .sidebar-shell[data-collapsed='true'] { width: 56px; margin-right: 0; }
   .sidebar-shell > .sidebar { height: 100%; padding-top: 6px; }
   /* 12px sidebar padding + 7px = the icon centred in the 56px rail. */
   .sidebar-shell .nav-row { padding-left: 7px; overflow: hidden; white-space: nowrap; transition: width 260ms var(--rail-ease), background-color var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out); }
@@ -5442,21 +5445,27 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
 /* The browser of a chat that is not on screen, for its agent. */
 .kept-browser { position: fixed; left: -4000px; top: 0; width: 1280px; height: 860px; visibility: hidden; pointer-events: none; }
 
-.chat-scope { display: flex; align-items: center; gap: 8px; margin: 8px 4px 0; padding: 0 10px; background: var(--panel); color: var(--text-2); border-radius: var(--r-sm); }
-.chat-scope .control-select { flex: 1; min-width: 0; height: 36px; font: inherit; color: inherit; background: var(--panel); border: 0; cursor: pointer; }
+/* The picture lies on the control, so all of it is one thing to point at. */
+.chat-scope { position: relative; display: flex; align-items: center; margin: 8px 4px 0; color: var(--text-2); }
+.chat-scope > svg { position: absolute; left: 10px; pointer-events: none; }
+.chat-scope .control-select { flex: 1; min-width: 0; height: 36px; padding-left: 34px; font: inherit; color: inherit; border: 0; cursor: pointer; }
+.chat-scope .control-select:not(:hover, [aria-expanded='true']) { background: var(--panel); }
 .sidebar-tree-wrap > .section-head, .active-chats .section-head { margin-top: 6px; font-weight: 500; flex: none; }
 .active-chats { flex: none; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
 .active-chats small { font: inherit; margin-left: auto; padding-right: 8px; }
 .active-list { max-height: clamp(112px, 24vh, 320px); overflow-y: auto; }
 .active-list .chat-row-wrap { margin-left: 0; }
-.active-list .chat-row { row-gap: 3px; }
-.active-list .when { display: none; }
-.active-list .hit { margin-left: calc(7px + var(--s2)); }
+/* One line each: the dot says how it is, the note where it is or that it waits. */
+.active-list .chat-row { height: 32px; flex-wrap: nowrap; padding-block: 0; }
+.active-list :is(.when, .chat-machine > .ellipsis) { display: none; }
+.active-list :is(.hit, .chat-machine) { flex: none; margin-left: 0; }
+.active-list .hit { max-width: 40%; }
+.active-list .chat-row { container-type: inline-size; }
+@container (max-width: 200px) { .active-list .hit { display: none; } }
 @media (min-width: 761px) {
-  .sidebar-shell[data-collapsed='false'] .nav-rows { display: grid; grid-template-columns: repeat(auto-fit, minmax(max(34%, min(100%, 128px)), 1fr)); flex: none; }
-  .sidebar-shell[data-collapsed='false'] .nav-rows > :first-child { grid-column: 1 / -1; }
-  .sidebar-shell[data-collapsed='false'] .nav-rows .nav-row { height: 32px; padding-inline: 10px; gap: 7px; font-size: var(--t-small); }
-  .sidebar-shell[data-collapsed='false'] .nav-rows .nav-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* Low rows leave the chats their room. Open and closed alike: another height or order would move the icons. */
+  .nav-rows .nav-row { height: 32px; }
+  .nav-rows .nav-label { overflow: hidden; text-overflow: ellipsis; }
 }
 
 .sidebar-tree-wrap:has(.active-chats) { min-height: calc(180px + clamp(112px, 24vh, 320px)); }

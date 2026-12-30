@@ -296,7 +296,8 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, phone = false,
     window.addEventListener('pointerdown', close); window.addEventListener('keydown', close);
     return () => { window.removeEventListener('pointerdown', close); window.removeEventListener('keydown', close); };
   }, [filterOpen]);
-  const active = phone || collapsed || archivedChats || snoozedChats ? [] : groups
+  // Closed too: the list fades out as it is, and Settings below it stays where it was.
+  const active = phone || archivedChats || snoozedChats ? [] : groups
     .flatMap((group) => group.chats)
     .filter((chat) => chat.state === 'waiting' || chat.state === 'running')
     .sort((a, b) => Number(b.state === 'waiting') - Number(a.state === 'waiting') || byPlace(a, b));
@@ -338,7 +339,7 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, phone = false,
             {active.map((c) => (
               <ChatRow key={c.id} chat={c} current={chatId === c.id || Boolean(chatId && chatId === c.hostedId)}
                 machines={machines} peer={peers.has(c.id)} source={source} onOpen={onOpenChat} onChanged={onChanged}
-                hit={[c.project, peers.get(c.id)?.machine.name, c.state === 'waiting' ? 'Needs you' : 'Working'].filter(Boolean).join(' · ')} />
+                hit={c.state === 'waiting' ? 'Needs you' : [c.project, peers.get(c.id)?.machine.name].filter(Boolean).join(' · ')} />
             ))}
           </div>
         </section>
