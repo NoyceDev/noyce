@@ -149,7 +149,7 @@ for (const width of WIDTHS) {
     await expect(tasks.getByRole('complementary', { name: 'Task preview' })).toBeVisible();
     await expect(tasks.getByText('ENG-43').first()).toBeVisible();
     expect(await noSideScroll(page)).toBeLessThanOrEqual(0);
-    expect(await tasks.locator('.tasks-list').evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+    expect(await tasks.locator('.op-tasks-scroll').evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
     await page.screenshot({ path: `test-results/ui-pass/jira-${width}.png` });
   });
 

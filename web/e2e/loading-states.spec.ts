@@ -13,15 +13,15 @@ test('insights shows a shaped skeleton while loading, then the reason and a styl
   // The fixture chats are older than 30 days.
   await page.addInitScript(() => localStorage.setItem('noyce-app-range', 'all'));
   await openApp('#/insights');
-  await expect(page.locator('.insights-main .sk-insights')).toBeVisible();
-  const alert = page.locator('.insights-main .load-error[role="alert"]');
+  await expect(page.locator('.insights-page .sk-insights')).toBeVisible();
+  const alert = page.locator('.insights-page .load-error[role="alert"]');
   await expect(alert).toBeVisible();
   await expect(alert).toContainText('Could not load insights');
-  await expect(page.locator('.insights-main .sk-insights')).toHaveCount(0);
+  await expect(page.locator('.insights-page .sk-insights')).toHaveCount(0);
   const retry = alert.getByRole('button', { name: /Retry/ });
   await expect(retry).toHaveClass(/btn/);
   await retry.click();
-  await expect(page.locator('.summary')).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Usage summary' })).toBeVisible();
   await expect(alert).toHaveCount(0);
 });
 

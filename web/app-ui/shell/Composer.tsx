@@ -939,7 +939,12 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
       for (let up = el.parentElement; up; up = up.parentElement) {
         if (getComputedStyle(up).overflowY !== 'visible') top = Math.max(top, up.getBoundingClientRect().top);
       }
-      el.querySelectorAll<HTMLElement>('.menu').forEach((m) => m.style.setProperty('--menu-room', `${Math.max(120, Math.floor(m.getBoundingClientRect().bottom - top - 8))}px`));
+      el.querySelectorAll<HTMLElement>('.menu').forEach((m) => {
+        // Measure the untransformed anchor rather than the menu's own rect, which is shifted while gc-pop animates.
+        const anchor = m.offsetParent instanceof HTMLElement ? m.offsetParent : el;
+        const bottom = anchor.getBoundingClientRect().top - 8;
+        m.style.setProperty('--menu-room', `${Math.max(120, Math.floor(bottom - top - 8))}px`);
+      });
     };
     fit();
     window.addEventListener('resize', fit);
@@ -1474,10 +1479,10 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             <div className="profile-new" role="group" aria-label="Add a profile">
               <div className="profile-new-head">Add a profile</div>
               <label className="profile-field"><span>Name</span>
-                <input type="text" aria-label="Profile name" placeholder="Work" value={profileLabel} onChange={(e) => setProfileLabel(e.target.value)} disabled={profileSaving} />
+                <input type="text" placeholder="Work" value={profileLabel} onChange={(e) => setProfileLabel(e.target.value)} disabled={profileSaving} />
               </label>
               <label className="profile-field"><span>Config folder</span>
-                <input type="text" aria-label="Profile folder" placeholder="C:\Users\you\.claude-work" value={profileRoot} onChange={(e) => setProfileRoot(e.target.value)} disabled={profileSaving} />
+                <input type="text" placeholder="C:\Users\you\.claude-work" value={profileRoot} onChange={(e) => setProfileRoot(e.target.value)} disabled={profileSaving} />
               </label>
               <div className="profile-actions">
                 <button type="button" className="btn outline" disabled={profileSaving}

@@ -212,7 +212,7 @@ test('Jira picker shows a failed start beside the buttons, with a reason and Ret
   await expect(page.getByRole('combobox', { name: 'Project folder' })).toBeEnabled();
   await page.getByRole('button', { name: 'Start chat' }).click();
 
-  const alert = page.locator('.tasks-actions').getByRole('alert');
+  const alert = page.locator('.op-launch-dock').getByRole('alert');
   await expect(alert).toContainText('Could not start a chat for ENG-42: Could not create worktree.');
   await expect(alert).toContainText('project folder is there');
   await alert.getByRole('button', { name: 'Retry' }).click();

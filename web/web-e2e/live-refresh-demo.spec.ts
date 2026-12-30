@@ -91,13 +91,16 @@ test('archiving a project hides it from the sidebar at once', async ({ page }) =
 test('deleting a scheduled task removes it from the list at once', async ({ page }) => {
   await openDemo(page);
   await sidebar(page).getByRole('button', { name: 'Automations' }).click();
-  const list = page.getByRole('tabpanel');
-  await expect(list.getByText('Dependency check').first()).toBeVisible({ timeout: 15_000 });
-  const item = list.locator('li.auto-item').filter({ hasText: 'Dependency check' });
-  await item.getByRole('button', { name: 'Delete' }).click();
-  await expect(item.getByText('Delete this task?')).toBeVisible();
-  await item.getByRole('button', { name: 'Delete' }).click();
-  await expect(list.locator('li.auto-item').filter({ hasText: 'Dependency check' })).toHaveCount(0, { timeout: 3_000 });
+  const panel = page.getByRole('tabpanel');
+  const rows = panel.getByRole('list', { name: 'Scheduled tasks' }).locator('li');
+  const item = rows.filter({ hasText: 'Dependency check' });
+  await expect(item).toBeVisible({ timeout: 15_000 });
+  await item.click();
+  const details = panel.getByRole('complementary', { name: 'Task details' });
+  await details.getByRole('button', { name: 'Delete task' }).click();
+  await expect(details.getByText('Delete this task?')).toBeVisible();
+  await details.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(rows.filter({ hasText: 'Dependency check' })).toHaveCount(0, { timeout: 3_000 });
 });
 
 test('Jake has a conversation to look at, and his draft can be sent', async ({ page }) => {

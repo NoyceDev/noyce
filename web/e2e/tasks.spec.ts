@@ -25,7 +25,7 @@ test('Tasks switches sources cleanly and sends the filters to each one', async (
   await openApp();
   await page.getByRole('navigation', { name: 'Projects and chats' }).getByRole('button', { name: 'Tasks', exact: true }).click();
   await page.getByRole('tab', { name: 'Linear' }).click();
-  await expect(page.locator('.tasks-row')).toHaveCount(2);
+  await expect(page.locator('.op-task-row')).toHaveCount(2);
   await expect(page.getByText('Start in worktree creates branch eng-1-fix.')).toBeVisible();
   const linear = asked.filter((a) => a.provider === 'linear').at(-1)!;
   expect(linear.mine).toBe(true);
@@ -37,7 +37,7 @@ test('Tasks switches sources cleanly and sends the filters to each one', async (
   // GitHub fails here: its error shows alone, never under the Linear list.
   await page.getByRole('tab', { name: 'GitHub' }).click();
   await expect(page.getByRole('alert')).toContainText('not a git repository');
-  await expect(page.locator('.tasks-row')).toHaveCount(0);
+  await expect(page.locator('.op-task-row')).toHaveCount(0);
   expect(typeof asked.filter((a) => a.provider === 'github').at(-1)?.repo_path).toBe('string');
 });
 
@@ -51,10 +51,10 @@ test('Tasks fits a phone without side scrolling', async ({ page, openApp }) => {
   await openApp();
   await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Tasks' }).click();
   await page.getByRole('tab', { name: 'Linear' }).click();
-  await expect(page.locator('.tasks-row')).toHaveCount(2);
+  await expect(page.locator('.op-task-row')).toHaveCount(2);
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(overflow).toBeLessThanOrEqual(0);
-  const list = await page.locator('.tasks-list').evaluate((el) => el.scrollWidth - el.clientWidth);
+  const list = await page.locator('.op-tasks-scroll').evaluate((el) => el.scrollWidth - el.clientWidth);
   expect(list).toBeLessThanOrEqual(0);
 });
 
@@ -76,12 +76,12 @@ test('a task can start on an SSH machine, with that machine\'s agents', async ({
   await openApp();
   await page.getByRole('navigation', { name: 'Projects and chats' }).getByRole('button', { name: 'Tasks', exact: true }).click();
   await page.getByRole('tab', { name: 'Linear' }).click();
-  await expect(page.locator('.tasks-row')).toHaveCount(1);
+  await expect(page.locator('.op-task-row')).toHaveCount(1);
   await page.getByRole('combobox', { name: 'Runs on' }).click();
   await page.getByRole('option', { name: 'My VM' }).click();
   await expect(page.getByRole('combobox', { name: 'Project folder' })).toHaveCount(0);
   await expect(page.getByRole('combobox', { name: 'Agent' })).toContainText('Codex');
-  await expect(page.getByText('Starts in /home/ubuntu on My VM.')).toBeVisible();
+  await expect(page.getByText('Starts in /home/ubuntu on My VM')).toBeVisible();
   await page.getByRole('button', { name: 'Start chat' }).click();
   await expect.poll(() => launched.length).toBe(1);
   expect(launched[0]).toMatchObject({ target_id: 'vm1', agent: 'codex', worktree: false });

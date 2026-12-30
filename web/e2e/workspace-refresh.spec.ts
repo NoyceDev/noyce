@@ -77,9 +77,9 @@ test('automations has three tabs, explains scheduled tasks, and the form says wh
   await expect(page.getByRole('heading', { name: 'Automations' })).toBeVisible();
   await expect(page.getByText('Let agents work without you starting each chat.')).toBeVisible();
   await expect(page.getByRole('tab')).toHaveText(['Scheduled tasks', 'Bots', 'Runs']);
-  // The intro under the heading, and the empty state's own example.
-  await expect(page.getByText(/Write a prompt once and an agent runs it on its own, on a schedule or when something happens on GitHub/)).toBeVisible();
-  await expect(page.getByText(/Write a prompt once and an agent runs it on a schedule, for example every morning/)).toBeVisible();
+  // The empty state explains scheduled tasks.
+  await expect(page.getByText('No scheduled tasks yet')).toBeVisible();
+  await expect(page.getByText(/Write a prompt once and an agent runs it in a fresh worktree on a schedule/)).toBeVisible();
   expect((await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze()).violations).toEqual([]);
   await page.getByRole('button', { name: 'New scheduled task' }).click();
   const save = page.getByRole('button', { name: 'Save task', exact: true });
@@ -127,8 +127,8 @@ test('Run now starts at once without approval and a missing folder fails with th
   await page.getByLabel('Project folder').fill('Z:/noyce-missing-test-project');
   await page.getByLabel('What should the agent do?').fill('Run the project checks.');
   await page.getByRole('button', { name: 'Save task', exact: true }).click();
-  // The "Saved ..." notice names the task too, so match the task's own title.
-  await expect(page.getByText('Missing project check', { exact: true })).toBeVisible();
+  // The "Saved ..." notice names the task too, so match the task's own row in the list.
+  await expect(page.getByRole('list', { name: 'Scheduled tasks' }).getByText('Missing project check', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Run now', exact: true }).click();
   await page.getByRole('tab', { name: /Runs/ }).click();
   await expect(page.getByText('Failed', { exact: true })).toBeVisible();
@@ -827,7 +827,7 @@ test('mobile Insights sticky header matches its containing surface', async ({ pa
   await openApp('#/insights');
   for (const theme of ['light', 'dark']) {
     await setTheme(page, theme);
-    const colors = await page.locator('.insights-page .page-head').evaluate((header) => [getComputedStyle(header).backgroundColor, getComputedStyle(header.closest('main')!).backgroundColor]);
+    const colors = await page.locator('.insights-page .op-toolbar').evaluate((header) => [getComputedStyle(header).backgroundColor, getComputedStyle(header.closest('main')!).backgroundColor]);
     expect(colors[0]).toBe(colors[1]);
   }
 });
