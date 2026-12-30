@@ -310,9 +310,22 @@ pub(crate) fn remote_sh(script: &str, args: &[&str]) -> String {
 pub(crate) const RESOLVE_DIR: &str =
     r#"case $1 in "~") d=$HOME;; "~/"*) d=$HOME/${1#"~/"};; *) d=$1;; esac"#;
 
+/// `noyce_plain <folder>`: whether it is in no git repository at all, going by what is on disk (as
+/// [`crate::worktree_session::is_plain_folder`]): a repository git refuses to read is still one.
+const PLAIN_FOLDER: &str = r#"noyce_plain() {
+  q=$(cd "$1" 2>/dev/null && pwd -P) || return 1
+  while :; do
+    [ -x "$q" ] || return 1
+    if [ -e "$q/.git" ] || [ -L "$q/.git" ] || { [ -e "$q/HEAD" ] && [ -e "$q/objects" ]; }; then return 1; fi
+    [ "$q" = / ] && return 0
+    q=$(dirname "$q")
+  done
+}"#;
+
 fn check_script() -> String {
     format!(
         r#"{find}
+{PLAIN_FOLDER}
 printf '\036NOYCE-CHECK\036\n'
 {RESOLVE_DIR}
 printf 'folder=%s\n' "$d"
@@ -324,7 +337,7 @@ wait
 p=$(command -v tmux 2>/dev/null) && printf 'tmux=%s\n' "$p"
 command -v tmux >/dev/null 2>&1 && printf 'tmux_version=%s\n' "$(tmux -V 2>/dev/null)"
 command -v git >/dev/null 2>&1 && echo git=yes
-if [ -d "$d" ]; then echo folder_exists=yes; git -C "$d" rev-parse --is-inside-work-tree >/dev/null 2>&1 && echo git_repo=yes; fi
+if [ -d "$d" ]; then echo folder_exists=yes; git -C "$d" rev-parse --is-inside-work-tree >/dev/null 2>&1 && echo git_repo=yes; noyce_plain "$d" && echo plain_folder=yes; fi
 printf 'system=%s\n' "$(uname -sm 2>/dev/null)"
 {userns}
 exit 0"#,
@@ -688,6 +701,9 @@ pub(crate) struct TargetCheck {
     pub folder_exists: bool,
     #[serde(default)]
     pub git_repo: bool,
+    /// The folder is in no git repository, not even one git cannot read.
+    #[serde(default)]
+    pub plain_folder: bool,
     #[serde(default)]
     pub system: Option<String>,
     /// Linux there blocks the user namespaces Antigravity's command sandbox needs.
@@ -802,6 +818,7 @@ pub(crate) fn parse_check(stdout: &str, checked_at: &str) -> Option<TargetCheck>
             "git" => check.git = value == "yes",
             "folder_exists" => check.folder_exists = value == "yes",
             "git_repo" => check.git_repo = value == "yes",
+            "plain_folder" => check.plain_folder = value == "yes",
             "system" if !value.trim().is_empty() => check.system = Some(value.trim().to_owned()),
             "userns" => check.agy_sandbox_blocked = noyce_core::agent_cli::userns_blocked(value),
             _ => {}
@@ -2196,6 +2213,8 @@ pub(crate) async fn launch_in(db: &Db, request: &Value, given: Option<Given<'_>>
     if persistent && check.tmux.is_none() {
         return refuse("tmux_missing", tmux_missing(&host));
     }
+    // A scheduled task's folder that is in no git repository is worked in directly.
+    let isolate = isolate && !(request["or_in_folder"] == true && check.plain_folder);
     if isolate && !check.git_repo {
         return refuse(
             "not_git",
@@ -3737,6 +3756,40 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&out.stdout), "/srv/it's here");
     }
 
+    /// The answer on a machine is the one given for a folder here.
+    #[cfg(unix)]
+    #[test]
+    fn a_machine_tells_a_plain_folder_from_a_repository_like_this_computer_does() {
+        let root = tempfile::tempdir().expect("root");
+        for folder in [
+            "no tes/deeper",
+            "project/.git",
+            "project/src",
+            "tree",
+            "bare/objects",
+        ] {
+            std::fs::create_dir_all(root.path().join(folder)).expect("folder");
+        }
+        std::fs::write(root.path().join("tree/.git"), "gitdir: gone").expect("file");
+        std::fs::write(root.path().join("bare/HEAD"), "ref: x").expect("head");
+        std::os::unix::fs::symlink("project/src", root.path().join("linked")).expect("link");
+        for (folder, plain) in [
+            ("no tes/deeper", true),
+            ("project", false),
+            ("project/src", false),
+            ("linked", false),
+            ("tree", false),
+            ("bare", false),
+            ("not there", false),
+        ] {
+            let folder = root.path().join(folder);
+            let script = format!("{PLAIN_FOLDER}\nnoyce_plain \"$1\"");
+            let out = local_sh(&remote_sh(&script, &[&folder.to_string_lossy()]));
+            assert_eq!(out.status.success(), plain, "{}", folder.display());
+            assert_eq!(crate::worktree_session::is_plain_folder(&folder), plain);
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn launch_script_runs_the_agent_line_in_the_folder() {
@@ -4342,7 +4395,10 @@ exec /bin/sh -c "$cmd"
             Some("/home/dev/.local/bin/claude")
         );
         assert_eq!(check.tmux.as_deref(), Some("/usr/bin/tmux"));
-        assert!(check.git && check.folder_exists && check.git_repo);
+        assert!(check.git && check.folder_exists && check.git_repo && !check.plain_folder);
+        let plain = out.replace("git_repo=yes", "plain_folder=yes");
+        let plain = parse_check(&plain, "2026-12-04T00:00:00Z").expect("check");
+        assert!(plain.plain_folder && !plain.git_repo);
         assert_eq!(check.system.as_deref(), Some("Linux x86_64"));
         assert!(parse_check("no marker", "x").is_none());
     }

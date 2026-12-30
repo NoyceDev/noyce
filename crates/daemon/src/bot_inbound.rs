@@ -919,10 +919,11 @@ pub(crate) async fn start_command(db: &Arc<Mutex<Database>>, run: &mut Automatio
             );
             return;
         }
+        run.in_folder = crate::automation_runs::works_in_folder(&run.request).await;
         match crate::worktree_api::prepare_launch(
             folder,
             &run.session_id,
-            true,
+            !run.in_folder,
             Some(&format!("automation/{}", run.id)),
         )
         .await
@@ -938,10 +939,13 @@ pub(crate) async fn start_command(db: &Arc<Mutex<Database>>, run: &mut Automatio
     } else {
         run.request.repo.clone()
     };
-    if run.request.source == "job"
-        && let Err(error) =
-            crate::automation_runs::prepare_report(std::path::Path::new(&repo)).await
-    {
+    let folder = std::path::Path::new(&repo);
+    let ready = match (run.request.source.as_str(), run.in_folder) {
+        ("job", true) => crate::automation_runs::clear_report(folder).await,
+        ("job", false) => crate::automation_runs::prepare_report(folder).await,
+        _ => Ok(()),
+    };
+    if let Err(error) = ready {
         run.status = RunStatus::Failed;
         run.error = Some(error);
         return;

@@ -152,6 +152,10 @@ pub(crate) struct AutomationRun {
     /// continues the earlier session, so only spending above this counts toward its budget.
     #[serde(default)]
     pub spend_before: Option<f64>,
+    /// A task's folder is in no git repository, so its agent works in the folder itself: there
+    /// is no worktree to merge or discard.
+    #[serde(default)]
+    pub in_folder: bool,
 }
 
 pub(crate) fn load(db: &Database) -> Result<Vec<AutomationRun>, String> {
@@ -283,6 +287,7 @@ pub(crate) fn enqueue(
         relaunched: false,
         token_fallback: false,
         spend_before: None,
+        in_folder: false,
     };
     runs.push(run.clone());
     save(db, &runs)?;
@@ -441,11 +446,12 @@ async fn launch(db: &Arc<Mutex<Database>>, run: &mut AutomationRun) -> Result<()
             run.request.repo
         ));
     }
-    // A folder inside WSL runs the agent installed in that distro, as a chat would. Every run
-    // gets its own worktree, so the folder must be a git repository.
+    run.in_folder = works_in_folder(&run.request).await;
+    // A folder inside WSL runs the agent installed in that distro, as a chat would. A run gets
+    // its own worktree unless its folder is in no git repository.
     if let Err(
         crate::wsl_launch::Refusal::Missing(hint) | crate::wsl_launch::Refusal::Worktree(hint),
-    ) = crate::wsl_launch::preflight(&run.request.agent, repo, true).await
+    ) = crate::wsl_launch::preflight(&run.request.agent, repo, !run.in_folder).await
     {
         return Err(hint);
     }
@@ -484,7 +490,7 @@ async fn launch(db: &Arc<Mutex<Database>>, run: &mut AutomationRun) -> Result<()
         })
     } else {
         let branch = format!("automation/{}", run.id);
-        crate::worktree_api::prepare_launch(repo, &run.session_id, true, Some(&branch))
+        crate::worktree_api::prepare_launch(repo, &run.session_id, !run.in_folder, Some(&branch))
             .await
             .map_err(|e| e.to_string())?
     };
@@ -498,6 +504,18 @@ async fn launch(db: &Arc<Mutex<Database>>, run: &mut AutomationRun) -> Result<()
         return Err(error);
     }
     Ok(())
+}
+
+/// Whether a run works in its folder itself: a scheduled task's whose folder is in no git
+/// repository. Bots and Jake always get a worktree.
+pub(crate) async fn works_in_folder(request: &RunRequest) -> bool {
+    if request.source != "job" {
+        return false;
+    }
+    let folder = std::path::PathBuf::from(&request.repo);
+    tokio::task::spawn_blocking(move || crate::worktree_session::is_plain_folder(&folder))
+        .await
+        .unwrap_or(false)
 }
 
 /// Where an agent on an SSH machine writes what it did; its run is finished once it has.
@@ -516,6 +534,7 @@ fn machine_start(request: &RunRequest, machine: &str, worktree: bool) -> Value {
         "worktree": worktree,
         "persistent": true,
         "unattended": true,
+        "or_in_folder": request.source == "job",
         "prompt": request.prompt,
     })
 }
@@ -530,8 +549,8 @@ fn after_start(request: &RunRequest) -> RunStatus {
 }
 
 /// Starts a run on its SSH machine with the checks a chat started there gets (machine
-/// reachable, folder there, agent installed) plus a signed-in agent, in its own worktree inside
-/// tmux.
+/// reachable, folder there, agent installed) plus a signed-in agent, inside tmux and in its own
+/// worktree, or in the folder itself when it is in no git repository.
 async fn launch_on_machine(
     db: &Arc<Mutex<Database>>,
     run: &mut AutomationRun,
@@ -554,6 +573,7 @@ async fn launch_on_machine(
             .to_owned());
     };
     run.session_id = id.to_owned();
+    run.in_folder = isolate && reply["worktree"] == false;
     // The remote launch prepares the report before starting the agent; writing here could
     // erase a fast agent's finished report.
     let renamed = {
@@ -572,7 +592,11 @@ async fn start_agent(
     run: &AutomationRun,
     cwd: &Path,
 ) -> Result<(), String> {
-    prepare_report(cwd).await?;
+    if run.in_folder {
+        clear_report(cwd).await?;
+    } else {
+        prepare_report(cwd).await?;
+    }
     let plugin_profile = run
         .request
         .agent
@@ -1500,6 +1524,14 @@ pub(crate) async fn prepare_report(folder: &Path) -> Result<(), String> {
     .await
     .map_err(|e| format!("Could not prepare the automation report: {e}"))?
     .map_err(|e| format!("Could not prepare the automation report: {e}"))
+}
+
+/// The same in a person's own folder: an earlier report is emptied, and nothing is made there.
+pub(crate) async fn clear_report(folder: &Path) -> Result<(), String> {
+    match tokio::fs::metadata(folder.join(MACHINE_REPORT)).await {
+        Ok(_) => prepare_report(folder).await,
+        Err(_) => Ok(()),
+    }
 }
 
 /// Best-known working folder for a run, used to check for its report after its host exits.
@@ -3048,6 +3080,56 @@ mod tests {
             assert!(run.finished_at.is_some());
             assert!(!repo.path().join("changed.txt").exists());
         }
+    }
+
+    /// A folder with no Git project has no copy to work in: the run works in the folder itself.
+    #[tokio::test]
+    async fn a_task_in_a_plain_folder_works_in_that_folder_and_leaves_nothing_of_noyces_there() {
+        const CHILD: &str = "NOYCE_AUTOMATION_PLAIN_FOLDER_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let home = tempfile::tempdir().expect("home");
+            let result = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args(["--exact", "automation_runs::tests::a_task_in_a_plain_folder_works_in_that_folder_and_leaves_nothing_of_noyces_there", "--nocapture"])
+                .env(CHILD, "1").env("NOYCE_HOME", home.path()).status().expect("isolated process");
+            assert!(result.success());
+            return;
+        }
+        let folder = tempfile::tempdir().expect("folder");
+        let bin = tempfile::tempdir().expect("bin");
+        let fixture = bin
+            .path()
+            .join(format!("profile-fixture{}", std::env::consts::EXE_SUFFIX));
+        std::fs::copy(std::env::current_exe().expect("exe"), &fixture)
+            .expect("copy test-owned executable");
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+        db.lock()
+            .await
+            .save_generic_cli_profiles(&[json!({"id":"check", "name":"Check", "command":fixture,
+            "args":["--exact", "automation_runs::tests::profile_command_fixture", "--nocapture"],
+            "env":{"AUTOMATION_FIXTURE":"exit"}})])
+            .expect("profile");
+        let mut req = request();
+        req.agent = "cli:check".into();
+        req.repo = folder.path().to_string_lossy().into_owned();
+        let mut run = enqueue(&*db.lock().await, req, None).expect("enqueue");
+        crate::bot_inbound::start_command(&db, &mut run).await;
+        assert_eq!(run.status, RunStatus::Running, "{:?}", run.error);
+        save_one(&*db.lock().await, &run).expect("save");
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while run.status.active() {
+                tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                tick(&db).await.expect("tick");
+                run = load(&*db.lock().await).expect("runs").remove(0);
+            }
+        })
+        .await
+        .expect("completed in time");
+        assert_eq!(run.status, RunStatus::Completed, "{:?}", run.error);
+        assert!(folder.path().join("changed.txt").is_file());
+        assert!(!folder.path().join(".noyce").exists());
+        assert!(crate::worktree_api::index().is_empty());
+        // The app reads this: there is nothing to merge or discard.
+        assert_eq!(json!(run)["in_folder"], true);
     }
 
     #[tokio::test]

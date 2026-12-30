@@ -126,6 +126,9 @@ test('runs that need the owner come first and every state reads as plain words',
   assert.equal(runView(run({ status: 'completed', needs_you: 'stale' })).label, 'Finished', 'an ended run never needs the owner');
   // A run on an SSH machine shows the summary its agent wrote there (Noyce reads no transcript there).
   assert.equal(runView(run({ status: 'completed', machine_id: 'vm', output: 'Fixed the flaky login test.' })).detail, 'Fixed the flaky login test.');
+  // A run in a plain folder has nothing to merge or discard.
+  assert.equal(runView(run({ status: 'completed', in_folder: true })).detail, 'The agent worked in the folder itself. Open the chat to see what it did.');
+  assert.equal(runView(run({ status: 'launching', in_folder: true })).detail, 'Starting the agent.');
   assert.equal(startedBy(run({ event_key: 'missed:2026' })), 'Missed while Noyce was closed, run once on return');
   assert.equal(startedBy(run({ event_key: 'now:1' })), 'You chose Run now');
   assert.equal(lastRunByTask([finished, failed]).get('j').id, 'c');

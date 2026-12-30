@@ -60,6 +60,8 @@ export type Run = {
   needs_you?: string | null;
   limit_hit?: boolean;
   output?: string | null;
+  /** Its folder is in no Git project, so the agent works in the folder itself: nothing to merge or discard. */
+  in_folder?: boolean;
 };
 
 export type FormState = {
@@ -309,11 +311,11 @@ export function runView(run: Run): RunView {
   if (run.needs_you && runActive(run)) return { label: 'Needs you', tone: 'needs', detail: run.needs_you };
   switch (run.status) {
     case 'queued': case 'launching': case 'waiting_for_agent': case 'delivering':
-      return { label: 'Starting', tone: 'active', detail: 'Starting the agent in its own worktree.' };
+      return { label: 'Starting', tone: 'active', detail: run.in_folder ? 'Starting the agent.' : 'Starting the agent in its own worktree.' };
     case 'running': return { label: 'Running', tone: 'active', detail: 'The agent is working. Open the chat to watch.' };
     case 'stopping': return { label: 'Stopping', tone: 'active', detail: run.error || 'Waiting for the agent to stop.' };
     // Only bot replies and the summary an agent wrote on an SSH machine fill `output`.
-    case 'completed': return { label: 'Finished', tone: 'done', detail: run.output || 'Review the changes, then merge or discard them.' };
+    case 'completed': return { label: 'Finished', tone: 'done', detail: run.output || (run.in_folder ? 'The agent worked in the folder itself. Open the chat to see what it did.' : 'Review the changes, then merge or discard them.') };
     case 'stopped': return { label: 'Stopped', tone: 'stopped', detail: run.error || 'Stopped before it finished.' };
     default: return { label: 'Failed', tone: 'failed', detail: run.error || 'The run stopped without saying why. Open the chat to see the last output.' };
   }

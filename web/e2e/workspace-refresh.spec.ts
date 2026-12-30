@@ -79,7 +79,7 @@ test('automations has three tabs, explains scheduled tasks, and the form says wh
   await expect(page.getByRole('tab')).toHaveText(['Scheduled tasks', 'Bots', 'Runs']);
   // The empty state explains scheduled tasks.
   await expect(page.getByText('No scheduled tasks yet')).toBeVisible();
-  await expect(page.getByText(/Write a prompt once and an agent runs it in a fresh worktree on a schedule/)).toBeVisible();
+  await expect(page.getByText(/Write a prompt once and an agent runs it on a schedule/)).toBeVisible();
   expect((await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze()).violations).toEqual([]);
   await page.getByRole('button', { name: 'New scheduled task' }).click();
   const save = page.getByRole('button', { name: 'Save task', exact: true });

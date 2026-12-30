@@ -48,6 +48,7 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
   const [trust, setTrust] = useState<Trust | null>(null);
   // Plain words when Antigravity has no command sandbox where the project is (empty otherwise).
   const [agySandbox, setAgySandbox] = useState('');
+  const [plainFolder, setPlainFolder] = useState(false);
   const [models, setModels] = useState<Model[]>([]);
   const [installedClis, setInstalledClis] = useState<TerminalCli[]>([]);
   const [now, setNow] = useState(() => new Date());
@@ -97,14 +98,15 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
     // The project's trust setting, so the form can say what a run may do on its own.
     const repo = form.repo.trim();
     // A folder on an SSH machine has no trust setting here to read.
-    if (!editing || !repo || form.machine) { setTrust(null); setAgySandbox(''); return undefined; }
+    if (!editing || !repo || form.machine) { setTrust(null); setAgySandbox(''); setPlainFolder(false); return undefined; }
     const timer = window.setTimeout(() => {
       source.command({ type: 'project_trust_get', repo }, 'project_trust', 5000)
         .then((reply) => {
           setTrust(['ask', 'edits', 'full'].includes(String(reply.trust)) ? (reply.trust as Trust) : null);
           setAgySandbox(typeof reply.agy_sandbox === 'string' ? reply.agy_sandbox : '');
+          setPlainFolder(reply.plain_folder === true);
         })
-        .catch(() => { setTrust(null); setAgySandbox(''); });
+        .catch(() => { setTrust(null); setAgySandbox(''); setPlainFolder(false); });
     }, 400);
     // The trust dialog says when a level changes, so the line follows at once.
     const changed = (event: Event) => {
@@ -242,15 +244,15 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
           <fieldset className="auto-form-section">
             <legend>Where</legend>
             {(machines.length > 0 || form.machine) && (
-              <Field label="Runs on" hint={machine ? `Starts in ${form.repo.trim() || 'the project folder below'} on ${machine.name}, in its own worktree there. The machine must be on and reachable at run time.` : undefined}>
+              <Field label="Runs on" hint={machine ? `Starts in ${form.repo.trim() || 'the project folder below'} on ${machine.name}, in its own worktree there, or in the folder itself when it is not a Git project. The machine must be on and reachable at run time.` : undefined}>
                 {(id) => <RunsOnSelect id={id} machines={machines} value={form.machine} onChange={pickMachine} />}
               </Field>
             )}
             {/* A machine's runs start in its saved folder; a machine saved without one asks for it here. */}
-            {(!form.machine || !machine?.folder) && <Field label={machine ? `Project folder on ${machine.name}` : 'Project folder'} hint={machine ? undefined : 'Each run works in its own copy of this folder (a Git worktree), so your checkout is not touched.'} error={show('repo')}>
+            {(!form.machine || !machine?.folder) && <Field label={machine ? `Project folder on ${machine.name}` : 'Project folder'} hint={machine ? undefined : plainFolder ? 'This folder is not a Git project, so each run works right in it.' : 'Each run works in its own copy of this folder (a Git worktree), so your checkout is not touched.'} error={show('repo')}>
               {(id, described) => (
                 <div className="auto-inline">
-                  <input id={id} aria-describedby={described} aria-invalid={Boolean(show('repo'))} type="text" placeholder="Full path to a Git project" value={form.repo} onChange={(e) => set('repo', e.target.value)} onBlur={() => setTouched((t) => ({ ...t, repo: true }))} />
+                  <input id={id} aria-describedby={described} aria-invalid={Boolean(show('repo'))} type="text" placeholder="Full path to a folder" value={form.repo} onChange={(e) => set('repo', e.target.value)} onBlur={() => setTouched((t) => ({ ...t, repo: true }))} />
                   {folders.length > 0 && !form.machine && <Select aria-label="Pick one of your projects" value="" onValueChange={(v) => { if (v) { set('repo', v); setTouched((t) => ({ ...t, repo: true })); } }}><SelectOption value="">Your projects</SelectOption>{folders.map((f) => <SelectOption key={f} value={f}>{f.split(/[\\/]/).filter(Boolean).pop() ?? f}</SelectOption>)}</Select>}
                   {source.kind === 'local' && !form.machine && <button type="button" className="btn outline" onClick={browse}>Browse</button>}
                 </div>
@@ -283,7 +285,7 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
 
           <fieldset className="auto-form-section">
             <legend>What it may do without asking</legend>
-            <p className="auto-hint">Changes stay in their own worktree until you merge them, so your project is safe either way.</p>
+            <p className="auto-hint">{plainFolder ? 'Changes are made in the folder itself, with no copy to check first.' : form.machine ? 'In a Git project, changes stay in their own worktree until you merge them. In any other folder they are made right there.' : 'Changes stay in their own worktree until you merge them, so your project is safe either way.'}</p>
             <p className={`auto-trust${line.warn ? ' warn' : ''}`} role="status">
               {line.text}{' '}
               {!customDefaults && source.kind === 'local' && form.repo.trim() && !form.machine && <button type="button" className="link-btn" onClick={() => openProjectTrust(form.repo.trim())}>Change</button>}
@@ -335,7 +337,7 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
         <EmptyState
           size="fill"
           title="No scheduled tasks yet"
-          reason="Write a prompt once and an agent runs it in a fresh worktree on a schedule or when a GitHub check fails."
+          reason="Write a prompt once and an agent runs it on a schedule or when a GitHub check fails. In a Git project each run gets its own worktree."
           action={<button type="button" className="btn primary" onClick={() => open()}>New scheduled task</button>}
         />
       )}
@@ -416,7 +418,7 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
                   <dt>Workspace</dt><dd className="op-mono">{selectedJob.repo}</dd>
                   <dt>Agent</dt><dd>{agentLabel(selectedJob.agent, cliProfiles)}</dd>
                   <dt>Schedule</dt><dd>{describeSchedule(selectedJob)}</dd>
-                  <dt>Isolation</dt><dd>Fresh Git worktree</dd>
+                  <dt>Works in</dt><dd>{lastRuns.get(selectedJob.id)?.in_folder ? 'The folder itself' : 'Its own Git worktree, or the folder itself when it is not a Git project'}</dd>
                 </dl>
               </div>
 

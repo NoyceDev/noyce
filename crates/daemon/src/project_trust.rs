@@ -731,6 +731,9 @@ fn report(db: &Database, path: &str) -> Value {
         "projects": entries,
         "running": if path.is_empty() { Vec::new() } else { needing_restart(db, &project, level) },
         "agy_sandbox": agy_sandbox_note(db, path),
+        // A scheduled task works right in such a folder; elsewhere it gets a worktree.
+        "plain_folder": !path.is_empty() && !path.starts_with("ssh://")
+            && crate::worktree_session::is_plain_folder(Path::new(path)),
     })
 }
 
