@@ -330,7 +330,7 @@ export function XTermView({ source, terminalId }: { source: Source; terminalId: 
         hover: (_, url) => { pointed = url; if (hostEl) hostEl.title = 'Click to open. Ctrl or Cmd and click for your own browser, right-click for more.'; },
         leave: () => { pointed = ''; hostEl?.removeAttribute('title'); },
       };
-      term = new x.Terminal({ fontSize: 13 * Number(readTextSize()), fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', cursorBlink: true, convertEol: false, theme: colors(), linkHandler: links });
+      term = new x.Terminal({ fontSize: 13 * Number(readTextSize()), fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', cursorBlink: true, scrollback: 5000, convertEol: false, theme: colors(), linkHandler: links });
       stopTheme = watchEffectiveTheme(() => { if (term && host.current) term.options.theme = colors(); });
       if (x.FitAddon) { fit = new x.FitAddon.FitAddon(); term.loadAddon(fit); }
       term.open(host.current);

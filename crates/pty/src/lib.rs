@@ -6,6 +6,7 @@ pub mod agent_tools;
 pub mod claude_token;
 mod claude_trust;
 pub mod codex_app_server;
+mod history;
 pub mod mcp_servers;
 pub mod protocol_host;
 mod reflow;
@@ -1232,6 +1233,8 @@ pub struct Scrollback {
     capacity: usize,
     bytes: VecDeque<u8>,
     parser: vt100::Parser,
+    /// The lines above the screen, for a viewer that opens the terminal later.
+    history: history::History,
     /// Nobody repaints this screen after a resize, so its lines are wrapped again (`reflow`).
     reflow: bool,
     limit_message: Option<String>,
@@ -1277,6 +1280,7 @@ impl Scrollback {
             capacity,
             bytes: VecDeque::new(),
             parser: vt100::Parser::new(24, 80, 0),
+            history: history::History::default(),
             reflow: false,
             limit_message: None,
             suggestion: String::new(),
@@ -1347,8 +1351,8 @@ impl Scrollback {
             self.limit_message = Some(message);
         }
         match &mut self.reply {
-            Some(reply) => reply.draw(&mut self.parser, data, &mut self.writing),
-            None => self.parser.process(data),
+            Some(reply) => reply.draw(&mut self.parser, &mut self.history, data, &mut self.writing),
+            None => self.history.feed(&mut self.parser, data),
         }
         let keep = data.len().min(self.capacity);
         let remove = self
@@ -1386,7 +1390,12 @@ impl Scrollback {
         let valid =
             after.filter(|cursor| *cursor > 0 && *cursor >= oldest && *cursor <= self.total_bytes);
         if valid.is_none() {
-            return self.snapshot();
+            // Who asks for what comes after everything looks at the screen, and does not show it.
+            return if after == Some(u64::MAX) {
+                self.snapshot()
+            } else {
+                self.redrawn()
+            };
         }
         let start = valid.unwrap_or(oldest);
         let skip = (start - oldest) as usize;
@@ -1401,12 +1410,27 @@ impl Scrollback {
         serde_json::json!({"cursor": self.total_bytes, "reset": true, "data": data})
     }
 
+    /// The snapshot for a viewer: with the lines above the screen, to scroll back to.
+    fn redrawn(&self) -> serde_json::Value {
+        let screen = self.parser.screen();
+        // A program that has the whole screen scrolls by itself.
+        let mut data = if screen.alternate_screen() {
+            Vec::new()
+        } else {
+            self.history.drawn(screen.size().0)
+        };
+        data.extend(screen.state_formatted());
+        serde_json::json!({"cursor": self.total_bytes, "reset": true, "data": data})
+    }
+
     /// Resizes the tracked VT100 screen.
     pub fn resize(&mut self, rows: u16, cols: u16) {
         let screen = self.parser.screen();
         // A full-screen program (vim, tmux) repaints everything itself.
         if self.reflow && !screen.alternate_screen() && screen.size() != (rows, cols) {
-            self.parser = reflow::resized(screen, rows, cols);
+            let (parser, left) = reflow::resized(screen, rows, cols);
+            self.parser = parser;
+            self.history.resized(left);
         } else {
             self.parser.set_size(rows, cols);
         }
@@ -2327,7 +2351,7 @@ async fn host_screen_handler(
         Ok(output) => {
             // After a resize the viewer redraws from a snapshot at the new size.
             let mut value = if changed {
-                output.snapshot()
+                output.redrawn()
             } else {
                 output.output_since(query.after)
             };
@@ -3517,7 +3541,7 @@ async fn host_stream_handler(
             } else if let Some(cursor) = query.after {
                 // A cursor that fell out of the buffer gets the screen redrawn instead.
                 sb.bytes_after(cursor).unwrap_or_else(|| {
-                    serde_json::from_value(sb.snapshot()["data"].clone()).unwrap_or_default()
+                    serde_json::from_value(sb.redrawn()["data"].clone()).unwrap_or_default()
                 })
             } else {
                 Vec::new()
@@ -5005,6 +5029,51 @@ mod tests {
                 .collect();
             assert_eq!(rows, ["fake npm got: install -g", second]);
         }
+    }
+
+    /// What a page draws from `value`: the lines it can scroll back to, and its screen.
+    fn drawn(value: &serde_json::Value, rows: u16, cols: u16) -> (Vec<String>, Vec<String>) {
+        let data: Vec<u8> = serde_json::from_value(value["data"].clone()).unwrap();
+        // As high as all of it, so that nothing leaves this one at the top.
+        let feeds = data.iter().filter(|byte| **byte == b'\n').count() as u16;
+        let screen = data.windows(3).rposition(|part| part == b"\x1b[J").unwrap();
+        let mut above = vt100::Parser::new(feeds + rows, cols, 0);
+        above.process(&data[..screen]);
+        let mut below = vt100::Parser::new(rows, cols, 0);
+        below.process(&data);
+        let text = |parser: &vt100::Parser| {
+            let mut lines: Vec<String> = parser
+                .screen()
+                .rows(0, cols)
+                .map(|row| row.trim_end().to_owned())
+                .collect();
+            while lines.last().is_some_and(String::is_empty) {
+                lines.pop();
+            }
+            lines
+        };
+        (text(&above), text(&below))
+    }
+
+    #[test]
+    fn a_terminal_opened_late_scrolls_back_over_what_was_printed_before() {
+        let mut output = Scrollback::new(1 << 16);
+        output.resize(5, 20);
+        for line in 1..=30 {
+            output.append(format!("line {line}\r\n").as_bytes());
+        }
+        output.append(b"> ");
+        let (above, screen) = drawn(&output.output_since(None), 5, 20);
+        assert_eq!(above.len(), 26);
+        assert_eq!(
+            (above[0].as_str(), above[25].as_str()),
+            ("line 1", "line 26")
+        );
+        assert_eq!(screen, ["line 27", "line 28", "line 29", "line 30", ">"]);
+        // Who only looks at the screen, several times a second, gets no more than that.
+        let (above, screen) = drawn(&output.output_since(Some(u64::MAX)), 5, 20);
+        assert!(above.is_empty());
+        assert_eq!(screen.len(), 5);
     }
 
     #[test]
