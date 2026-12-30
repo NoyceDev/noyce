@@ -42,9 +42,9 @@ test('one list for every host, with filters, and a missing sign-in beside it', a
   const { asked } = await answer(page, (all) => (all.length === 1 ? reply({ reading: true, pull_requests: [row(9)] }) : FULL));
   await openApp();
   await open(page);
-  const rows = page.locator('.pulls-row');
+  const rows = page.locator('.pulls-list > li');
   await expect(rows).toHaveCount(1);
-  await expect(page.getByText('Reading your projects...')).toBeVisible();
+  await expect(page.getByText('Reading...')).toBeVisible();
   await expect(rows).toHaveCount(3);
 
   const whose = page.getByRole('group', { name: 'Whose' });
@@ -59,12 +59,12 @@ test('one list for every host, with filters, and a missing sign-in beside it', a
   await page.getByRole('button', { name: 'Clear filters' }).click();
   await page.getByRole('searchbox', { name: 'Search pull requests' }).fill('group/site');
   await expect(rows).toHaveCount(1);
-  await expect(rows.getByRole('link')).toHaveAttribute('href', 'https://gitlab.com/group/site/-/merge_requests/3');
+  await expect(rows.getByRole('link').first()).toHaveAttribute('href', 'https://gitlab.com/group/site/-/merge_requests/3');
   await expect(rows).toContainText('Checks not read');
 
   // It asked twice and waits a minute now; Refresh asks at once and says when a read is possible.
   expect(asked).toHaveLength(2);
-  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await page.getByRole('button', { name: 'Refresh pull requests' }).click();
   await expect(page.getByText('The next read is possible in 40 seconds.')).toBeVisible();
   expect(asked.at(-1)).toMatchObject({ refresh: true });
 
@@ -112,7 +112,7 @@ test('says what is wrong instead of an empty list', async ({ page, openApp }) =>
   await page.getByRole('button', { name: 'Retry loading your pull requests' }).click();
   await expect(page.getByText('No open pull requests')).toBeVisible();
   json = reply({ hosts: [host({ read_at: null, error: { code: 'unreachable', message: 'Noyce could not reach GitHub.' } })] });
-  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await page.getByRole('button', { name: 'Refresh pull requests' }).click();
   await expect(page.getByText('Noyce could not reach GitHub.')).toBeVisible();
   await expect(page.getByText('No open pull requests')).toHaveCount(0);
 });
@@ -124,7 +124,7 @@ for (const theme of ['light', 'dark'] as const) {
     await openApp();
     await setTheme(page, theme);
     await page.evaluate(() => { window.location.hash = '#/pulls'; });
-    await expect(page.locator('.pulls-row')).toHaveCount(3);
+    await expect(page.locator('.pulls-list > li')).toHaveCount(3);
     // The page fades in: colours are read once it is there.
     await page.locator('.pulls-page').evaluate(async (el) => { for (let at: Element | null = el; at; at = at.parentElement) await Promise.all(at.getAnimations().map((it) => it.finished)); });
     if (process.env.PULLS_SHOTS) for (const [width, height] of [[1280, 800], [320, 1500], [320, 700]] as const) {

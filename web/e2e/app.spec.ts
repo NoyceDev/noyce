@@ -297,8 +297,8 @@ test('diagnostics show each check in plain words, with its fix, and agent setup 
 test('insights summarise spend in a sentence with a full-width year of activity', async ({ page, openApp }) => {
   await openApp('#/insights');
   await expect(page.getByRole('heading', { name: 'Insights' })).toBeVisible();
-  await page.getByRole('radio', { name: 'All time' }).click();
-  await expect(page.locator('.summary')).toContainText('tokens');
+  await page.getByRole('group', { name: 'Period' }).getByRole('button', { name: 'All time' }).click();
+  await expect(page.getByRole('region', { name: 'Usage summary' })).toContainText('Total tokens');
   await expect(page.getByRole('table').first()).toBeVisible();
   const heat = await page.locator('.heat').evaluate((el) => el.getBoundingClientRect().width / (el.parentElement?.getBoundingClientRect().width || 1));
   expect(heat).toBeGreaterThan(0.9);
@@ -1932,9 +1932,9 @@ test.describe('with two agents installed', () => {
     expect(launches).toHaveLength(2);
     expect(launches.every((l) => l.worktree === true)).toBe(true);
     expect(launches[0].agent).not.toBe(launches[1].agent);
-    await expect(page.locator('.compare-col')).toHaveCount(2);
-    await expect(page.locator('.compare-col').first()).toContainText('Done with my approach');
-    await page.locator('.compare-col').first().getByRole('button', { name: 'Keep this one' }).click();
+    await expect(page.locator('.op-cmp-col')).toHaveCount(2);
+    await expect(page.locator('.op-cmp-col').first()).toContainText('Done with my approach');
+    await page.locator('.op-cmp-col').first().getByRole('button', { name: 'Keep this one' }).click();
     await page.getByRole('button', { name: 'Keep and merge' }).click();
     await expect.poll(() => commands).toEqual(['worktree_merge:cmp-1', 'worktree_discard:cmp-2']);
   });
@@ -1946,14 +1946,15 @@ test('on a phone, usage comes before limits and the period control stays in view
   await page.addInitScript(() => localStorage.setItem('noyce-app-range', 'all'));
   await page.setViewportSize({ width: 320, height: 800 });
   await openApp('#/insights');
-  await expect(page.locator('.summary')).toBeVisible();
-  const summary = (await page.locator('.summary').boundingBox())!;
-  const limits = (await page.locator('.limits-col').boundingBox())!;
+  const usage = page.getByRole('region', { name: 'Usage summary' });
+  await expect(usage).toBeVisible();
+  const summary = (await usage.boundingBox())!;
+  const limits = (await page.locator('.op-inspector').boundingBox())!;
   expect(summary.y).toBeLessThan(limits.y);
-  await page.locator('.panel.page').evaluate((el) => { el.scrollTop = el.scrollHeight; });
-  const head = (await page.locator('.insights-page .page-head').boundingBox())!;
+  await page.locator('.op-auto-split').evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  const head = (await page.locator('.insights-page .op-toolbar').boundingBox())!;
   expect(head.y).toBeLessThan(80);
-  const allTime = (await page.getByRole('radio', { name: 'All time' }).boundingBox())!;
+  const allTime = (await page.getByRole('group', { name: 'Period' }).getByRole('button', { name: 'All time' }).boundingBox())!;
   expect(allTime.x + allTime.width).toBeLessThanOrEqual(320);
 });
 
@@ -2050,7 +2051,7 @@ test('Overview distinguishes an artifact load failure from an empty result', asy
   const toggle = page.getByRole('button', { name: 'Show overview' });
   if (await toggle.isVisible()) await toggle.click();
   const overview = page.getByRole('complementary', { name: 'Overview' });
-  await expect(overview.getByText(/^Could not load artifacts: /)).toBeVisible();
+  await expect(overview.getByRole('alert')).toContainText('Could not load artifacts');
   unavailable = false;
   await overview.getByRole('button', { name: 'Retry loading artifacts' }).click();
   await expect(overview.getByText('Chat.tsx', { exact: true })).toHaveCount(0);
@@ -2084,14 +2085,14 @@ test('Insights ignores an older response after switching periods', async ({ page
   });
   await openApp('#/insights');
   const oldRequest = page.waitForRequest(week);
-  await page.getByRole('radio', { name: '7 days' }).click();
+  await page.getByRole('group', { name: 'Period' }).getByRole('button', { name: '7 days' }).click();
   await oldRequest;
-  await page.getByRole('radio', { name: 'Today' }).click();
-  await expect(page.locator('.summary')).toContainText('432 tokens');
+  await page.getByRole('group', { name: 'Period' }).getByRole('button', { name: 'Today' }).click();
+  await expect(page.getByRole('region', { name: 'Usage summary' })).toContainText('432');
   const oldResponse = page.waitForResponse((r) => week(r.request()));
   releaseOld();
   await (await oldResponse).finished();
-  await expect(page.locator('.summary')).toContainText('432 tokens');
+  await expect(page.getByRole('region', { name: 'Usage summary' })).toContainText('432');
 });
 
 test('Insights adds up all computers, says which did not answer, and shows one alone', async ({ page, openApp }) => {
@@ -2108,14 +2109,15 @@ test('Insights adds up all computers, says which did not answer, and shows one a
     return route.fulfill({ json: { type: 'insights', timeline: { total_tokens: tokens }, computers } });
   });
   await openApp('#/insights');
-  await expect(page.locator('.summary')).toContainText('900 tokens');
+  const summary = page.getByRole('region', { name: 'Usage summary' });
+  await expect(summary).toContainText('900');
   await expect(page.getByText('Server did not answer. It counts with what it used until 3h ago.')).toBeVisible();
   await expect(page.getByText('Old desktop did not answer and is not counted yet.')).toBeVisible();
   const choice = page.getByRole('combobox', { name: 'Computer', exact: true });
   await expect(choice).toContainText('All computers');
   await choice.click();
   await page.getByRole('option', { name: 'Server' }).click();
-  await expect(page.locator('.summary')).toContainText('200 tokens');
+  await expect(summary).toContainText('200');
   await expect(page.getByText('Old desktop did not answer')).toHaveCount(0);
   // One that never told can be left again.
   await choice.click();
@@ -2123,7 +2125,7 @@ test('Insights adds up all computers, says which did not answer, and shows one a
   await expect(page.getByText(/has not told what it used yet/)).toBeVisible();
   await choice.click();
   await page.getByRole('option', { name: 'All computers' }).click();
-  await expect(page.locator('.summary')).toContainText('900 tokens');
+  await expect(summary).toContainText('900');
 });
 
 test('Automations shows a failed runs read with the reason and Retry', async ({ page, openApp }) => {
@@ -3253,8 +3255,8 @@ test('Tasks page: pagination, forged link stripping, worktree branch, and axe pa
   expect(axe.violations).toEqual([]);
 
   await tasks.getByRole('button', { name: 'Next' }).click();
-  await expect(tasks.locator('.tasks-row', { hasText: 'Page 2 item' })).toBeVisible();
-  await expect(tasks.getByText(/Showing the last list Noyce saw\. offline/)).toBeVisible();
+  await expect(tasks.locator('.op-task-row', { hasText: 'Page 2 item' })).toBeVisible();
+  await expect(tasks.getByText(/Showing the last list Noyce saw[.:] offline/)).toBeVisible();
 
   await page.getByRole('tab', { name: 'Linear' }).click();
   await expect(tasks.getByText('Linear is not configured.')).toBeVisible();
@@ -3469,7 +3471,8 @@ test('scheduled tasks: create, turn off, edit and delete against the real daemon
   await page.getByLabel('Project folder').fill('/repo');
   await page.getByLabel('What should the agent do?').fill('Check CI status');
   await page.getByRole('button', { name: 'Save task' }).click();
-  const row = page.locator('.auto-item').filter({ hasText: 'Nightly check' });
+  const rows = page.getByRole('list', { name: 'Scheduled tasks' }).locator('li');
+  const row = rows.filter({ hasText: 'Nightly check' });
   await expect(row).toContainText('Every day at 09:00');
   await expect(row).toContainText(/Next:/);
 
@@ -3477,14 +3480,15 @@ test('scheduled tasks: create, turn off, edit and delete against the real daemon
   expect(axe.violations).toEqual([]);
 
   await row.getByRole('switch').click();
-  await expect(row).toContainText('Off: it will not run.');
-  await expect(row.getByRole('button', { name: 'Run now' })).toBeDisabled();
-  await row.getByRole('button', { name: 'Edit' }).click();
+  await expect(row).toContainText('Paused');
+  await expect(row.getByRole('button', { name: 'Run' })).toBeDisabled();
+  const details = page.getByRole('complementary', { name: 'Task details' });
+  await details.getByRole('button', { name: 'Edit' }).click();
   await expect(page.getByLabel('Task name')).toHaveValue('Nightly check');
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
-  await row.getByRole('button', { name: 'Delete' }).click();
-  await row.getByRole('button', { name: 'Delete' }).last().click();
-  await expect(page.locator('.auto-item').filter({ hasText: 'Nightly check' })).toHaveCount(0);
+  await details.getByRole('button', { name: 'Delete task' }).click();
+  await details.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(rows.filter({ hasText: 'Nightly check' })).toHaveCount(0);
 });
 
 test('a scheduled task can run on an SSH machine, chosen with the same Runs on picker as Tasks', async ({ page, openApp }) => {
@@ -3520,7 +3524,7 @@ test('a scheduled task can run on an SSH machine, chosen with the same Runs on p
   await page.getByRole('button', { name: 'Save task' }).click();
   await expect.poll(() => created.length).toBe(1);
   expect(created[0]).toMatchObject({ machine_id: 'vm1', repo: '/home/ubuntu/app', agent: 'codex' });
-  await expect(page.locator('.auto-item').filter({ hasText: 'Nightly check' })).toContainText('/home/ubuntu/app on My VM');
+  await expect(page.getByRole('list', { name: 'Scheduled tasks' }).locator('li').filter({ hasText: 'Nightly check' })).toContainText('/home/ubuntu/app on My VM');
 });
 
 test('a scheduled task on a machine saved without a folder asks for the folder there', async ({ page, openApp }) => {

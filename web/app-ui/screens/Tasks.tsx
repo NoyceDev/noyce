@@ -439,7 +439,7 @@ export function Tasks({ source, projects: read, projectsFailed, chats, initialPr
                   {usesAgentDefaults(agent) && <p className="faint small" style={{ margin: 0 }}>Uses this agent&apos;s own permission defaults. Noyce never passes a bypass flag.</p>}
                   <div className="op-dock-actions">
                     <span className="op-row-sub" style={{ margin: 0 }}>
-                      {machine ? `Starts in ${machine.folder || 'project folder'} on ${machine.name}` : branch ? <>Branch <span className="op-mono">{branch}</span></> : null}
+                      {machine ? `Starts in ${machine.folder || 'project folder'} on ${machine.name}` : branch ? <>Start in worktree creates branch <span className="op-mono">{branch}</span>.</> : null}
                     </span>
                     <span className="op-toolbar-spacer" />
                     {openChats.length > 0 && (
@@ -459,9 +459,9 @@ export function Tasks({ source, projects: read, projectsFailed, chats, initialPr
                   )}
                 </footer>
               </>
-            ) : (
+            ) : !error && !(homeless && projectsFailed && !away) ? (
               <EmptyState size="fill" icon={<Icon name="issue" size={22} />} title="Select a task" reason="Choose an issue from the list to inspect its details and launch a worktree chat." />
-            )}
+            ) : null}
           </aside>
         </div>
       </div>

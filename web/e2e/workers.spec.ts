@@ -157,7 +157,6 @@ test.describe('Workers', () => {
     const { overview, pane } = await openWorkers(page, openApp, false);
 
     await expect(overview.getByRole('button', { name: /^Workers: Running 2/ })).toBeVisible();
-    await expect(pane).toContainText('Hand parts of a job to other agents. Each worker runs in its own worktree; Noyce starts the next ones as earlier ones finish.');
     await expect(pane.getByRole('button', { name: 'New plan' })).toBeVisible();
 
     const running = pane.getByRole('article', { name: 'Codex worker' });
@@ -200,9 +199,9 @@ test.describe('Workers', () => {
     await mockWorkers(page, seen, []);
     const { overview, pane } = await openWorkers(page, openApp, false);
     await expect(overview.getByRole('button', { name: /^Workers: None yet/ })).toBeVisible();
-    await expect(pane).toContainText('No workers yet. Choose New plan to hand off the first task.');
+    await expect(pane).toContainText('No workers in this chat');
 
-    await pane.getByRole('button', { name: 'New plan' }).click();
+    await pane.getByRole('button', { name: 'New plan' }).first().click();
     await pane.getByLabel('Task', { exact: true }).fill('Audit API routes');
     await pane.getByRole('button', { name: 'Add another worker' }).click();
     await pane.getByLabel('Plan name').fill('Parallel check');
@@ -242,7 +241,7 @@ test.describe('Workers', () => {
     const why = 'Noyce restarted before the task reached the agent, and the agent has closed since. Select Retry to start the worker again.';
     const mock = await mockWorkers(page, seen, []);
     const { pane } = await openWorkers(page, openApp, false);
-    await pane.getByRole('button', { name: 'New plan' }).click();
+    await pane.getByRole('button', { name: 'New plan' }).first().click();
     await pane.getByLabel('Task', { exact: true }).fill('First part');
     await pane.getByRole('button', { name: 'Add another worker' }).click();
     await pane.getByLabel('Plan name').fill('Restart check');

@@ -320,19 +320,21 @@ export function Running({ source, onOpenChat }: { source: Source; onOpenChat?: (
           <button type="button" className="btn sm outline" onClick={() => setRefresh(n => n + 1)}><Icon name="refresh" size={14} />Refresh</button>
         </header>
 
-        <section className="op-spec" aria-label="Running summary">
-          <div className="op-spec-cell"><span className="op-spec-label">Agent chats</span><span className="op-spec-val">{totalChats} <span className="op-spec-sub">working</span></span></div>
-          <div className="op-spec-cell"><span className="op-spec-label">Listening ports</span><span className="op-spec-val">{totalPorts} <span className="op-spec-sub">active</span></span></div>
-          <div className="op-spec-cell"><span className="op-spec-label">Containers</span><span className={`op-spec-val${unhealthyContainers > 0 ? ' danger' : ''}`}>{totalContainers} <span className="op-spec-sub">{unhealthyContainers > 0 ? `${unhealthyContainers} unhealthy` : 'healthy'}</span></span></div>
-          <div className="op-spec-cell"><span className="op-spec-label">Kubernetes pods</span><span className="op-spec-val">{readyPods} / {totalPods} <span className="op-spec-sub">ready</span></span></div>
-        </section>
+        {shown.length > 0 && (
+          <section className="op-spec" aria-label="Running summary">
+            <div className="op-spec-cell"><span className="op-spec-label">Agent chats</span><span className="op-spec-val">{totalChats} <span className="op-spec-sub">working</span></span></div>
+            <div className="op-spec-cell"><span className="op-spec-label">Listening ports</span><span className="op-spec-val">{totalPorts} <span className="op-spec-sub">active</span></span></div>
+            <div className="op-spec-cell"><span className="op-spec-label">Containers</span><span className={`op-spec-val${unhealthyContainers > 0 ? ' danger' : ''}`}>{totalContainers} <span className="op-spec-sub">{unhealthyContainers > 0 ? `${unhealthyContainers} unhealthy` : 'healthy'}</span></span></div>
+            {shown.some(p => p.kube) && <div className="op-spec-cell"><span className="op-spec-label">Kubernetes pods</span><span className="op-spec-val">{readyPods} / {totalPods} <span className="op-spec-sub">ready</span></span></div>}
+          </section>
+        )}
 
         {notice && <div className="op-attention-bar" role="alert"><span className="op-attention-msg">{notice}</span></div>}
         <Toast of={toast} />
         {error && (chats || places ? (
           <div className="op-attention-bar" role="status">
             <span className="op-status warn"><span className="op-dot" aria-hidden="true" /></span>
-            <span className="op-attention-msg"><strong>Snapshot may be out of date:</strong> {error}</span>
+            <span className="op-attention-msg">{error} Showing the last snapshot.</span>
             <button type="button" className="btn sm outline" onClick={() => setRefresh(n => n + 1)}>Retry</button>
           </div>
         ) : <LoadError what="what is running" reason={error} onRetry={() => setRefresh(n => n + 1)} />)}

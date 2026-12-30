@@ -171,7 +171,7 @@ const PANES: Place[] = [
     await page.keyboard.press('Enter');
     return page.locator('[data-pane^="graph:"]');
   } },
-  { name: 'Workers', hash: CHAT, says: /No workers yet/, open: async (page, size) => { await paneButton(page, size, /^Workers/); return page.locator('[data-pane="workers"]'); } },
+  { name: 'Workers', hash: CHAT, says: /No workers in this chat/, open: async (page, size) => { await paneButton(page, size, /^Workers/); return page.locator('[data-pane="workers"]'); } },
   { name: 'Device', hash: CHAT, says: /No device connected/, open: async (page, size) => { await paneButton(page, size, /^Device\b/); return page.locator('[data-pane="device"]'); } },
   { name: 'Overview files', hash: CHAT, says: /This folder is empty/, open: section(/^Files/) },
   { name: 'Overview sources', hash: CHAT, says: /No sources yet/, open: section(/^Sources/) },

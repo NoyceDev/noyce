@@ -142,8 +142,8 @@ for (const width of [1440, 390]) {
     const vm = main.getByRole('region', { name: 'Lab VM' });
     await expect(here.getByText('Fix the login page')).toBeVisible();
     // One line per chat: what runs, its port and a failed job's count; finished work and notes wait in details.
-    await expect(here.locator('.run-summary').getByText('npm run dev')).toBeVisible();
-    await expect(here.getByText('3000', { exact: true })).toBeVisible();
+    await expect(here.locator('.run-toggle').getByText('npm run dev')).toBeVisible();
+    await expect(here.getByText(':3000', { exact: true })).toBeVisible();
     await expect(here.getByText('1 failed')).toBeVisible();
     await expect(main.getByText('Review the PR', { exact: false })).toBeHidden();
     await expect(main.getByText('could not read this chat', { exact: false })).toBeHidden();
@@ -151,9 +151,9 @@ for (const width of [1440, 390]) {
     await expect(wsl.getByText('Upgrade the build')).toBeVisible();
     // Thirteen containers of one project are one row in their place, never thirteen.
     await expect(wsl.getByText('shop', { exact: true })).toBeVisible();
-    await expect(wsl.getByText('13 containers')).toBeVisible();
-    await expect(wsl.getByText('all healthy')).toBeVisible();
-    await expect(wsl.getByText('54321', { exact: true })).toBeVisible();
+    await expect(wsl.locator('.run-toggle').getByText('13 containers')).toBeVisible();
+    await expect(wsl.getByText('All healthy')).toBeVisible();
+    await expect(wsl.locator('.op-tbl-row').getByText(':54321', { exact: true })).toBeVisible();
     await expect(main.getByText('supabase_db_shop')).toBeHidden();
     await expect(main.getByText('WSL: Ubuntu-22.04')).toHaveCount(1);
     await expect(main.getByText(/Created \d+ days ago/).first()).toBeHidden();
@@ -184,7 +184,7 @@ for (const width of [1440, 390]) {
     await expect(here.getByText('could not read this chat', { exact: false })).toBeVisible();
     await wsl.getByRole('button', { name: /^shop/ }).click();
     await expect(wsl.getByText('supabase_db_shop')).toBeVisible();
-    await expect(wsl.getByText('0.0.0.0:54321->8000/tcp')).toBeVisible();
+    await expect(wsl.getByRole('list', { name: 'Containers in shop' }).getByText(':54321', { exact: true })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
     // Each Open chat button names its chat.
     expect(await main.getByRole('button', { name: /^Open chat/ }).evaluateAll(all => all.map(b => b.getAttribute('aria-label'))))
@@ -239,9 +239,9 @@ test('Running shows chats before the containers read answers', async ({ page }) 
   const main = page.getByRole('main', { name: 'Running' });
   await expect(main.getByText('Fix the login page')).toBeVisible();
   await expect(main.getByText('Checking containers...')).toBeVisible();
-  await expect(main.getByText('13 containers')).toHaveCount(0);
+  await expect(main.locator('.run-toggle').getByText('13 containers')).toHaveCount(0);
   release();
-  await expect(main.getByText('13 containers')).toBeVisible();
+  await expect(main.locator('.run-toggle').getByText('13 containers')).toBeVisible();
   await expect(main.getByText('Checking containers...')).toHaveCount(0);
   await page.unrouteAll({ behavior: 'ignoreErrors' });
 });

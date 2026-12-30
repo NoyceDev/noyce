@@ -38,6 +38,7 @@ function Row({ pr, onOpenChat, onOpenTab, onStart }: {
   const project = pr.projects[0]?.name;
   const allBadges = badges(pr);
   const checkBadge = allBadges.find(([, text]) => /check|fail|pass|running|pending/i.test(text));
+  const conflictBadge = allBadges.find(([, text]) => /conflict/i.test(text));
   const reviewBadge = pr.review_requested
     ? (['warn', 'Your review'] as const)
     : allBadges.find(([, text]) => /approv|change|draft|review|conflict/i.test(text));
@@ -59,8 +60,9 @@ function Row({ pr, onOpenChat, onOpenTab, onStart }: {
       <div>
         {checkBadge ? <span className={`op-status ${checkBadge[0]}`}><span className="op-dot" aria-hidden="true" />{checkBadge[1]}</span> : <span className="op-status muted">-</span>}
       </div>
-      <div>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
         {reviewBadge ? <StatusBadge tone={reviewBadge[0]}>{reviewBadge[1]}</StatusBadge> : <span className="op-status muted">Open</span>}
+        {conflictBadge && reviewBadge?.[1] !== conflictBadge[1] && <StatusBadge tone={conflictBadge[0]}>{conflictBadge[1]}</StatusBadge>}
       </div>
       <div className="ellipsis">{pr.mine ? 'You' : pr.author || 'Unknown'}</div>
       <div className="op-row-sub op-num" title={pr.created_at ? `Opened ${new Date(pr.created_at).toLocaleString()}` : undefined}>

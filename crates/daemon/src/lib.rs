@@ -1173,7 +1173,7 @@ pub(crate) async fn deliver_conversation_prompt_locked(
         (prompt, false)
     };
     let worker_watches = orchestration::prompt_watch(db, &record.session_id).await;
-    turn_files::begin(db, id);
+    turn_files::begin(db, id).await;
     noyce_pty::send_prompt(&record, &prompt)
         .await
         .map_err(|error| match error {

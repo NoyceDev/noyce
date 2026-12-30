@@ -43,10 +43,13 @@ export function LoadError({ what, title, reason, recovery, onRetry, retryLabel =
   tone?: 'danger' | 'neutral';
   compact?: boolean;
 }) {
-  const heading = title ?? `Could not load ${what.trim() || 'this view'}`;
+  const target = what.trim() || 'this view';
+  const heading = title ?? `Could not load ${target}`;
+  const full = loadErrorMessage(what, reason, recovery);
+  const prefix = `Could not load ${target}: `;
   const detail = title && reason
     ? `${reason.trim().replace(/[.!?]+$/, '')}.${recovery ? ` ${recovery.trim().replace(/[.!?]+$/, '')}.` : ''}`
-    : loadErrorMessage(what, reason, recovery);
+    : full.startsWith(prefix) ? full.slice(prefix.length) : full;
   return (
     <div className={compact ? 'load-error compact' : 'load-error'} data-tone={tone} role="alert">
       {!compact && (
