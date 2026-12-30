@@ -124,3 +124,17 @@ export function restartRows(running: TrustRunning[], chats: { id: string; title:
 export const OPEN_TRUST_EVENT = 'noyce:open-project-trust';
 /** Event sent after a level is saved, so other views can refresh what they show. */
 export const TRUST_CHANGED_EVENT = 'noyce:project-trust-changed';
+
+/** What the approval menu says below the mode: what an approval does, or that nobody is asked. */
+export function approvalHelp(level: TrustLevel | null): { title: string; text: string } {
+  if (level === 'skip_all') {
+    return {
+      title: 'Agents do not ask here',
+      text: 'They edit files and run commands anywhere on this computer on their own. Scheduled tasks may do less: they edit files only in their own folder.',
+    };
+  }
+  return {
+    title: 'When an agent asks',
+    text: 'Allow once applies to the current request. When the provider offers an exact command scope, you can also approve it until the agent session ends.',
+  };
+}

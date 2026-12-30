@@ -97,6 +97,35 @@ test.describe('a fresh install whose agents already have history', () => {
     await expect(dialog.getByRole('heading', { name: 'Which agents do you use?' })).toBeFocused();
   });
 
+  test('saves Skip all permissions only once the person says they understand it', async ({ page }) => {
+    const saved: unknown[] = [];
+    page.on('request', (request) => {
+      const body = request.url().endsWith('/api/v1/command') ? request.postDataJSON() as { type?: string; level?: string } : null;
+      if (body?.type === 'set_project_trust') saved.push(body.level);
+    });
+    await page.goto(fresh.consoleUrl);
+    const dialog = page.getByRole('dialog', { name: 'Set up Noyce' });
+    await dialog.getByRole('button', { name: 'Continue' }).click();
+    await dialog.locator('input[name="setup-folder"]').first().click();
+    const levels = dialog.getByRole('radiogroup', { name: /^How much may agents do in/ });
+    await levels.getByRole('radio', { name: /^Trust fully/ }).click();
+    await expect(dialog.getByText('Saved: Trust fully.')).toBeVisible();
+
+    // The arrow keys pick as they move: that alone must not take the last safeguard away.
+    await levels.getByRole('radio', { name: /^Trust fully/ }).press('ArrowDown');
+    await expect(levels.getByRole('radio', { name: /^Skip all permissions/ })).toBeChecked();
+    const understood = dialog.getByRole('checkbox', { name: /^I understand the risk/ });
+    await expect(understood).toBeVisible();
+    await expect(dialog.getByRole('note')).toContainText('Dangerous');
+    await expect(dialog.getByText('Saved: Trust fully.')).toBeVisible();
+    expect(saved).toEqual(['full']);
+
+    await understood.click();
+    await expect(dialog.getByText('Saved: Skip all permissions.')).toBeVisible();
+    await expect(understood).toHaveCount(0);
+    expect(saved).toEqual(['full', 'skip_all']);
+  });
+
   test('says when an agent cannot be checked, ticks a step once its check passes, and finishes into a real first chat', async ({ page }) => {
     const world = { claudeSignedIn: false, pinUsable: true };
     await pinStatus(page, world);

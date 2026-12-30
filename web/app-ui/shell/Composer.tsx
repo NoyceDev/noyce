@@ -31,7 +31,7 @@ import { AgentMark } from '../ui/AgentMark';
 import { CopyButton } from '../ui/Copy';
 import { InstallButton } from '../ui/AgentInstall';
 import { loadTrust, openProjectTrust } from '../ui/ProjectTrust';
-import { TRUST_CHANGED_EVENT, trustTitle, type TrustState } from '../ui/project-trust';
+import { approvalHelp, TRUST_CHANGED_EVENT, trustTitle, type TrustState } from '../ui/project-trust';
 import { drafts } from '../ui/drafts';
 import type { Message } from '../data/source';
 import { isLargePaste, pasteFile, pastedText } from './message-history';
@@ -1197,8 +1197,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               <button type="button" className="btn sm" onClick={() => { setMenu(null); openProjectTrust(trust.projectFolder, project || undefined); }}>Change</button>
             </div>
           )}
-          <strong>Ask for approval</strong>
-          <p>Allow once applies to the current request. When the provider offers an exact command scope, you can also approve it until the agent session ends.</p>
+          <strong>{approvalHelp(trust?.level ?? null).title}</strong>
+          <p>{approvalHelp(trust?.level ?? null).text}</p>
           <button type="button" className="btn" onClick={() => { setMenu(null); approvals.onOpenTerminal(); }}>Review in agent terminal</button>
           {approvals.managed && <button type="button" className="btn" onClick={() => { setMenu(null); approvals.onEndSession(); }}>End agent session to clear approvals</button>}
         </div>
@@ -1550,7 +1550,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               onClick={() => setMenu(menu === 'approvals' ? null : 'approvals')}
             >
               <Icon name="shield" size={17} />
-              {(trust?.level === 'edits' || trust?.level === 'full') && <span className="trust-dot" aria-hidden="true" />}
+              {trust?.level && trust.level !== 'ask' && <span className="trust-dot" aria-hidden="true" />}
             </button>
           )}
           {!optionsHere && <button type="button" className="icon-btn bar-more" ref={moreTrigger} aria-label="More actions"

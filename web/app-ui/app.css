@@ -521,6 +521,7 @@ a.btn { text-decoration: none; cursor: pointer; }
 .approvals-btn[data-trust='edits'] { color: var(--ok); }
 .approvals-btn[data-trust='full'] { color: var(--warn-text); background: color-mix(in srgb, var(--warn) 14%, transparent); }
 .approvals-btn .trust-dot { position: absolute; top: 7px; right: 7px; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.approvals-btn[data-trust='skip_all'] .trust-dot { background: var(--warn); }
 /* In a narrow chat the agent button keeps one line: the model, then the limit, give way first. */
 .composer { container-type: inline-size; }
 @container (max-width: 380px) { .model-btn > .ellipsis > .sub { display: none; } }

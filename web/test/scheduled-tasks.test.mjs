@@ -28,6 +28,9 @@ test('the form says what the project trust setting means for a run nobody watche
   assert.match(ask.text, /Trust edits/);
   assert.equal(trustLine('edits').text, 'Runs with this project’s trust: Trust edits.');
   assert.equal(trustLine('full').text, 'Runs with this project’s trust: Trust fully.');
+  // Skip all never reaches a run nobody watches: the form says what the run gets instead.
+  assert.match(trustLine('skip_all').text, /Skip all permissions.*does not apply to scheduled tasks.*edit files in (its|their) own folder and run commands/);
+  assert.equal(trustLine('skip_all').warn, true);
   assert.match(trustLine(null).text, /If the project is set to Ask/);
   const tasks = read('app-ui/screens/automations/ScheduledTasksTab.tsx');
   assert.match(tasks, /openProjectTrust\(form\.repo\.trim\(\)\)/);

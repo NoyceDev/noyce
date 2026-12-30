@@ -106,6 +106,8 @@ const AGENT_NAMES: Record<string, string> = {
   'claude-code': 'Claude Code',
   codex: 'Codex',
   antigravity: 'Antigravity',
+  opencode: 'OpenCode',
+  'generic-cli': 'Command line agent',
   // Any agent that speaks the Agent Client Protocol; its own name is in its terminal and CLI profile.
   acp: 'ACP agent',
 };

@@ -223,7 +223,7 @@ export function widgetJake(jake: JakeState | null): WidgetJake | null {
   if (!jake?.settings?.enabled) return null;
   const count = (...at: string[]) => jake.tasks.filter((it) => at.includes(it.task.status)).length;
   return {
-    mood: jake.mood, outfit: jake.outfit ?? 'plain', working: count('running', 'publishing'), waiting: count('drafted'),
+    mood: jake.mood, outfit: jake.outfit ?? 'plain', working: count('running', 'publishing'), waiting: count('drafted') + jake.tasks.filter((it) => it.task.status === 'waiting' && it.task.wait?.reason === 'approval').length,
     next_reminder: jake.reminders.map((it) => it.due_at).filter((at) => Date.parse(at) > Date.now()).sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? null,
   };
 }

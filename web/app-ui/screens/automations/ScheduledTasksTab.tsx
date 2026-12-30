@@ -13,9 +13,9 @@ import { isRemoteProject } from '../../data/new-chat-place';
 import { originOfWorkspace } from '../../data/limits-origin';
 import { RunsOnSelect, useSshMachines } from '../../ui/RunsOn';
 import {
-  type CliProfile, type FieldErrors, type FormState, type Job, type Run, type TerminalCli, TIMEOUTS, type Trust, type When,
+  type CliProfile, type FieldErrors, type FormState, type Job, type Run, type TerminalCli, type Trust, type When,
   agentLabel, automationAgentOptions, defaultForm, describeSchedule, formFromJob, formatWhen, isPullRequestWhen, lastRunByTask,
-  missingSummary, previewNextRun, runActive, runView, skipText, toRequest, trustLine, usesAgentDefaults, validate,
+  missingSummary, previewNextRun, readTrust, runActive, runView, skipText, timeoutOptions, toRequest, trustLine, usesAgentDefaults, validate,
 } from './scheduleForm';
 import { useTransientNotice } from '../../ui/live';
 import { Toast } from '../../ui/Toast';
@@ -102,7 +102,7 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
     const timer = window.setTimeout(() => {
       source.command({ type: 'project_trust_get', repo }, 'project_trust', 5000)
         .then((reply) => {
-          setTrust(['ask', 'edits', 'full'].includes(String(reply.trust)) ? (reply.trust as Trust) : null);
+          setTrust(readTrust(reply.trust));
           setAgySandbox(typeof reply.agy_sandbox === 'string' ? reply.agy_sandbox : '');
           setPlainFolder(reply.plain_folder === true);
         })
@@ -111,7 +111,8 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
     // The trust dialog says when a level changes, so the line follows at once.
     const changed = (event: Event) => {
       const detail = (event as CustomEvent<{ folder?: string; level?: string }>).detail;
-      if (detail?.folder === repo && ['ask', 'edits', 'full'].includes(String(detail.level))) setTrust(detail.level as Trust);
+      const level = readTrust(detail?.level);
+      if (detail?.folder === repo && level) setTrust(level);
     };
     window.addEventListener('noyce:project-trust-changed', changed);
     return () => { window.clearTimeout(timer); window.removeEventListener('noyce:project-trust-changed', changed); };
@@ -290,7 +291,7 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
               {line.text}{' '}
               {!customDefaults && source.kind === 'local' && form.repo.trim() && !form.machine && <button type="button" className="link-btn" onClick={() => openProjectTrust(form.repo.trim())}>Change</button>}
             </p>
-            {trust === 'full' && form.agent === 'antigravity' && agySandbox && <p className="auto-trust warn" role="note">{agySandbox}</p>}
+            {(trust === 'full' || trust === 'skip_all') && form.agent === 'antigravity' && agySandbox && <p className="auto-trust warn" role="note">{agySandbox}</p>}
             <div className="auto-switch-row">
               <div className="grow"><div id="sched-ask-label">Ask me before each run</div><div className="auto-hint">Off: each run starts on its own at its time. On: each run waits in Runs until you approve it.</div></div>
               <Switch on={form.askFirst} label="Ask me before each run" onChange={(on) => set('askFirst', on)} />
@@ -301,7 +302,7 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
             <summary>More options</summary>
             <div className="auto-form-section">
               <Field label="Time limit" hint="A run still going after this long is stopped, including time spent waiting for you.">
-                {(id) => <Select id={id} aria-label="Time limit" value={form.timeout} onValueChange={(v) => set('timeout', v)}>{TIMEOUTS.map(([value, label]) => <SelectOption key={value} value={value}>{label}</SelectOption>)}</Select>}
+                {(id) => <Select id={id} aria-label="Time limit" value={form.timeout} onValueChange={(v) => set('timeout', v)}>{timeoutOptions(form.timeout).map(([value, label]) => <SelectOption key={value} value={value}>{label}</SelectOption>)}</Select>}
               </Field>
               <div className="auto-field">
                 <span className="auto-label">If Noyce was closed or the computer was asleep at the scheduled time</span>

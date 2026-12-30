@@ -6,7 +6,7 @@ import {
   parseTrust,
   restartRows,
   trustBadge,
-  trustTitle,
+  approvalHelp, trustTitle,
   trustUnsupported,
 } from '../app-ui/ui/project-trust.ts';
 
@@ -51,6 +51,11 @@ test('the header label names the level', () => {
   assert.equal(trustBadge(null), 'Trust: ask');
   assert.equal(trustTitle(null), 'Ask');
   assert.equal(trustTitle('full'), 'Trust fully');
+  // The approval menu never talks of asking where agents do not ask.
+  for (const level of [null, 'ask', 'edits', 'full']) assert.equal(approvalHelp(level).title, 'When an agent asks');
+  assert.equal(approvalHelp('skip_all').title, 'Agents do not ask here');
+  assert.doesNotMatch(approvalHelp('skip_all').text, /Allow once/);
+  assert.match(approvalHelp('skip_all').text, /Scheduled tasks/);
 });
 
 test('running agents on the old level are named by their chat, matched by either id', () => {

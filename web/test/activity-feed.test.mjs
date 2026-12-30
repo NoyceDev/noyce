@@ -67,8 +67,8 @@ test('top-bar count shows nothing at 0, caps at 9+, and names the button', () =>
 });
 
 test('scheduled runs and spending limits that need the person have plain labels and a dot', () => {
-  assert.equal(kindMeta('run_waiting').label, 'Scheduled task waiting for you');
-  assert.equal(kindMeta('run_limit').label, 'Scheduled task paused at a limit');
+  assert.equal(kindMeta('run_waiting').label, 'Run waiting for you');
+  assert.equal(kindMeta('run_limit').label, 'Run paused at a limit');
   assert.equal(kindMeta('spend_warn').label, 'Spending warning');
   assert.equal(kindMeta('spend_stop').tone, 'danger');
   for (const kind of ['run_waiting', 'run_limit', 'spend_warn', 'spend_stop']) assert.equal(rowDot({ kind, needs_attention: true }), 'waiting');

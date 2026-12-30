@@ -53,6 +53,35 @@ test('the project menu changes project trust, warns at Trust fully, and the choi
   await expect(page.getByRole('dialog', { name: /^Project trust for / })).toBeVisible();
 });
 
+test('the message box marks every level that lets agents go on without asking, and says so', async ({ page, openApp }) => {
+  let level = 'ask';
+  await page.route(/\/api\/v1\/sessions\?/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const session of body.sessions || []) session.managed = true;
+    await route.fulfill({ response, json: body });
+  });
+  await page.route('**/api/v1/command', async (route) => {
+    const type = (route.request().postDataJSON() as { type?: string } | null)?.type;
+    if (type !== 'project_trust') return route.fallback();
+    return route.fulfill({ json: { type, folder: '/repo', project_folder: '/repo', level, running: [] } });
+  });
+  await openApp('#/');
+  await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
+  const shield = page.getByRole('button', { name: 'Approval settings', exact: true });
+  const menu = page.getByRole('dialog', { name: 'Approval settings' });
+  for (const next of ['ask', 'edits', 'full', 'skip_all']) {
+    level = next;
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('noyce:project-trust-changed', { detail: {} })));
+    await expect(shield).toHaveAttribute('data-trust', next);
+    await expect(shield.locator('.trust-dot')).toHaveCount(next === 'ask' ? 0 : 1);
+    await shield.click();
+    await expect(menu.getByText(next === 'skip_all' ? 'Agents do not ask here' : 'When an agent asks', { exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(menu).toHaveCount(0);
+  }
+});
+
 test('the first chat in a folder with no setting asks once, with Ask selected', async ({ page, openApp }) => {
   const sent: Record<string, unknown>[] = [];
   await page.route('**/api/v1/command', async (route) => {

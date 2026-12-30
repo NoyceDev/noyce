@@ -185,14 +185,16 @@ export function ConnectionSignIn({ api, provider, name, onChange, remote = false
 
   const unavailable = item?.sign_in_available === false;
   const unreachable = item?.sign_in_available === null;
-  const expired = connection && connection.status !== 'ok';
+  // `error` is a renewal that did not work this time, such as without a connection: the next use tries again.
+  const failed = connection?.status === 'error';
+  const expired = connection && connection.status !== 'ok' && !failed;
   return (
     <Group title="Account">
       {loadError && !item && <p className="error small" role="alert">Could not load the {name} connection: {loadError}.</p>}
       {connection ? (
         <Row
-          title={expired ? `${name} needs you to sign in again` : `Signed in to ${name}`}
-          desc={expired
+          title={failed ? `Could not renew the ${name} sign-in` : expired ? `${name} needs you to sign in again` : `Signed in to ${name}`}
+          desc={failed ? `${connection.last_error || `${name} did not answer.`} Noyce tries again the next time it needs it.` : expired
             ? `${connection.last_error || `${name} no longer accepts the saved sign-in.`}${remote ? ` Sign in again from Noyce on ${connection.shared ? 'one of your computers' : 'your computer'}.` : ''}`
             : `Connected as ${connectedAs(connection)}. Noyce renews the sign-in on its own.${connection.shared ? ' Your computers share it, so signing out here signs all of them out.' : ''}`}
         >

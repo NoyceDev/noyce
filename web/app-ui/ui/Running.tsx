@@ -8,6 +8,7 @@ import { Elapsed } from './Elapsed';
 import { agentName } from './format';
 import { useTransientNotice } from './live';
 import { Toast } from './Toast';
+import { chatWords, containersWords, podFinished, podsWords, type Words } from './running-words';
 
 type Task = { id: string; label: string; state: string; elapsed_seconds: number | null; trust: string };
 type RunningChat = { session_id: string; agent: string; title?: string | null; busy?: boolean; place?: string; place_name?: string;
@@ -16,7 +17,7 @@ type RunningChat = { session_id: string; agent: string; title?: string | null; b
   ports: { pid: number; address: string }[]; process_notice: string | null };
 type Container = { id: string; name: string; image: string; state: string; status: string; ports: string[];
   project?: string; age_seconds?: number; engine?: string; stoppable: boolean };
-type Pod = { name: string; namespace: string; ready_containers: number; total_containers: number;
+type Pod = { name: string; namespace: string; phase?: string; ready_containers: number; total_containers: number;
   restarts: number; status_text: string; age_seconds?: number };
 type Docker = { available: boolean; containers: Container[]; notice?: string };
 type Kubernetes = { available: boolean; context?: string; pods: Pod[]; notice?: string };
@@ -103,10 +104,11 @@ function Row({ name, subtitle, title, kind, status, ports, uptime, actions, chil
   </li>;
 }
 
+const Status = ({ words }: { words: Words }) => <span className={`op-status ${words.tone}`}><span className="op-dot" aria-hidden="true" />{words.text}</span>;
+
 function ChatRow({ chat, onOpenChat }: { chat: RunningChat; onOpenChat?: (id: string) => void }) {
   const name = chat.title || agentName(chat.agent);
   const running = chat.tasks.filter(t => t.state === 'running');
-  const failed = chat.tasks.filter(t => t.state === 'failed').length;
   const ports = [...new Set(chat.ports.map(p => hostPort(p.address)).filter((p): p is string => !!p))];
   const doing = running.length === 1 ? running[0].label : running.length > 1 ? `${running.length} jobs running` : chat.busy ? 'Working' : '';
   const firstElapsed = running[0]?.elapsed_seconds;
@@ -115,9 +117,7 @@ function ChatRow({ chat, onOpenChat }: { chat: RunningChat; onOpenChat?: (id: st
     subtitle={doing || undefined}
     title={chat.title || undefined}
     kind={agentName(chat.agent)}
-    status={failed > 0
-      ? <span className="op-status danger"><span className="op-dot" aria-hidden="true" />{failed} failed</span>
-      : <span className="op-status lime"><span className="op-dot" aria-hidden="true" />Working</span>}
+    status={<Status words={chatWords(chat)} />}
     ports={ports}
     uptime={firstElapsed != null ? <Elapsed seconds={firstElapsed} live /> : undefined}
     actions={<button type="button" className="btn sm outline" aria-label={`Open chat: ${name}`} onClick={() => onOpenChat?.(chat.session_id)}>Open chat</button>}
@@ -147,8 +147,6 @@ function ChatRow({ chat, onOpenChat }: { chat: RunningChat; onOpenChat?: (id: st
 /** A Compose project (or the containers in none) as one row; each container in its details. */
 function ContainerRow({ project, list, onStop }: { project: string; list: Container[]; onStop: (c: Container[], name: string) => void }) {
   const statuses = new Set(list.map(c => c.status.replace(/\s*\(healthy\)/i, '')));
-  const healthy = list.every(c => /\(healthy\)/i.test(c.status));
-  const unhealthy = list.filter(c => /unhealthy/i.test(c.status)).length;
   const ports = [...new Set(list.flatMap(c => c.ports.map(hostPort)).filter((p): p is string => !!p))];
   const name = project || 'Other containers';
   const stoppable = (project !== '' || list.length === 1) && list.every(c => c.stoppable);
@@ -157,10 +155,7 @@ function ContainerRow({ project, list, onStop }: { project: string; list: Contai
     subtitle={plural(list.length, 'container')}
     title={project ? `Compose project ${project}` : undefined}
     kind={project ? 'Compose stack' : 'Container'}
-    status={unhealthy > 0
-      ? <span className="op-status danger"><span className="op-dot" aria-hidden="true" />{unhealthy} unhealthy</span>
-      : healthy ? <span className="op-status ok"><span className="op-dot" aria-hidden="true" />{list.length === 1 ? 'Healthy' : 'All healthy'}</span>
-        : <span className="op-status muted"><span className="op-dot" aria-hidden="true" />Running</span>}
+    status={<Status words={containersWords(list)} />}
     ports={ports}
     uptime={statuses.size === 1 ? [...statuses][0] : undefined}
     actions={stoppable ? <button type="button" className="btn sm outline" aria-label={`Stop ${list.length === 1 ? list[0].name : `project ${project}`}`}
@@ -169,7 +164,7 @@ function ContainerRow({ project, list, onStop }: { project: string; list: Contai
     <ul aria-label={project ? `Containers in ${project}` : 'Containers'}>{list.map(c => <li key={`${c.engine ?? ''}:${c.id}`} className="op-run-sub-row op-run-grid">
       <div className="op-run-sub-name"><span className="op-mono">{c.name}</span><span className="faint small ellipsis">{c.image}</span></div>
       <span className="faint small">Container</span>
-      <span className={`op-status ${/unhealthy/i.test(c.status) ? 'danger' : /\(healthy\)/i.test(c.status) ? 'ok' : 'muted'}`}><span className="op-dot" aria-hidden="true" />{/unhealthy/i.test(c.status) ? 'Unhealthy' : /\(healthy\)/i.test(c.status) ? 'Healthy' : 'Running'}</span>
+      <Status words={containersWords([c])} />
       <div className="op-ports">{c.ports.map(p => hostPort(p)).filter((p): p is string => !!p).map(p => <code key={p} className="op-port-tag">:{p}</code>)}</div>
       <span className="faint small op-num">{c.age_seconds != null ? since(c.age_seconds) : c.status}</span>
       <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
@@ -182,20 +177,17 @@ function ContainerRow({ project, list, onStop }: { project: string; list: Contai
 /** Pods of one kubectl context, one row per namespace. Read only. */
 function PodRows({ kube }: { kube: Kubernetes }) {
   return <>{groups(kube.pods, p => p.namespace).map(([namespace, list]) => {
-    const waiting = list.filter(p => p.ready_containers < p.total_containers).length;
     return <Row
       key={namespace}
       name={`Pods in ${namespace}`}
       subtitle={kube.context ? `${kube.context} · read-only` : 'read-only'}
       kind={plural(list.length, 'pod')}
-      status={waiting > 0
-        ? <span className="op-status danger"><span className="op-dot" aria-hidden="true" />{waiting} not ready</span>
-        : <span className="op-status ok"><span className="op-dot" aria-hidden="true" />All ready</span>}
+      status={<Status words={podsWords(list)} />}
     >
       <ul aria-label={`Pods in ${namespace}`}>{list.map(p => <li key={p.name} className="op-run-sub-row op-run-grid">
         <span className="op-run-sub-name op-mono ellipsis">{p.name}</span>
         <span className="faint small">Pod</span>
-        <span className={`op-status ${p.ready_containers < p.total_containers ? 'danger' : 'ok'}`}><span className="op-dot" aria-hidden="true" />{p.ready_containers}/{p.total_containers} ready</span>
+        <Status words={podFinished(p) ? podsWords([p]) : { text: `${p.ready_containers}/${p.total_containers} ready`, tone: podsWords([p]).tone }} />
         <span className="faint small">{p.status_text}</span>
         <span className="faint small op-num">{p.age_seconds != null ? since(p.age_seconds) : '-'}</span>
         <span />
