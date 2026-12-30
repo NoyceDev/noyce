@@ -297,7 +297,8 @@ pub fn attachment_access_args(agent: &str, repo: &Path, dir: &Path) -> Vec<Strin
 }
 
 /// Environment key a launch sets to start an agent for a run nobody is watching (a scheduled
-/// task). The value is `read`, `edits` or `commands`; see [`unattended_args`].
+/// task). The value is `ask`, `read`, `edits` or `commands`; see [`unattended_args`]. At `ask` the
+/// agent asks in its own terminal, where the question waits for the person.
 pub const UNATTENDED_ENV: &str = "NOYCE_UNATTENDED_ACCESS";
 
 /// Agent arguments for a run nobody is watching, so it rarely stops at a permission prompt.
@@ -341,6 +342,11 @@ pub fn unattended_args(agent: &str, access: &str) -> Vec<String> {
             };
             return args.iter().map(|arg| (*arg).to_owned()).collect();
         }
+        // In a folder it does not know Codex refuses itself what it may not do and stops, unless it
+        // is told to ask.
+        "ask" if agent == "codex" => {
+            return vec!["--ask-for-approval".to_owned(), "on-request".to_owned()];
+        }
         "edits" => false,
         "commands" => true,
         _ => return Vec::new(),
@@ -358,6 +364,7 @@ pub fn unattended_args(agent: &str, access: &str) -> Vec<String> {
             "--allowedTools",
             "Edit(./**)",
             "Bash",
+            "PowerShell",
         ],
         ("codex", false) => &[
             "--sandbox",
@@ -1747,7 +1754,8 @@ pub async fn run_pty_host_with_env(
                                     env_overrides,
                                 ),
                                 agent,
-                                unattended.is_some(),
+                                // At Ask it asks before it goes to the web, as before all else.
+                                unattended.as_deref().is_some_and(|access| access != "ask"),
                                 env_overrides,
                             ),
                             agent,
@@ -1852,7 +1860,8 @@ pub async fn run_pty_host_with_env(
                                     env_overrides,
                                 ),
                                 agent,
-                                unattended.is_some(),
+                                // At Ask it asks before it goes to the web, as before all else.
+                                unattended.as_deref().is_some_and(|access| access != "ask"),
                                 env_overrides,
                             ),
                             agent,
@@ -6738,6 +6747,11 @@ mod tests {
         // dontAsk; codex 0.172 `--sandbox`/`--ask-for-approval`; agy 1.5 `--mode accept-edits`.
         let edits = |agent| unattended_args(agent, "edits");
         let commands = |agent| unattended_args(agent, "commands");
+        // In a folder it does not know, Codex left to itself refuses instead of asking.
+        assert_eq!(
+            unattended_args("codex", "ask"),
+            ["--ask-for-approval", "on-request"]
+        );
         assert_eq!(
             edits("claude-code"),
             [
@@ -6747,7 +6761,11 @@ mod tests {
                 "Edit(./**)"
             ]
         );
-        assert_eq!(commands("claude").last().map(String::as_str), Some("Bash"));
+        // Claude Code has a PowerShell tool of its own on Windows, next to Bash.
+        assert_eq!(
+            commands("claude")[3..],
+            ["Edit(./**)", "Bash", "PowerShell"]
+        );
         assert_eq!(
             edits("codex"),
             [

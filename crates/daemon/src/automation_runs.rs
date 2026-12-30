@@ -333,6 +333,14 @@ pub(crate) fn env_for_host(db: &Database, host: &str) -> Option<Vec<(String, Str
         .map(|run| unattended_env(&run))
 }
 
+/// What the agent of a run nobody watches may do without asking (`ask`, `read`, `edits` or
+/// `commands`), for the chat `host`. `None` for a chat a person started.
+pub(crate) fn run_access(db: &Database, host: &str) -> Option<String> {
+    env_for_host(db, host)?
+        .into_iter()
+        .find_map(|(key, access)| (key == noyce_pty::UNATTENDED_ENV).then_some(access))
+}
+
 /// Environment for an agent started by a scheduled task or a bot: what it may do without
 /// asking (see `noyce_pty::unattended_args`).
 /// Whatever works for Jake uses Noyce's tools, which ask the person, and no others.
@@ -365,11 +373,11 @@ fn unattended_env(run: &AutomationRun) -> Vec<(String, String)> {
         return Vec::new();
     }
     // The project's trust setting decides. Tasks saved with their own choice before trust
-    // existed follow the project too. In an Ask project nothing is set, so the agent asks and
-    // the run shows Needs you.
-    crate::project_trust::unattended_access(Path::new(&run.request.repo))
-        .map(|access| vec![(noyce_pty::UNATTENDED_ENV.to_owned(), access.to_owned())])
-        .unwrap_or_default()
+    // existed follow the project too. In an Ask project the agent asks in its terminal and the
+    // run shows Needs you: a card would run out, and the agent would stop with nothing done.
+    let access =
+        crate::project_trust::unattended_access(Path::new(&run.request.repo)).unwrap_or("ask");
+    vec![(noyce_pty::UNATTENDED_ENV.to_owned(), access.to_owned())]
 }
 
 /// Tells the owner about a scheduled task's run once per `key`, as a desktop notification.
@@ -1272,6 +1280,11 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                                             machine_answer(db, &run).await.map(|it| it.text);
                                     }
                                 }
+                                // Without a report, what the agent said last tells whether it did
+                                // the task or why it could not.
+                                if run.request.source == "job" && run.output.is_none() {
+                                    run.output = last_reply(&*db.lock().await, &run);
+                                }
                                 if let Some(limit) = held {
                                     run.status = RunStatus::Stopped;
                                     run.error = Some(format!(
@@ -1365,6 +1378,9 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
         let first_end = run.finished_at.is_none();
         settle(&mut run);
         save_one(&*db.lock().await, &run)?;
+        if first_end && run.in_folder && run.request.machine_id.is_none() {
+            remove_report(Path::new(&run.request.repo));
+        }
         if first_end {
             let name = run.request.name.clone();
             let message = match (run.status, run.error.as_deref()) {
@@ -1497,6 +1513,16 @@ fn local_report(folder: &Path) -> Option<String> {
     report_text(&bytes)
 }
 
+/// What the agent of a run on this computer said last, redacted.
+fn last_reply(db: &Database, run: &AutomationRun) -> Option<String> {
+    let chat = run.native_id.as_ref().unwrap_or(&run.session_id);
+    let events = db.conversation_chat(chat, Some(100), None).ok()?;
+    let last = events.iter().rev().find(|event| {
+        event.role == noyce_core::ChatRole::Assistant && !event.content.trim().is_empty()
+    })?;
+    report_text(last.content.as_bytes())
+}
+
 /// Whether a step of Jake's ended its turn only to wait for its own background jobs. It owes a
 /// report file and has written none; the time limit still ends a run whose job never does.
 async fn waits_for_jobs(db: &Arc<Mutex<Database>>, run: &AutomationRun) -> bool {
@@ -1534,6 +1560,20 @@ pub(crate) async fn clear_report(folder: &Path) -> Result<(), String> {
     }
 }
 
+/// Takes away the report an agent left in a person's own folder, and the folders made for it when
+/// nothing else is in them. The run keeps the text.
+fn remove_report(folder: &Path) {
+    let report = folder.join(MACHINE_REPORT);
+    if std::fs::remove_file(&report).is_ok() {
+        // `remove_dir` leaves a folder that still holds something.
+        for made in report.ancestors().skip(1).take(2) {
+            if std::fs::remove_dir(made).is_err() {
+                break;
+            }
+        }
+    }
+}
+
 /// Best-known working folder for a run, used to check for its report after its host exits.
 fn run_folder(run: &AutomationRun) -> Option<std::path::PathBuf> {
     if let Ok(record) = noyce_pty::load_session_record(&run.session_id) {
@@ -1542,6 +1582,8 @@ fn run_folder(run: &AutomationRun) -> Option<std::path::PathBuf> {
     crate::worktree_api::index()
         .get(&run.session_id)
         .map(|tree| std::path::PathBuf::from(&tree.cwd))
+        // A saved command in a person's own folder has neither.
+        .or_else(|| run.in_folder.then(|| run.request.repo.clone().into()))
 }
 
 /// Settles an exited run for an agent whose screen Noyce cannot read (OpenCode, terminal agents,
@@ -1987,6 +2029,9 @@ mod tests {
             .expect("reattach");
         assert_eq!(env_for_host(&db, "resume-run-chat"), Some(env.clone()));
         assert_eq!(env_for_host(&db, &chat), Some(env.clone()));
+        // The app shows it for that chat, whatever the project's own level is.
+        assert_eq!(run_access(&db, &chat).as_deref(), Some("edits"));
+        assert_eq!(run_access(&db, "someone-else"), None);
         assert!(
             !env.iter().any(|(key, _)| key == "NOYCE_WEB_ACCESS"),
             "a listed person's request keeps web access"
@@ -2036,7 +2081,15 @@ mod tests {
         let mut job = step("job", "commands");
         job.source = "job".into();
         let job = enqueue(&db, job, None).expect("enqueue");
-        assert!(unattended_env(&job).is_empty());
+        // At Ask it may do nothing more on its own, but the start is still one nobody watches: its
+        // agent asks in its terminal, where the question waits, not in a card that runs out.
+        assert_eq!(
+            unattended_env(&job),
+            [(noyce_pty::UNATTENDED_ENV.to_owned(), "ask".to_owned())]
+        );
+        for agent in ["claude-code", "antigravity"] {
+            assert!(noyce_pty::unattended_args(agent, "ask").is_empty());
+        }
     }
 
     #[test]
@@ -2473,6 +2526,29 @@ mod tests {
             assert_eq!(run.needs_you.is_some(), waits, "{state:?} {busy}");
         }
         db.lock().await.claim_automation_notices().expect("notices");
+        // It ends without a report: what it said last is what Runs shows.
+        for (id, role, content) in [
+            ("asked", noyce_core::ChatRole::User, "Run project checks"),
+            (
+                "said",
+                noyce_core::ChatRole::Assistant,
+                "I may not write there.",
+            ),
+        ] {
+            db.lock()
+                .await
+                .insert_chat_event(&noyce_core::ChatEvent {
+                    event_id: id.into(),
+                    turn_index: 0,
+                    session_id: "claude-code:mid-turn".into(),
+                    role,
+                    content: content.into(),
+                    created_at: chrono::Utc::now(),
+                    status: None,
+                    tool_name: None,
+                })
+                .expect("chat");
+        }
         session.state = noyce_core::SessionState::Idle;
         db.lock()
             .await
@@ -2482,6 +2558,7 @@ mod tests {
         tick(&db).await.expect("done");
         let done = current(db.clone()).await;
         assert_eq!(done.status, RunStatus::Completed);
+        assert_eq!(done.output.as_deref(), Some("I may not write there."));
         assert!(done.finished_at.is_some());
         let ended = db.lock().await.claim_automation_notices().expect("notices");
         assert!(
@@ -2979,6 +3056,8 @@ mod tests {
         }
         std::fs::write("changed.txt", "CLI ran in its worktree").expect("change");
         if mode == "report" {
+            // In a person's own folder the agent makes the folders itself.
+            std::fs::create_dir_all(".noyce/automation").expect("report folder");
             std::fs::write(MACHINE_REPORT, "Finished profile checks.").expect("report");
         }
         println!("Profile checks finished");
@@ -3043,7 +3122,8 @@ mod tests {
             save_one(&*db.lock().await, &run).expect("save");
             let folder = run_folder(&run).expect("worktree");
             assert_ne!(folder, repo.path());
-            tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            // A fresh copy of the test program is slow to start while many other tests run.
+            tokio::time::timeout(std::time::Duration::from_secs(120), async {
                 loop {
                     tick(&db).await.expect("tick");
                     run = load(&*db.lock().await)
@@ -3102,34 +3182,54 @@ mod tests {
         std::fs::copy(std::env::current_exe().expect("exe"), &fixture)
             .expect("copy test-owned executable");
         let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
-        db.lock()
+        for mode in ["exit", "report"] {
+            db.lock()
+                .await
+                .save_generic_cli_profiles(&[json!({"id":"check", "name":"Check", "command":fixture,
+                "args":["--exact", "automation_runs::tests::profile_command_fixture", "--nocapture"],
+                "env":{"AUTOMATION_FIXTURE":mode}})])
+                .expect("profile");
+            let mut req = request();
+            req.agent = "cli:check".into();
+            req.source_id = mode.into();
+            req.repo = folder.path().to_string_lossy().into_owned();
+            let mut run = enqueue(&*db.lock().await, req, None).expect("enqueue");
+            crate::bot_inbound::start_command(&db, &mut run).await;
+            assert_eq!(run.status, RunStatus::Running, "{:?}", run.error);
+            save_one(&*db.lock().await, &run).expect("save");
+            // A fresh copy of the test program is slow to start while many other tests run.
+            tokio::time::timeout(std::time::Duration::from_secs(120), async {
+                while run.status.active() {
+                    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                    tick(&db).await.expect("tick");
+                    run = load(&*db.lock().await)
+                        .expect("runs")
+                        .into_iter()
+                        .find(|it| it.id == run.id)
+                        .expect("run");
+                }
+            })
             .await
-            .save_generic_cli_profiles(&[json!({"id":"check", "name":"Check", "command":fixture,
-            "args":["--exact", "automation_runs::tests::profile_command_fixture", "--nocapture"],
-            "env":{"AUTOMATION_FIXTURE":"exit"}})])
-            .expect("profile");
-        let mut req = request();
-        req.agent = "cli:check".into();
-        req.repo = folder.path().to_string_lossy().into_owned();
-        let mut run = enqueue(&*db.lock().await, req, None).expect("enqueue");
-        crate::bot_inbound::start_command(&db, &mut run).await;
-        assert_eq!(run.status, RunStatus::Running, "{:?}", run.error);
-        save_one(&*db.lock().await, &run).expect("save");
-        tokio::time::timeout(std::time::Duration::from_secs(30), async {
-            while run.status.active() {
-                tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-                tick(&db).await.expect("tick");
-                run = load(&*db.lock().await).expect("runs").remove(0);
+            .expect("completed in time");
+            assert_eq!(run.status, RunStatus::Completed, "{:?}", run.error);
+            if mode == "report" {
+                let output = run.output.as_deref();
+                assert!(output.is_some_and(|it| it.contains("Finished profile checks.")));
             }
-        })
-        .await
-        .expect("completed in time");
-        assert_eq!(run.status, RunStatus::Completed, "{:?}", run.error);
-        assert!(folder.path().join("changed.txt").is_file());
-        assert!(!folder.path().join(".noyce").exists());
-        assert!(crate::worktree_api::index().is_empty());
-        // The app reads this: there is nothing to merge or discard.
-        assert_eq!(json!(run)["in_folder"], true);
+            assert!(folder.path().join("changed.txt").is_file());
+            assert!(!folder.path().join(".noyce").exists(), "{mode}");
+            assert!(crate::worktree_api::index().is_empty());
+            // The app reads this: there is nothing to merge or discard.
+            assert_eq!(json!(run)["in_folder"], true);
+        }
+        // What a person keeps in a folder of that name stays.
+        let own = folder.path().join(".noyce/worktree.toml");
+        std::fs::create_dir_all(folder.path().join(".noyce/automation")).expect("folders");
+        std::fs::write(&own, "mine").expect("own file");
+        std::fs::write(folder.path().join(MACHINE_REPORT), "Done.").expect("report");
+        remove_report(folder.path());
+        assert!(own.is_file());
+        assert!(!folder.path().join(".noyce/automation").exists());
     }
 
     #[tokio::test]
