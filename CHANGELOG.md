@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.6.2 - 2026-12-30
+
+### Improvements
+
+- Redesigned the interiors of Automations, Pull requests, Running, Tasks, Workers, Compare, Insights and Settings with cleaner toolbars, aligned summary strips, framed detail inspectors and calmer empty and error states.
+- Active chats stay visible at the top of the sidebar, and the Agent graph adds filters and change history.
+- Switching between models from the same provider works smoothly in place.
+
+### Fixes
+
+- Noyce now waits briefly for the turn baseline picture before sending a prompt, so an early agent tool call does not leave a turn without its before-and-after diff.
+- Detail reads for GitHub, GitLab, Bitbucket, Jira and Linear preserve full issue descriptions, pull request bodies and comment text instead of clipping them at 4,000 characters.
+- Sign-in sync rejects wiped Claude credentials and warns in Settings instead of overwriting a working sign-in.
+- Fixed queued message delivery edge cases and Jake's briefs.
+
+### Installers
+
+The Windows installers are not Authenticode-signed and may show a Microsoft Defender SmartScreen warning.
+
 ## 2.6.1 - 2026-12-28
 
 ### New
