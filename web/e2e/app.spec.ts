@@ -595,6 +595,21 @@ test('the composer Send now button and Alt+Enter prioritize the current draft', 
   await page.locator('.chat-row').first().click();
   const composer = page.locator('[data-pane="chat"] .chat-composer');
   const draft = composer.locator('textarea');
+  // With nothing to send, Send later and Stop are next to each other; Send now opens its place between them.
+  const between = async () => {
+    const [later, stop] = [await composer.getByRole('button', { name: 'Send later' }).boundingBox(), await composer.locator('.bar > .send').boundingBox()];
+    return stop!.x - (later!.x + later!.width);
+  };
+  const now = composer.locator('.send-now-btn');
+  await expect(composer.getByRole('button', { name: 'Stop the agent' })).toBeVisible();
+  await expect(now).toBeHidden();
+  expect(await between()).toBeLessThanOrEqual(8);
+  await draft.fill('first');
+  await expect(now).toBeVisible();
+  await expect.poll(between).toBeGreaterThan(36);
+  await draft.fill('');
+  await expect(now).toBeHidden();
+  await expect.poll(between).toBeLessThanOrEqual(8);
   await draft.fill('first');
   await composer.getByRole('button', { name: 'Send now', exact: true }).click();
   await expect.poll(() => immediate).toEqual(['first']);

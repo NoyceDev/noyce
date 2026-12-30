@@ -132,13 +132,11 @@ export interface Started { chat: string; body: string }
 
 // Boxes that take the focus, with the cursor after their draft, as soon as they appear.
 const focusOnOpen = new Set<string>();
-/** Pictures waiting for a message box that is not open yet. Kept in memory only: a file cannot be a draft. */
-const seededFiles = new Map<string, File[]>();
 
 /** Starts a chat's box with this text (e.g. a side chat's quote) and focuses it when it appears. */
 export function seedComposer(draftKey: string, text: string, files: File[] = []): void {
   drafts.set(draftKey, text);
-  if (files.length) seededFiles.set(draftKey, [...(seededFiles.get(draftKey) ?? []), ...files]);
+  if (files.length) drafts.setFiles(draftKey, [...drafts.files(draftKey), ...files]);
   focusOnOpen.add(draftKey);
 }
 
@@ -252,8 +250,14 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   // Where the cursor was when the box last had it, so a quote goes there; null means the end.
   const caret = useRef<{ start: number; end: number } | null>(null);
   const keepCaret = () => { const el = area.current; if (el) caret.current = { start: el.selectionStart, end: el.selectionEnd }; };
-  const [files, setFiles] = useState<File[]>(() => recalledAt(draftKey)?.files ?? seededFiles.get(draftKey) ?? []);
-  useEffect(() => { seededFiles.delete(draftKey); }, []);
+  const [files, setFilesState] = useState<File[]>(() => recalledAt(draftKey)?.files ?? drafts.files(draftKey));
+  // Kept for the chat as they change, so they are here again when the box is closed and opened, and a
+  // send that fails after the box closed gives them back.
+  const setFiles = (next: File[] | ((current: File[]) => File[])) => {
+    const now = typeof next === 'function' ? next(drafts.files(shownKey.current)) : next;
+    drafts.setFiles(shownKey.current, now);
+    setFilesState(now);
+  };
   const [fileError, setFileError] = useState('');
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0);
@@ -1570,7 +1574,6 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             </button>}
             <div className="options-folded">{foldedItems}</div>
           </div>}
-          {/* Keeps its place while there is nothing to send, so the first letter moves nothing. */}
           {sendNowOffered && (
             <button type="button" className="icon-btn send-now-btn" data-idle={!canSendNow || undefined} aria-keyshortcuts={sendNowKeys ? ariaKeys(sendNowKeys) : undefined} aria-label="Send now" title={`Send now${inBrackets(sendNowKeys)}: jumps the queue and may interrupt the current turn.`}
               aria-describedby={sendBlocked ? sendBlockedBy : undefined} disabled={busy || sending || recall.restoring || sendBlocked || disabled} onClick={() => void send(undefined, true)}><Icon name="send-now" size={17} /></button>

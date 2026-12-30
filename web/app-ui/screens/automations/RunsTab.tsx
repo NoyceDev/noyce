@@ -99,7 +99,7 @@ export function RunsTab({ source, runs, cliProfiles = [], error, onRetry, onChan
                     <span>Started {formatWhen(new Date(run.started_at || run.created_at), now)}</span>
                     {run.finished_at && <span>Ended {formatWhen(new Date(run.finished_at), now)}{duration(run.started_at || run.created_at, run.finished_at) && ` (${duration(run.started_at || run.created_at, run.finished_at)})`}</span>}
                   </div>
-                  {run.output && <p className="auto-run-detail">{run.output}</p>}
+                  {run.output && run.output !== view.detail && <p className="auto-run-detail">{run.output}</p>}
                   <p className={`auto-run-detail${view.tone === 'failed' ? ' error' : ''}`}>{view.detail}</p>
                   {problem?.id === run.id && <p className="auto-field-error" role="alert">{problem.text}</p>}
                 </div>
@@ -110,7 +110,7 @@ export function RunsTab({ source, runs, cliProfiles = [], error, onRetry, onChan
                   </>}
                   {run.launched && (!run.agent.startsWith('cli:') || run.machine_id) && <a className="btn outline sm" href={`#/chat/${encodeURIComponent(run.session_id)}`}>Open chat</a>}
                   {!ended && run.status !== 'awaiting_approval' && <button type="button" className="btn ghost sm" disabled={Boolean(busy) || run.status === 'stopping'} onClick={() => act(run, 'stop', { type: 'automation_run_action', id: run.id, action: 'stop' }, 'automation_run_updated')}>{working && busy.startsWith('stop') ? 'Stopping...' : 'Stop run'}</button>}
-                  {ended && run.launched && run.source === 'job' && <button type="button" className="btn outline sm" aria-expanded={Boolean(rv)} onClick={() => review(run)}>{rv ? 'Hide changes' : 'Review changes'}</button>}
+                  {ended && run.launched && run.source === 'job' && !run.in_folder && <button type="button" className="btn outline sm" aria-expanded={Boolean(rv)} onClick={() => review(run)}>{rv ? 'Hide changes' : 'Review changes'}</button>}
                 </div>
                 {run.session_id && <ResumeOnReset key={run.session_id} source={source} sessionId={run.session_id} offer={run.limit_hit && !ended} />}
                 {rv && (

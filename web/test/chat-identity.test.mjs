@@ -5,7 +5,7 @@ register('./ts-resolve-hook.mjs', import.meta.url);
 
 const { LocalSource, chatFromRow } = await import('../app-ui/data/local.ts');
 const { chatMatches, conversationKey } = await import('../app-ui/data/snapshot-chats.ts');
-const { drafts } = await import('../app-ui/ui/drafts.ts');
+const { drafts, inWindow } = await import('../app-ui/ui/drafts.ts');
 
 /** The daemon's two desktop lists, as `/api/v1/sessions` and `/api/v1/sessions/hosted` send them. */
 function serve(t, { sessions, hosted }) {
@@ -53,6 +53,27 @@ test('a phone row keeps its key while its live host id changes on every resume',
   // An older desktop sends no conversation id: the row id is already the lasting one there.
   assert.equal(conversationKey(chatFromRow({ id: 'launch-1', agent: 'codex' })), 'launch-1');
   assert.ok(chatMatches(later, 'resume-2') && !chatMatches(later, 'resume-1'));
+});
+
+test('attached files stay with the unsent message: they move with the chat and go with it', () => {
+  const store = new Map();
+  globalThis.localStorage = { get length() { return store.size; }, key: (i) => [...store.keys()][i] ?? null, getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) };
+  const picture = new File(['x'], 'a.png', { type: 'image/png' });
+  drafts.setFiles('launch-1', [picture]);
+  drafts.move('launch-1', 'claude-code:abc', '');
+  assert.deepEqual(drafts.files('launch-1'), []);
+  assert.deepEqual(drafts.files('claude-code:abc'), [picture]);
+  drafts.setFiles('other', [picture]);
+  drafts.forget({ id: 'claude-code:abc' });
+  assert.deepEqual(drafts.files('claude-code:abc'), [], 'a deleted chat keeps none');
+  assert.deepEqual(drafts.files('other'), [picture]);
+  drafts.clearAll();
+  assert.deepEqual(drafts.files('other'), [], 'nor does signing out');
+  drafts.setFiles('other', [picture]);
+  drafts.setFiles('other', []);
+  assert.equal(inWindow.files.size, 0);
+  assert.equal(store.size, 0, 'files are never written to storage');
+  delete globalThis.localStorage;
 });
 
 test('drafts persist per conversation, move with a key change and do not come back after a send', () => {

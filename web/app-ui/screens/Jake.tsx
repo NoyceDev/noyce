@@ -32,6 +32,7 @@ import type { Preview } from './ChatTools';
 import { ReplyMarkdown } from '../ui/ReplyMarkdown';
 import { LoadError } from '../ui/Skeleton';
 import { Switch } from './Settings';
+import { drafts } from '../ui/drafts';
 import { useTransientNotice } from '../ui/live';
 import { Toast } from '../ui/Toast';
 import { NEEDS_KEY } from '../data/jake-sealed';
@@ -357,7 +358,8 @@ const TO_JAKE: AgentTarget = { blocked: null, add: (text, files) => { putInBox(J
 
 function Write({ kept, onSend, onWake, answering, onAnswerNot }: { /** Read from the account: no computer has what is written here yet. */ kept?: JakeState['account']; onSend: (text: string, files: File[]) => void; onWake: () => void; answering: JakeQuote | null; onAnswerNot: () => void }) {
   const [text, setText] = useState(() => { try { return sessionStorage.getItem('jake-draft') ?? ''; } catch { return ''; } });
-  const [files, setFiles] = useState<File[]>([]);
+  const [files, setFiles] = useState<File[]>(() => drafts.files(JAKE_BOX));
+  useEffect(() => { drafts.setFiles(JAKE_BOX, files); }, [files]);
   const [problem, setProblem] = useState('');
   const [over, setOver] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);

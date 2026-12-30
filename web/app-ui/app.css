@@ -508,7 +508,7 @@ a.btn { text-decoration: none; cursor: pointer; }
 @media (pointer: coarse) { .suggestion-use button { color: var(--text); } }
 /* A focused box shows no ellipsis: a long suggestion fades out instead of ending inside a letter. */
 #composer-input[data-suggested]:focus { mask-image: linear-gradient(to left, transparent calc(56px * var(--text-scale, 1)), #000 calc(88px * var(--text-scale, 1))); }
-.composer .bar { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; min-width: 0; margin: 0; padding: 0; border: 0; }
+.composer .bar { --bar-gap: 6px; display: flex; align-items: center; gap: var(--bar-gap); flex-wrap: nowrap; min-width: 0; margin: 0; padding: 0; border: 0; }
 .composer .bar .grow { flex: 1 1 0; min-width: 0; }
 .composer .bar > * { flex-shrink: 0; }
 .composer .bar > .model-btn { flex: 0 1 auto; overflow: hidden; white-space: nowrap; }
@@ -557,7 +557,7 @@ a.btn { text-decoration: none; cursor: pointer; }
   .composer .bar > .model-btn[aria-haspopup='menu'] > .ellipsis { display: none; }
 }
 @container (max-width: 380px) {
-  .composer .bar { gap: 2px; }
+  .composer .bar { --bar-gap: 2px; }
   .composer .bar > .model-btn[aria-haspopup='menu'] { padding: 0 6px; }
   .composer .bar > .model-btn[aria-haspopup='dialog'] { padding: 0 6px; }
   .composer .bar > .icon-btn, .composer .bar > .plan-toggle, .composer .bar > .effort-btn, .composer .bar > .send { width: 30px; height: 30px; }
@@ -1191,9 +1191,8 @@ a.btn { text-decoration: none; cursor: pointer; }
   .composer[data-compact='true']:not([data-expanded='true']) { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px 8px; }
   .composer[data-compact='true']:not([data-expanded='true']) textarea { order: 2; flex: 1 1 0; min-width: 0; width: auto; min-height: 44px; padding: 10px 4px; }
   .composer[data-compact='true']:not([data-expanded='true']) .suggestion-use { order: 3; width: 0; height: 44px; margin-left: -4px; }
-  .composer[data-compact='true']:not([data-expanded='true']) .bar { display: contents; }
+  .composer[data-compact='true']:not([data-expanded='true']) .bar { --bar-gap: 4px; display: contents; }
   .composer[data-compact='true']:not([data-expanded='true']) .bar > :not(.attach-btn):not(.send):not(.send-now-btn) { display: none; }
-  .composer .send-now-btn[data-idle] { display: none; }
   .composer[data-compact='true']:not([data-expanded='true']) .bar > .attach-btn { order: 1; }
   .composer[data-compact='true']:not([data-expanded='true']) .bar > .send { order: 3; }
   .composer[data-compact='true']:not([data-expanded='true']) .composer-limit-row { order: 0; flex: 0 0 100%; }
@@ -3386,7 +3385,7 @@ span.git-hunk-pick { display: inline-block; width: 14px; }
 
 
 /* Automations > Bots: bot cards, plain-words status, recent requests, and the bot form extras. */
-.bots-tab { display: grid; gap: var(--s4); max-width: 760px; }
+.bots-tab { display: grid; align-content: start; gap: var(--s4); }
 .bots-card { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); padding: var(--s4); display: grid; gap: var(--s3); }
 .bots-card h3 { margin: 0 0 var(--s1); }
 .bots-card-head { display: flex; align-items: flex-start; gap: var(--s3); }
@@ -3428,10 +3427,9 @@ span.git-hunk-pick { display: inline-block; width: 14px; }
 .auto-tab-btn[aria-selected='true'] { color: var(--text); border-bottom-color: var(--accent); }
 .auto-tab-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--r-sm); }
 .auto-count { min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; background: var(--attention); color: var(--on-attention); font-size: calc(12px * var(--text-scale, 1)); display: inline-grid; place-items: center; }
-.auto-tab { padding-top: var(--s5); max-width: 960px; }
 .auto-tab-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--s4); flex-wrap: wrap; }
 .auto-tab-head h2 { margin: 0 0 var(--s1); }
-.auto-tab-head .set-desc { margin: 0; max-width: 62ch; }
+.auto-tab-head .set-desc { margin: 0; max-width: 100ch; }
 .auto-notice { margin: var(--s4) 0 0; padding: var(--s2) var(--s3); border-radius: var(--r-sm); background: var(--raised); border: 1px solid var(--line); font-size: var(--t-small); }
 .auto-notice.error { border-color: color-mix(in srgb, var(--danger) 50%, var(--line)); color: var(--text); }
 
@@ -3476,7 +3474,7 @@ span.git-hunk-pick { display: inline-block; width: 14px; }
 .auto-missing { margin-right: auto; font-size: var(--t-small); color: var(--muted); }
 .auto-confirm { display: inline-flex; gap: var(--s2); align-items: center; flex-wrap: wrap; }
 
-.auto-list { list-style: none; margin: var(--s5) 0 0; padding: 0; display: grid; gap: var(--s2); max-width: 960px; }
+.auto-list { list-style: none; margin: var(--s5) 0 0; padding: 0; display: grid; gap: var(--s2); }
 .auto-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s2) var(--s4); padding: var(--s4); border: 1px solid var(--line); border-radius: var(--r-md); background: var(--panel); }
 .auto-item.off .auto-item-title b { color: var(--muted); }
 .auto-item.needs { border-color: color-mix(in srgb, var(--attention) 60%, var(--line)); }
@@ -4959,7 +4957,9 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
   .titlebar .today svg { flex: none; opacity: 0.8; }
 }
 .composer .send-now-btn { color: var(--live); }
-.composer .send-now-btn[data-idle] { visibility: hidden; }
+/* It takes no room until there is something to send, then opens its place and the row slides aside. */
+.composer .bar > .send-now-btn { padding: 0; overflow: hidden; transition: width var(--dur-2) var(--ease-out), min-width var(--dur-2) var(--ease-out), margin var(--dur-2) var(--ease-out), opacity var(--dur-2) var(--ease-out), visibility var(--dur-2); }
+.composer .bar > .send-now-btn[data-idle] { width: 0; min-width: 0; margin-inline-start: calc(-1 * var(--bar-gap)); opacity: 0; visibility: hidden; }
 .composer .send-now-btn:disabled { color: var(--faint); }
 /* An Overview row with nothing in it yet dims; its state stays in the tooltip and for screen readers. */
 .ov-row:has(.meta-empty) > svg:first-child, .ov-row:has(.meta-empty) > .grow { opacity: 0.6; }
@@ -5612,7 +5612,8 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
 .op-tbl-row[data-muted='true'] { opacity: 0.64; }
 .op-row-title { font-size: 13.5px; font-weight: 500; color: var(--text); min-width: 0; }
 .op-row-open { display: block; max-width: 100%; padding: 0; border: 0; background: transparent; font-family: inherit; line-height: inherit; text-align: left; cursor: pointer; }
-.op-scroll > :is(.auto-tab, .bots-tab) { padding: 20px; }
+.op-scroll > :is(.auto-tab, .bots-tab) { flex: 1 0 auto; padding: 20px; }
+.op-scroll > .bots-form { margin: 20px; }
 .op-form { padding: 20px; overflow-y: auto; }
 .op-cmp-spec { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .op-row-sub {
@@ -5811,6 +5812,7 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
   .op-auto-grid > :first-child { grid-column: 1 / -1; }
   .op-auto-grid > .op-ctrl-grid { justify-content: end; align-items: center; }
   .op-scroll > :is(.auto-tab, .bots-tab) { padding: 16px; }
+  .op-scroll > .bots-form { margin: 16px; }
   /* A form has the page: under the header rows it began below the screen. */
   .op-page:has(.op-form) > :is(.op-toolbar, .op-attention-bar, .op-spec) { display: none; }
   .op-pr-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
