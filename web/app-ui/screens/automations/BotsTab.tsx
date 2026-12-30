@@ -2,6 +2,7 @@
 // listed people run right away unless the bot asks the owner first. Each bot has its own name,
 // agent and fallbacks, people who can ask, pull request setting, instructions and memory.
 // Several bots can share one source.
+import { Icon } from '../../ui/Icon';
 import { Select, SelectOption } from '../../ui/Select';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { DesktopApi, Model, Source } from '../../data/source';
@@ -166,7 +167,7 @@ export function BotsTab({ source, onShowRuns }: { source: Source; onShowRuns: ()
                 <p className="set-desc">{asksFirst(bot) ? 'Asks you first' : 'Runs right away for listed people'} · {PR_WORDS[bot.open_prs ?? 'when_asked']}</p>
               </div>
               <Switch on={Boolean(bot.intake)} label={`${botName(bot)} on`} disabled={busy.busy(`toggle:${botId(bot)}`)} onChange={(on) => void toggle(bot, on)} />
-              {api && <button type="button" className="btn" onClick={() => setEditing(botId(bot))}>Edit</button>}
+              {api && <button type="button" className="icon-btn" aria-label={`Edit ${botName(bot)}`} title="Edit" onClick={() => setEditing(botId(bot))}><Icon name="pencil" size={15} /></button>}
             </div>
             {mine.length > 0 && (
               <ul className="bots-requests" aria-label="Recent requests">
@@ -548,7 +549,7 @@ function BotForm({ api, source, setup, existing, others, onDone }: { api: Deskto
           {fallbacks.map((choice, index) => (
             <div key={index} className="bots-fallback">
               <AgentPicker id={`bot-fallback-${index}`} label={`Fallback ${index + 1}`} value={choice} onChange={(next) => setFallback(index, next)} models={models} agents={agents} />
-              <button type="button" className="btn quiet" aria-label={`Remove fallback ${index + 1}`} onClick={() => setFallbacks((all) => all.filter((_, i) => i !== index))}>Remove</button>
+              <button type="button" className="icon-btn danger" aria-label={`Remove fallback ${index + 1}`} title="Remove" onClick={() => setFallbacks((all) => all.filter((_, i) => i !== index))}><Icon name="trash" size={15} /></button>
             </div>
           ))}
           <div className="auto-inline">
@@ -634,8 +635,8 @@ function BotForm({ api, source, setup, existing, others, onDone }: { api: Deskto
                 </span>
               ) : (
                 <>
-                  <button type="button" className="btn quiet danger-text" disabled={acting.busy()} onClick={() => setConfirm('clear')}>{acting.busy('bot_memory_clear') ? 'Clearing...' : 'Clear memory'}</button>
-                  <button type="button" className="btn quiet danger-text" disabled={acting.busy()} onClick={() => setConfirm('delete')}>{acting.busy('bot_memory_delete') ? 'Deleting...' : 'Delete memory'}</button>
+                  <button type="button" className="btn outline danger" disabled={acting.busy()} onClick={() => setConfirm('clear')}>{acting.busy('bot_memory_clear') ? 'Clearing...' : 'Clear memory'}</button>
+                  <button type="button" className="icon-btn danger" aria-label="Delete memory" title="Delete memory" disabled={acting.busy()} onClick={() => setConfirm('delete')}><Icon name="trash" size={15} /></button>
                 </>
               )}
             </div>
@@ -653,7 +654,7 @@ function BotForm({ api, source, setup, existing, others, onDone }: { api: Deskto
             <button type="button" className="btn danger" onClick={() => void remove()}>Remove</button>
             <button type="button" className="btn" onClick={() => setConfirm(null)}>Keep</button>
           </span>
-        ) : <button type="button" className="btn quiet danger-text" disabled={acting.busy('remove')} onClick={() => setConfirm('remove')}>{acting.busy('remove') ? 'Removing...' : 'Remove bot'}</button>)}
+        ) : <button type="button" className="icon-btn danger" aria-label="Remove bot" title="Remove bot" disabled={acting.busy('remove')} onClick={() => setConfirm('remove')}><Icon name="trash" size={15} /></button>)}
         <span className="grow" />
         <button type="button" className="btn" onClick={onDone}>Cancel</button>
         <button type="submit" className="btn primary" disabled={saving}>{saving ? 'Saving...' : existing ? 'Save' : 'Save and turn on'}</button>

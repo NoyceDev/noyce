@@ -389,7 +389,7 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
                         ? <button type="button" className="btn sm outline" onClick={onShowRuns}>View run</button>
                         : <button type="button" className="btn sm outline" disabled={job.paused || Boolean(busy)} title={job.paused ? 'Turn the task on to use Run now.' : undefined} onClick={() => act(`run-${job.id}`, { type: 'automation_job_run', id: job.id }, 'automation_job_triggered', () => `Started “${job.name}”. Follow it in Runs.`)}>{busy === `run-${job.id}` ? 'Starting...' : 'Run'}</button>}
                       <Switch on={!job.paused} label={job.paused ? `Turn on ${job.name}` : `Turn off ${job.name}`} disabled={Boolean(busy)} onChange={(on) => act(`pause-${job.id}`, { type: 'automation_job_pause', id: job.id, paused: !on }, 'automation_job_updated', () => (on ? `“${job.name}” is on. ${pr ? 'It runs on the next matching event.' : 'It waits for its next time.'}` : `“${job.name}” is off. It will not run until you turn it on.`))} />
-                      <button type="button" className="btn sm ghost icon-only" aria-label={`Edit ${job.name}`} title="Edit task" disabled={Boolean(busy)} onClick={() => open(job)}>···</button>
+                      <button type="button" className="icon-btn" aria-label={`Edit ${job.name}`} title="Edit task" disabled={Boolean(busy)} onClick={() => open(job)}><Icon name="pencil" size={15} /></button>
                     </div>
                   </li>
                 );
@@ -400,12 +400,24 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
           {selectedJob && (
             <aside className="op-inspector" aria-label="Task details">
               <button ref={detail.backRef} type="button" data-back className="btn ghost op-back" aria-label="Back to the list" onClick={detail.back}><Icon name="back" size={16} />Scheduled tasks</button>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
-                <div style={{ minWidth: 0 }}>
-                  <div className="op-row-title" style={{ fontSize: 15 }}>{selectedJob.name}</div>
-                  <div className="op-row-sub">Scheduled task · {selectedJob.paused ? 'Paused' : 'Active'}</div>
-                </div>
-                <button type="button" className="btn sm outline" disabled={Boolean(busy)} onClick={() => open(selectedJob)}>Edit</button>
+              <div>
+                <div className="op-row-title" style={{ fontSize: 15 }}>{selectedJob.name}</div>
+                <div className="op-row-sub">Scheduled task · {selectedJob.paused ? 'Paused' : 'Active'}</div>
+              </div>
+
+              <div className="op-insp-actions">
+                <button type="button" className="btn sm outline" disabled={selectedJob.paused || Boolean(busy)} title={selectedJob.paused ? 'Turn the task on to use Run now.' : undefined} onClick={() => act(`run-${selectedJob.id}`, { type: 'automation_job_run', id: selectedJob.id }, 'automation_job_triggered', () => `Started “${selectedJob.name}”. Follow it in Runs.`)}>{busy === `run-${selectedJob.id}` ? 'Starting...' : 'Run now'}</button>
+                <button type="button" className="btn sm outline" onClick={onShowRuns}>View runs</button>
+                <span className="grow" />
+                <button type="button" className="icon-btn" aria-label="Edit task" title="Edit task" disabled={Boolean(busy)} onClick={() => open(selectedJob)}><Icon name="pencil" size={15} /></button>
+                <button type="button" className="icon-btn danger" aria-label="Delete task" title="Delete task" aria-expanded={confirmDelete === selectedJob.id} disabled={Boolean(busy)} onClick={() => setConfirmDelete(selectedJob.id)}><Icon name="trash" size={15} /></button>
+                {confirmDelete === selectedJob.id && (
+                  <div className="op-insp-confirm" role="group" aria-label="Confirm deleting the task">
+                    <span className="grow small">Delete this task?</span>
+                    <button type="button" className="btn danger-solid sm" onClick={() => { setConfirmDelete(null); act(`del-${selectedJob.id}`, { type: 'automation_job_cancel', id: selectedJob.id }, 'automation_job_cancelled', () => `Deleted “${selectedJob.name}”. Its past runs stay in Runs.`); }}>Delete</button>
+                    <button type="button" className="btn ghost sm" onClick={() => setConfirmDelete(null)}>Keep</button>
+                  </div>
+                )}
               </div>
 
               <div className="op-insp-card">
@@ -421,22 +433,6 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
                   <dt>Schedule</dt><dd>{describeSchedule(selectedJob)}</dd>
                   <dt>Works in</dt><dd>{lastRuns.get(selectedJob.id)?.in_folder ? 'The folder itself' : 'Its own Git worktree, or the folder itself when it is not a Git project'}</dd>
                 </dl>
-              </div>
-
-              <div style={{ marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button type="button" className="btn sm outline" style={{ flex: 1 }} disabled={selectedJob.paused || Boolean(busy)} onClick={() => act(`run-${selectedJob.id}`, { type: 'automation_job_run', id: selectedJob.id }, 'automation_job_triggered', () => `Started “${selectedJob.name}”. Follow it in Runs.`)}>Run now</button>
-                  <button type="button" className="btn sm ghost" onClick={onShowRuns}>View runs</button>
-                </div>
-                {confirmDelete === selectedJob.id ? (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 6, borderTop: '1px solid var(--line)' }}>
-                    <span className="small faint" style={{ flex: 1 }}>Delete this task?</span>
-                    <button type="button" className="btn danger-solid sm" onClick={() => { setConfirmDelete(null); act(`del-${selectedJob.id}`, { type: 'automation_job_cancel', id: selectedJob.id }, 'automation_job_cancelled', () => `Deleted “${selectedJob.name}”. Its past runs stay in Runs.`); }}>Delete</button>
-                    <button type="button" className="btn ghost sm" onClick={() => setConfirmDelete(null)}>Keep</button>
-                  </div>
-                ) : (
-                  <button type="button" className="btn sm ghost danger-text" style={{ alignSelf: 'flex-start' }} disabled={Boolean(busy)} onClick={() => setConfirmDelete(selectedJob.id)}>Delete task</button>
-                )}
               </div>
             </aside>
           )}
