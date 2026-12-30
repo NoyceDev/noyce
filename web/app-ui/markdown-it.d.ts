@@ -3,7 +3,7 @@ declare module 'markdown-it' {
     interface Options { html?: boolean; linkify?: boolean; breaks?: boolean; typographer?: boolean; highlight?: (code: string, lang: string) => string }
     interface Token { type: string; content: string; markup: string; info: string; block: boolean; meta: { diagram?: boolean } | null; map: [number, number] | null; nesting: -1 | 0 | 1; attrGet(name: string): string | null; attrSet(name: string, value: string): void }
     type RenderRule = (tokens: Token[], index: number, options: Options, env: unknown, renderer: Renderer) => string;
-    interface Renderer { rules: Record<'fence' | 'code_block' | 'code_inline' | 'image' | 'math_inline' | 'math_block', RenderRule>; renderAttrs(token: Token): string }
+    interface Renderer { rules: Record<'fence' | 'code_block' | 'code_inline' | 'image' | 'softbreak' | 'math_inline' | 'math_block', RenderRule>; renderAttrs(token: Token): string }
     interface StateInline { src: string; pos: number; posMax: number; push(type: string, tag: string, nesting: 0): Token }
     interface StateBlock { src: string; bMarks: number[]; eMarks: number[]; tShift: number[]; sCount: number[]; blkIndent: number; line: number; push(type: string, tag: string, nesting: 0): Token }
   }

@@ -3219,6 +3219,38 @@ test('provider profiles: select, add with error recovery, launch with profile_id
   await expect.poll(() => savedLaunch?.profile_id).toBe('personal-claude');
 });
 
+// #985: the preview showed the Markdown itself. Every tracker's description goes through one renderer.
+test('Tasks preview formats a description, and its links never navigate the app', async ({ page, openApp }) => {
+  const summary = '## Steps\n\nOpen **Settings**, then `Tasks`.\nSecond line\n\n- one\n- two\n\n```js\nconst a = 1;\n```\n\n[Docs](https://example.com/docs) and [a file](src/main.ts) <img src=x onerror="window.hacked=1">';
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    if (body.type !== 'tasks') return route.continue();
+    return route.fulfill({ json: { type: 'tasks', provider: body.provider, stale: false, has_more: false, page: 0, tasks: [{ id: '11', key: '#11', provider: body.provider, title: 'Formatted bug', summary, state: 'open', url: null, labels: [], assignee: null, updated_at: '2026-12-01T00:00:00Z' }] } });
+  });
+  await openApp();
+  await page.getByRole('navigation', { name: 'Projects and chats' }).getByRole('button', { name: 'Tasks', exact: true }).click();
+  for (const provider of ['GitHub', 'Linear']) {
+    await page.getByRole('tab', { name: provider }).click();
+    await page.getByRole('button', { name: /Formatted bug/ }).click();
+    const text = page.getByRole('complementary', { name: 'Task preview' }).locator('.op-task-prose');
+    await expect(text.getByRole('heading', { name: 'Steps' })).toBeVisible();
+    await expect(text.locator('strong')).toHaveText('Settings');
+    await expect(text.locator('p code')).toHaveText('Tasks');
+    await expect(text.locator('p br')).toHaveCount(1);
+    await expect(text.getByRole('listitem')).toHaveText(['one', 'two']);
+    await expect(text.locator('pre code')).toContainText('const a = 1;');
+    await expect(text.getByRole('link', { name: 'Docs' })).toHaveAttribute('href', 'https://example.com/docs');
+    await expect(text.locator('img')).toHaveCount(0);
+    await expect(text).not.toContainText('**');
+    const before = page.url();
+    await text.getByRole('link', { name: 'a file' }).click();
+    expect(page.url()).toBe(before);
+    await expect(text).toBeVisible();
+  }
+  const axe = await new AxeBuilder({ page }).include('.tasks-page').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+});
+
 test('Tasks page: pagination, forged link stripping, worktree branch, and axe pass', async ({ page, openApp }) => {
   await page.route('**/api/v1/command', async (route) => {
     const body = route.request().postDataJSON() as Record<string, unknown>;

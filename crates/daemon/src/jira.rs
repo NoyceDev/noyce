@@ -84,7 +84,7 @@ pub struct JiraIssue {
     pub key: String,
     /// Issue summary / title.
     pub summary: String,
-    /// Plain-text description extracted from Jira ADF or text.
+    /// Description as Markdown, from Jira ADF or text.
     pub description: String,
     /// Current workflow status name.
     pub status: String,
@@ -1165,7 +1165,7 @@ fn parse_issue(item: &Value, site_url: &str) -> Option<JiraIssue> {
         .to_owned();
     let description = fields
         .get("description")
-        .map(extract_adf_text)
+        .map(crate::adf::to_markdown)
         .unwrap_or_default();
     let status = fields
         .pointer("/status/name")

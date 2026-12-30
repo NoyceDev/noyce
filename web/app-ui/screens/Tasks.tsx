@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { Chat, Model, Project, Source } from '../data/source';
 import { BrandIcon } from '../ui/BrandIcon';
 import { Icon } from '../ui/Icon';
+import { MarkdownView } from '../ui/MarkdownView';
 import { EmptyState, StatusBadge } from '../ui/Primitives';
 import { Select, SelectOption } from '../ui/Select';
 import { LoadError, SkRows } from '../ui/Skeleton';
@@ -61,6 +62,9 @@ function fromDaemon(t: DaemonTask): Item {
 function fromJira(i: JiraIssue): Item {
   return { provider: 'jira', key: i.key, title: i.summary, status: i.status, assignee: i.assignee || '', body: i.description || '', url: i.url || '', labels: [], updated: i.updated || '', jira: i };
 }
+
+/** Web links open like any other (links.ts); a path in an issue has no file here, and must not leave the app. */
+const stayHere = (event: React.MouseEvent) => { if ((event.target as HTMLElement).closest('a')) event.preventDefault(); };
 
 function tone(item: Item): 'ok' | 'warn' | 'neutral' | 'danger' | 'info' {
   if (item.jira) return jiraStatusTone(item.status) as 'ok' | 'warn' | 'neutral' | 'danger' | 'info';
@@ -406,7 +410,7 @@ export function Tasks({ source, projects: read, projectsFailed, chats, initialPr
                   <p className="faint small" style={{ margin: 0, paddingBottom: 16, borderBottom: '1px solid var(--line)' }}>
                     {[selected.assignee ? `Assigned to ${selected.assignee}` : 'Unassigned', selected.jira?.priority ? `Priority ${selected.jira.priority}` : '', selected.updated ? `Updated ${updatedLabel(selected.updated)}` : ''].filter(Boolean).join(' · ')}
                   </p>
-                  {selected.body.trim() ? <div className="op-task-prose">{selected.body}</div> : <p className="faint small" style={{ marginTop: 16 }}>No description provided.</p>}
+                  {selected.body.trim() ? <div className="op-task-prose"><MarkdownView text={selected.body} inside breaks onLink={stayHere} /></div> : <p className="faint small" style={{ marginTop: 16 }}>No description provided.</p>}
                 </div>
 
                 <footer className="op-launch-dock">
