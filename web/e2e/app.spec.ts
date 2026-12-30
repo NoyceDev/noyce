@@ -2051,7 +2051,7 @@ test('Overview distinguishes an artifact load failure from an empty result', asy
   const toggle = page.getByRole('button', { name: 'Show overview' });
   if (await toggle.isVisible()) await toggle.click();
   const overview = page.getByRole('complementary', { name: 'Overview' });
-  await expect(overview.getByText(/^Could not load artifacts: /)).toBeVisible();
+  await expect(overview.getByRole('alert')).toContainText('Could not load artifacts');
   unavailable = false;
   await overview.getByRole('button', { name: 'Retry loading artifacts' }).click();
   await expect(overview.getByText('Chat.tsx', { exact: true })).toHaveCount(0);
