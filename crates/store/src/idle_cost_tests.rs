@@ -271,6 +271,15 @@ const TABLE_GROWTH: &[(&str, &str)] = &[
         "tombstones of deleted chat messages, so a re-read log does not restore them",
     ),
     ("desktop_preferences", "one row per setting"),
+    (
+        "guest",
+        "at most 8 with access; an ended one is removed after 30 days",
+    ),
+    ("guest_chat", "the chats of each guest, removed with either"),
+    (
+        "guest_suggestion",
+        "at most 20 waiting and 100 answered of each guest, removed with the guest or the chat",
+    ),
     ("hidden_conversation", "one row per chat the person hid"),
     (
         "jake_brief_item",

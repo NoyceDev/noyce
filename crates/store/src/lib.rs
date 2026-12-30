@@ -29,8 +29,10 @@ mod copies;
 mod chat;
 mod everywhere;
 mod graph;
+mod guest;
 pub use chat::{ChatSearchFilters, ChatSearchHit, ChatSearchPage, QueuedMessage, escape_fts_query};
 pub use graph::{ConversationMemberRow, GraphMark};
+pub use guest::{Guest, GuestState, Refused, Suggestion, SuggestionState};
 #[cfg(test)]
 mod idle_cost_tests;
 mod ingest;
