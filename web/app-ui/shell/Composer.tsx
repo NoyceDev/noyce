@@ -153,7 +153,7 @@ function slashTag(c: AgentCommand): string {
   return '';
 }
 
-export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, onPreviewFile, running = false, hasQueued = false, suggestion = '', onStop, stopping = false, chips = true, compact = false, approvals, planModeControl, projects = [], projectsFailed = false, onProject, onBrowse, busy = false, sendBlocked = false, sendBlockedBy, disabled = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new', origin, sessionId, onOpenTerminal, onToast, repo = null, onRepository, options, optionsLabel = '', switchOff, history }: {
+export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, onPreviewFile, running = false, hasQueued = false, suggestion = '', onStop, stopping = false, chips = true, compact = false, approvals, planModeControl, projects = [], projectsFailed = false, onProject, onBrowse, busy = false, sendBlocked = false, sendBlockedBy, disabled = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new', draftIds = [], origin, sessionId, onOpenTerminal, onToast, repo = null, onRepository, options, optionsLabel = '', switchOff, history }: {
   source: Source;
   /** Opens this chat's agent terminal, where terminal-only slash commands show their output. */
   onOpenTerminal?: () => void;
@@ -217,12 +217,17 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   effortChat?: string;
   /** Which chat the unsent text belongs to. */
   draftKey?: string;
+  /** Other ids of that chat, under which its text may have been kept. */
+  draftIds?: readonly (string | undefined)[];
   /** Why this chat cannot change agent or model; the menu says it instead of offering choices. */
   switchOff?: string;
   /** The open chat, so the "/" menu can list its project's skills and commands. */
   sessionId?: string;
 }) {
-  const [text, setTextState] = useState(() => recalledAt(draftKey)?.text ?? drafts.get(draftKey));
+  const [text, setTextState] = useState(() => {
+    drafts.claim(draftKey, draftIds);
+    return recalledAt(draftKey)?.text ?? drafts.get(draftKey);
+  });
   const [sending, setSending] = useState(false);
   const launching = !sessionId && (busy || sending);
   const setText = (value: string) => {
@@ -234,7 +239,16 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const shownKey = useRef(draftKey);
   useEffect(() => {
     if (shownKey.current === draftKey) return;
-    drafts.move(shownKey.current, draftKey, recall.keepsDraft(shownKey.current) ? area.current?.value ?? text : drafts.get(shownKey.current));
+    const here = recall.keepsDraft(shownKey.current) ? area.current?.value ?? text : drafts.get(shownKey.current);
+    const waiting = drafts.get(draftKey);
+    if (here || !waiting || drafts.files(shownKey.current).length) {
+      drafts.move(shownKey.current, draftKey, here);
+    } else {
+      // Nothing is written here, and something waits under the other key: that is what is shown.
+      if (area.current) area.current.value = waiting;
+      setTextState(waiting);
+      setFilesState(drafts.files(draftKey));
+    }
     shownKey.current = draftKey;
   }, [draftKey, text]);
   // A restored draft goes in once, by hand. React 19 re-sets a textarea's default value on every render

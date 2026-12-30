@@ -45,6 +45,13 @@ export const drafts = {
       if (map.has(from)) { map.set(to, map.get(from)); map.delete(from); }
     }
   },
+  /** A chat may have got another id while its box was closed: what waits under one of `ids` is now under `key`. */
+  claim: (key: string, ids: readonly (string | undefined)[]): void => {
+    const waits = (id: string) => Boolean(drafts.get(id)) || drafts.files(id).length > 0;
+    if (waits(key)) return;
+    const from = ids.find((id) => id && id !== key && waits(id));
+    if (from) drafts.move(from, key, drafts.get(from));
+  },
   /** What the new-chat box sent for this project, newest first. Chats keep no list: their messages are one. */
   sent: (project: string): SentStart[] => readSent(`noyce-sent:${project}`),
   addSent: (project: string, entry: SentStart): void => {
