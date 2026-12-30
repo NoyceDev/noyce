@@ -62,20 +62,29 @@ pub struct ConversationLaunch {
 }
 
 impl Database {
-    /// Reads a saved effort for the same conversation, agent and model.
+    /// Reads a saved effort for the same conversation, agent and model. A Claude alias and the full
+    /// id it runs are one model ([`noyce_core::model_display::same_model`]): a chat launched on
+    /// `opus` shows `claude-opus-5-6` once its transcript names it.
     ///
     /// # Errors
     /// Returns an error if the database cannot be read.
     pub fn chat_effort(&self, id: &str, agent: &str, model: &str) -> Result<Option<String>, Error> {
         let root = self.conversation_id(id)?;
-        Ok(self
+        let saved: Option<(String, String)> = self
             .conn
             .query_row(
-                "SELECT effort FROM conversation_effort WHERE id=?1 AND agent=?2 AND model=?3",
-                params![root, agent, model],
-                |row| row.get(0),
+                "SELECT model, effort FROM conversation_effort WHERE id=?1 AND agent=?2",
+                params![root, agent],
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
-            .optional()?)
+            .optional()?;
+        // Transcripts do not say which context window a model ran with.
+        let base = |model: &str| model.trim().trim_end_matches("[1m]").to_owned();
+        Ok(saved
+            .filter(|(picked, _)| {
+                noyce_core::model_display::same_model(&base(picked), &base(model))
+            })
+            .map(|(_, effort)| effort))
     }
 
     /// Stores an explicit native effort for the next resume of this model.
@@ -1954,6 +1963,24 @@ mod presentation_tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    // The picker launches `opus`; the transcript then names `claude-opus-5-6` (#987).
+    #[test]
+    fn saved_effort_follows_a_claude_alias_to_its_full_id() {
+        let db = Database::open_in_memory().unwrap();
+        let effort = |model: &str| db.chat_effort("chat", "claude-code", model).unwrap();
+        db.save_chat_effort("chat", "claude-code", "opus", "high")
+            .unwrap();
+        assert_eq!(effort("claude-opus-5-6").as_deref(), Some("high"));
+        assert_eq!(effort("claude-sonnet-5-6"), None);
+        db.save_chat_effort("chat", "claude-code", "opus[1m]", "max")
+            .unwrap();
+        assert_eq!(effort("claude-opus-5-6").as_deref(), Some("max"));
+        db.save_chat_effort("chat", "claude-code", "claude-fable-5-2", "xhigh")
+            .unwrap();
+        assert_eq!(effort("fable").as_deref(), Some("xhigh"));
+        assert_eq!(effort("claude-fable-5-1"), None);
     }
 
     #[test]
