@@ -24,6 +24,7 @@ pub mod file_formats;
 pub mod file_preview;
 pub mod find;
 pub mod gitchanges;
+pub mod guest;
 pub mod handoff;
 pub mod handoff_eval;
 pub mod hibernation;
