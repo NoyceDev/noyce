@@ -262,36 +262,41 @@ test('Bots and Runs use the whole window and line up with the title', async ({ p
   await expect(panel.getByText(said)).toHaveCount(1);
 });
 
-test('a picture attached to an unsent message is still there after another page', async ({ page, openApp }) => {
-  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
-  const picture = (name: string) => ({ name, mimeType: 'image/png', buffer: png });
-  const go = (to: string) => page.evaluate((hash) => { location.hash = hash; }, to);
-  const attached = page.getByRole('list', { name: 'Attached files' });
-  const away = async (back: string) => {
-    await go('#/automations');
-    await expect(page.getByRole('heading', { level: 1, name: 'Automations' })).toBeVisible();
-    await go(back);
-  };
-  await openApp('#/home');
-  const add = page.locator('.composer input[type=file]');
+test.describe('with an agent installed', () => {
+  // Home shows the message box only then; CI has no agent CLIs.
+  test.use({ claudeInstalled: true });
 
-  // A new chat: pictures from before and after the visit are both kept, and a removed one stays away.
-  await add.setInputFiles([picture('first.png'), picture('second.png')]);
-  await page.getByRole('textbox', { name: 'Message' }).fill('Look at these');
-  await away('#/home');
-  await expect(attached).toContainText('first.png');
-  await expect(attached).toContainText('second.png');
-  await expect(page.getByRole('textbox', { name: 'Message' })).toHaveValue('Look at these');
-  await add.setInputFiles(picture('third.png'));
-  await page.getByRole('button', { name: 'Remove first.png' }).click();
-  await away('#/home');
-  await expect(attached.getByRole('listitem')).toHaveCount(2);
-  await expect(attached).not.toContainText('first.png');
+  test('a picture attached to an unsent message is still there after another page', async ({ page, openApp }) => {
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+    const picture = (name: string) => ({ name, mimeType: 'image/png', buffer: png });
+    const go = (to: string) => page.evaluate((hash) => { location.hash = hash; }, to);
+    const attached = page.getByRole('list', { name: 'Attached files' });
+    const away = async (back: string) => {
+      await go('#/automations');
+      await expect(page.getByRole('heading', { level: 1, name: 'Automations' })).toBeVisible();
+      await go(back);
+    };
+    await openApp('#/home');
+    const add = page.locator('.composer input[type=file]');
 
-  // An open chat does not show the new chat's.
-  await page.getByRole('navigation').getByText('[REDACTED]').first().click();
-  await expect(page).toHaveURL(/#\/chat\//);
-  await expect(attached).toHaveCount(0);
+    // A new chat: pictures from before and after the visit are both kept, and a removed one stays away.
+    await add.setInputFiles([picture('first.png'), picture('second.png')]);
+    await page.getByRole('textbox', { name: 'Message' }).fill('Look at these');
+    await away('#/home');
+    await expect(attached).toContainText('first.png');
+    await expect(attached).toContainText('second.png');
+    await expect(page.getByRole('textbox', { name: 'Message' })).toHaveValue('Look at these');
+    await add.setInputFiles(picture('third.png'));
+    await page.getByRole('button', { name: 'Remove first.png' }).click();
+    await away('#/home');
+    await expect(attached.getByRole('listitem')).toHaveCount(2);
+    await expect(attached).not.toContainText('first.png');
+
+    // An open chat does not show the new chat's.
+    await page.getByRole('navigation').getByText('[REDACTED]').first().click();
+    await expect(page).toHaveURL(/#\/chat\//);
+    await expect(attached).toHaveCount(0);
+  });
 });
 
 test('a scheduled task says when its folder has no copy to work in', async ({ page, openApp, daemon }) => {
