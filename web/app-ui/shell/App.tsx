@@ -29,7 +29,7 @@ import { useBusy } from '../ui/busy';
 import { drafts } from '../ui/drafts';
 import { draftFor, startText, type PullRequest } from '../data/pull-requests';
 import { seedComposer } from './Composer';
-import { BrowserPane, desktopBrowser } from '../ui/BrowserPane';
+import { BrowserPane, browserHere, desktopBrowser } from '../ui/BrowserPane';
 import { AgentBrowsers, type BrowserJob, useBrowserJobs } from '../ui/AgentBrowsers';
 import { OPEN_SPOTIFY_PANE, useSpotify } from '../ui/useSpotify';
 import { playOnThisComputer } from '../ui/spotify';
@@ -1119,7 +1119,7 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
             { id: 'nav-insights', title: 'Insights', detail: 'Navigation', action: () => go('insights') },
             { id: 'nav-running', title: 'Running', detail: 'Navigation', action: () => go('running') },
             { id: 'nav-automations', title: 'Automations', detail: 'Navigation', action: () => go('automations') },
-            { id: 'nav-browser', title: 'Open browser', detail: 'Navigation', action: () => go('browser') },
+            ...(browserHere(source) ? [{ id: 'nav-browser', title: 'Open browser', detail: 'Navigation', action: () => go('browser') }] : []),
             { id: 'nav-profiles', title: 'Manage profiles', detail: 'Settings', action: () => { setSettingsInitial('Profiles'); setSettingsOpen(true); } },
             { id: 'nav-keys', title: 'Keyboard shortcuts', detail: 'Settings', action: () => openSettings('Keyboard') },
             ...profiles.map((p) => ({
@@ -1268,7 +1268,10 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
         {route.view === 'automations' && <Automations source={source} />}
         {route.view === 'jake' && <Jake source={source} bar={jakeBar} onOpenChat={(id) => go('chat', id)} onOpenSettings={() => openSettings('Jake')} />}
         {route.view === 'running' && <Running source={source} onOpenChat={(id) => go('chat', id)} />}
-        {route.view === 'browser' && (
+        {route.view === 'browser' && !browserHere(source) && (
+          <main className="panel page"><EmptyState size="fill" title="The browser is on your computer" reason="Open Noyce there to use it. Links you tap here open in this device's own browser." /></main>
+        )}
+        {route.view === 'browser' && browserHere(source) && (
           <main className="browser-standalone-wrap">
             <BrowserPane
               key={activeProfileId}

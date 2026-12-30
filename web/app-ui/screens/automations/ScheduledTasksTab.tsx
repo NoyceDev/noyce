@@ -1,6 +1,8 @@
 // Automations > Scheduled tasks: tasks the owner writes once and an agent runs on a schedule.
 import { EmptyState } from '../../ui/Primitives';
-import { type FormEvent, useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { Icon } from '../../ui/Icon';
+import { useListDetail } from '../../ui/list-detail';
+import { type FormEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { Model, Source } from '../../data/source';
 import { useDataChanged } from '../../data/changes';
 import { Select, SelectOption } from '../../ui/Select';
@@ -175,9 +177,12 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
 
   const preview = previewNextRun(form, now);
   const formOpen = editing !== null;
+  const formRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (formOpen) formRef.current?.scrollIntoView({ block: 'start' }); }, [formOpen]);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selectedJob = live.find((j) => j.id === selectedId) ?? live[0] ?? null;
+  const detail = useListDetail(selectedJob?.id ?? null);
   const activeCount = live.filter((j) => !j.paused).length;
   const nextJob = live.filter((j) => !j.paused && j.trigger_kind === 'interval' && j.next_run_at).sort((a, b) => Date.parse(a.next_run_at) - Date.parse(b.next_run_at))[0];
   const needsApprovalCount = runs.filter((r) => r.status === 'awaiting_approval').length;
@@ -191,7 +196,7 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
         <div className="op-spec-cell"><span className="op-spec-label">Active tasks</span><span className="op-spec-val">{activeCount} <span className="op-spec-sub">of {live.length} enabled</span></span></div>
         <div className="op-spec-cell"><span className="op-spec-label">Next scheduled run</span><span className="op-spec-val">{nextJob ? formatWhen(new Date(nextJob.next_run_at), now) : '-'} <span className="op-spec-sub">{nextJob ? nextJob.name : 'no upcoming run'}</span></span></div>
         <div className="op-spec-cell"><span className="op-spec-label">Needs approval</span><span className={`op-spec-val${needsApprovalCount > 0 ? ' warn' : ''}`}>{needsApprovalCount} <span className="op-spec-sub">{needsApprovalCount === 1 ? 'run waiting' : 'runs waiting'}</span></span></div>
-        <div className="op-spec-cell" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+        <div className="op-spec-cell" style={{ flexFlow: 'row wrap', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
             <span className="op-spec-label">Last 24 hours</span>
             <span className="op-spec-val">{passed24h} <span className="op-spec-sub">passed{failed24h > 0 ? ` · ${failed24h} failed` : ''}</span></span>
@@ -204,7 +209,7 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
       <Toast of={toast} />
 
       {formOpen && (
-        <div style={{ padding: '20px', overflowY: 'auto' }}>
+        <div ref={formRef} className="op-form">
         <form className="auto-form" aria-labelledby="sched-form-title" onSubmit={save} noValidate>
           <h3 id="sched-form-title">{editing === 'new' ? 'New scheduled task' : 'Edit scheduled task'}</h3>
 
@@ -310,7 +315,7 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
           {formError && <p role="alert" className="auto-field-error">{formError}</p>}
           <div className="auto-form-footer">
             {invalid && <span className="auto-missing" id="sched-missing">{missingSummary(errors)}</span>}
-            <button type="button" className="btn outline" onClick={close}>Cancel</button>
+            <button type="button" data-back className="btn outline" onClick={close}>Cancel</button>
             <button type="submit" className="btn primary" disabled={invalid || busy === 'save'} aria-describedby={invalid ? 'sched-missing' : undefined}>{busy === 'save' ? 'Saving...' : 'Save task'}</button>
           </div>
         </form>
@@ -336,8 +341,8 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
       )}
 
       {live.length > 0 && !formOpen && (
-        <div className="op-auto-split">
-          <div className="op-auto-left">
+        <div className="op-auto-split op-list-detail" data-open={detail.isOpen || undefined}>
+          <div ref={detail.listRef} className="op-auto-left">
             <h2 id="sched-title" className="sr-only">Scheduled tasks</h2>
             <div className="op-tbl-head op-auto-grid" aria-hidden="true">
               <span>Task</span><span>Agent</span><span>Schedule</span><span>Last run</span><span style={{ textAlign: 'right', paddingRight: 6 }}>Control</span>
@@ -352,9 +357,9 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
                 const lastInfo = last ? runView(last) : null;
                 const statusTone = lastInfo?.tone === 'done' ? 'ok' : lastInfo?.tone === 'needs' ? 'warn' : lastInfo?.tone === 'failed' ? 'danger' : running ? 'lime' : 'muted';
                 return (
-                  <li key={job.id} className="op-tbl-row op-auto-grid" data-selected={selectedJob?.id === job.id || undefined} data-muted={job.paused || undefined} onClick={() => setSelectedId(job.id)}>
+                  <li key={job.id} className="op-tbl-row op-auto-grid" data-selected={selectedJob?.id === job.id || undefined} data-muted={job.paused || undefined} onClick={() => { setSelectedId(job.id); detail.open(job.id); }}>
                     <div style={{ minWidth: 0 }}>
-                      <div className="op-row-title ellipsis">{job.name}</div>
+                      <button type="button" className="op-row-title op-row-open ellipsis" aria-pressed={selectedJob?.id === job.id}>{job.name}</button>
                       <div className="op-row-sub ellipsis" title={job.repo}>
                         <span className="op-mono ellipsis">{job.machine_id ? `${job.repo} on ${machines.find((m) => m.id === job.machine_id)?.name ?? 'SSH'}` : job.repo}</span>
                       </div>
@@ -391,6 +396,7 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
 
           {selectedJob && (
             <aside className="op-inspector" aria-label="Task details">
+              <button ref={detail.backRef} type="button" data-back className="btn ghost op-back" aria-label="Back to the list" onClick={detail.back}><Icon name="back" size={16} />Scheduled tasks</button>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
                 <div style={{ minWidth: 0 }}>
                   <div className="op-row-title" style={{ fontSize: 15 }}>{selectedJob.name}</div>

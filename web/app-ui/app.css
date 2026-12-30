@@ -18,6 +18,8 @@
 }
 
 :root {
+  /* What the tab bar takes at the bottom of a phone. */
+  --tabs-room: calc(64px + env(safe-area-inset-bottom, 0px));
   /* Height of the top bar; on a phone it grows by the status-bar inset (viewport-fit=cover). */
   --top-bar: 52px;
   --canvas: #000000;
@@ -1181,6 +1183,7 @@ a.btn { text-decoration: none; cursor: pointer; }
   .chat-workspace .pane-actions, .chat-workspace .add-pane, .titlebar .history-button { display: none; }
   /* In an open chat the tabs are hidden; Home, where they return, is one tap back. */
   .tabs[data-in-chat='true'] { display: none; }
+  .app:has(> .tabs[data-in-chat='true']) { --tabs-room: env(safe-area-inset-bottom, 0px); }
   /* While the keyboard is open (ui/touch-keyboard.ts) the tabs step aside, so the message box sits
      right above it. */
   :root[data-keyboard] .app > .tabs { display: none; }
@@ -1208,6 +1211,8 @@ a.btn { text-decoration: none; cursor: pointer; }
   .chat-workspace :is(.overview, .diff-pane, .term-pane) { top: calc(var(--top-bar) + 44px); }
   /* Pinned to the screen by top and bottom: a height of its own pushed the end of a file under the edge. */
   .chat-workspace .instance-pane > :is(.diff-pane, .term-pane) { height: auto; }
+  /* Under the bar with Back to chat, like the other panes. */
+  .instance-pane > .device-pane { position: fixed; inset: calc(var(--top-bar) + 44px) 0 var(--tabs-room); width: auto; height: auto; z-index: 32; }
   .chat-workspace .overview { top: var(--top-bar); }
   .chat-workspace .instance-pane[data-pane^='browser:'] { display: var(--pane-mobile-display, none) !important; }
   .chat-workspace .instance-pane > .browser-pane { position: fixed; inset: 0; width: auto; height: auto; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); background: var(--panel); z-index: 60; }
@@ -1267,7 +1272,7 @@ a.btn { text-decoration: none; cursor: pointer; }
   .sidebar-shell { display: contents; }
   .sidebar-shell[data-collapsed='true'] { display: none; }
   .resizer { display: none; }
-  .sidebar, .overview, .diff-pane { position: fixed; top: var(--top-bar); bottom: calc(64px + env(safe-area-inset-bottom)); left: 0; right: 0; width: auto !important; max-width: none; margin: 0; z-index: 30; border-radius: 0; background: var(--canvas); }
+  .sidebar, .overview, .diff-pane { position: fixed; top: var(--top-bar); bottom: var(--tabs-room); left: 0; right: 0; width: auto !important; max-width: none; margin: 0; z-index: 30; border-radius: 0; background: var(--canvas); }
   .diff-pane { z-index: 31; }
   /* Home is the page itself, below what waits for an answer. One list scrolls, not a list in a list. */
   .body { position: relative; }
@@ -1285,7 +1290,6 @@ a.btn { text-decoration: none; cursor: pointer; }
   .home-now .chat-row .hit { margin-left: calc(7px + var(--s2)); }
   /* Always under the thumb. */
   .sidebar > .nav-row[aria-label='New chat'] { order: 1; position: sticky; bottom: var(--s3); margin: auto 0 var(--s3); min-height: 52px; justify-content: center; border-radius: 26px; background: var(--accent); color: var(--on-accent); font-weight: 600; z-index: 2; box-shadow: 0 var(--s3) 0 var(--s3) var(--canvas); }
-  .app:has(> .tabs[data-in-chat='true']) :is(.overview, .diff-pane) { bottom: env(safe-area-inset-bottom); }
   .panel { border-radius: 0; border-width: 0; box-shadow: none; }
   .tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); height: 64px; border-top: 1px solid var(--line); flex-shrink: 0; padding-bottom: env(safe-area-inset-bottom); }
   .tab { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; border: 0; background: transparent; color: var(--faint); font-size: calc(11.5px * var(--text-scale, 1)); }
@@ -1295,7 +1299,7 @@ a.btn { text-decoration: none; cursor: pointer; }
   .modal-backdrop { padding: 0; }
   .modal-backdrop:has(> .confirm) { padding: var(--s4); }
   /* Settings is a screen between the top bar and the tabs, not a sheet over them. */
-  .modal-backdrop:has(> .settings) { top: var(--top-bar); bottom: calc(64px + env(safe-area-inset-bottom)); background: var(--canvas); z-index: 35; }
+  .modal-backdrop:has(> .settings) { top: var(--top-bar); bottom: var(--tabs-room); background: var(--canvas); z-index: 35; }
   .settings { max-width: none; height: 100%; border: 0; border-radius: 0; box-shadow: none; flex-direction: column; background: var(--canvas); }
   .settings.has-section .set-nav { display: none; }
   .set-nav { width: auto; flex: 1; border-right: 0; padding: var(--s3) var(--s3) var(--s5); }
@@ -1467,7 +1471,7 @@ span.diff-ln { cursor: default; }
 .browser-list .ov-file { padding-left: 10px; }
 .modal.browser .confirm-actions { padding: var(--s3); border-top: 1px solid var(--line); margin: 0; }
 @media (max-width: 760px) {
-  .term-pane { position: fixed; top: var(--top-bar); bottom: calc(64px + env(safe-area-inset-bottom)); left: 0; right: 0; margin: 0; min-width: 0; z-index: 32; border-radius: 0; background: var(--canvas); }
+  .term-pane { position: fixed; top: var(--top-bar); bottom: var(--tabs-room); left: 0; right: 0; margin: 0; min-width: 0; z-index: 32; border-radius: 0; background: var(--canvas); }
   .menu.submenu { position: static; width: auto !important; margin-top: 6px; box-shadow: none; }
   .modal.browser { height: 100%; max-height: none; border-radius: 0; }
 }
@@ -2343,7 +2347,7 @@ button.tool-line:hover { color: var(--text-2); }
 @media (max-width: 600px) {
   .flow-sheet { position: fixed; inset: auto 0 0; width: 100%; max-width: none; margin: 0; border-radius: var(--r-lg) var(--r-lg) 0 0; padding-bottom: calc(var(--s4) + env(safe-area-inset-bottom)); }
   .flow-sheet .btn { min-height: 44px; }
-  .flow-sheet.review-comment-sheet { inset: auto 0 calc(64px + env(safe-area-inset-bottom)) 0; padding-bottom: var(--s4); }
+  .flow-sheet.review-comment-sheet { inset: auto 0 var(--tabs-room) 0; padding-bottom: var(--s4); }
   .diff-feedback-bar { flex-wrap: wrap; }
 }
 
@@ -3142,7 +3146,7 @@ span.git-hunk-pick { display: inline-block; width: 14px; }
   .git-pane {
     position: fixed !important;
     top: var(--top-bar) !important;
-    bottom: calc(64px + env(safe-area-inset-bottom)) !important;
+    bottom: var(--tabs-room) !important;
     left: 0 !important;
     right: 0 !important;
     width: auto !important;
@@ -3796,7 +3800,7 @@ span.git-hunk-pick { display: inline-block; width: 14px; }
    chat bar, like the Git pane. Without this they stay in the hidden split layout and get zero width. */
 @media (max-width: 760px) {
   .wk-pane, .chat-workspace .pr-tab, .chat-workspace .plugin-pane {
-    position: fixed !important; top: calc(var(--top-bar) + 44px) !important; bottom: calc(64px + env(safe-area-inset-bottom)) !important;
+    position: fixed !important; top: calc(var(--top-bar) + 44px) !important; bottom: var(--tabs-room) !important;
     left: 0 !important; right: 0 !important; width: auto !important; height: auto !important; z-index: 46; border-radius: 0;
   }
 }
@@ -3812,7 +3816,7 @@ html[data-resizing='true'] body { user-select: none; }
    already names the pane, so the header keeps only the chat, the summary and Close. */
 @media (max-width: 760px) {
   .ag-pane {
-    position: fixed !important; top: calc(var(--top-bar) + 44px) !important; bottom: calc(64px + env(safe-area-inset-bottom)) !important;
+    position: fixed !important; top: calc(var(--top-bar) + 44px) !important; bottom: var(--tabs-room) !important;
     left: 0 !important; right: 0 !important; width: auto !important; height: auto !important; z-index: 46; border-radius: 0;
   }
   .ag-pane .ag-title > b { display: none; }
@@ -5032,6 +5036,7 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
 .pulls-whose { display: flex; flex-wrap: wrap; gap: 6px; flex: 1 0 100%; }
 .pulls-count { opacity: .75; font-variant-numeric: tabular-nums; }
 .pulls-when { min-height: 1.4em; }
+.pulls-page .pulls-missing { margin: 16px 20px 0; }
 .pulls-missing { display: grid; gap: var(--s2); padding: var(--s3) !important; border: 1px solid var(--line); border-radius: var(--r-md); color: var(--text-2); font-size: var(--t-small); }
 .pulls-missing li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
 .pulls-missing li > span { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
@@ -5606,6 +5611,10 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
 .op-tbl-row[data-selected='true'] { background: var(--selected); }
 .op-tbl-row[data-muted='true'] { opacity: 0.64; }
 .op-row-title { font-size: 13.5px; font-weight: 500; color: var(--text); min-width: 0; }
+.op-row-open { display: block; max-width: 100%; padding: 0; border: 0; background: transparent; font-family: inherit; line-height: inherit; text-align: left; cursor: pointer; }
+.op-scroll > :is(.auto-tab, .bots-tab) { padding: 20px; }
+.op-form { padding: 20px; overflow-y: auto; }
+.op-cmp-spec { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .op-row-sub {
   font-size: var(--t-small); color: var(--muted); margin-top: 2px;
   display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0;
@@ -5662,7 +5671,7 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
 }
 
 /* Tasks master-detail split + pinned Launch Dock */
-.op-tasks-split { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: 420px minmax(0, 1fr); overflow: hidden; }
+.op-tasks-split { flex: 1 1 auto; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, min(420px, 42%)) minmax(0, 1fr); overflow: hidden; }
 .op-tasks-list-col { border-right: 1px solid var(--line); display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .op-tasks-search { padding: 10px 14px; border-bottom: 1px solid var(--line); display: flex; gap: 8px; }
 .op-tasks-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
@@ -5676,6 +5685,11 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
 .op-task-row > .op-row-title { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .op-task-row:hover { background: var(--hover); }
 .op-task-row[aria-pressed='true'] { background: var(--selected); }
+.op-task-key { color: var(--muted); }
+.op-task-row[aria-pressed='true'] .op-task-key { color: var(--accent); }
+/* They only say something: no height of a thing to tap. */
+.tasks-page span.chip { height: 24px; min-height: 0; padding: 0 8px; }
+.op-back { display: none; }
 .op-task-row-top { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; max-width: 100%; min-width: 0; font-size: var(--t-small); }
 .op-task-detail-col { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
 .op-task-detail-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 24px 30px; }
@@ -5689,6 +5703,36 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
 .op-dock-pickers { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
 .op-dock-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .op-dock-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+/* Where the two do not fit side by side, the page is the list, or the issue that was opened. */
+.tasks-page { container: tasks / inline-size; }
+@container tasks (max-width: 720px) {
+  .op-tasks-split { grid-template-columns: minmax(0, 1fr); }
+  .op-tasks-list-col { border-right: 0; }
+  .op-tasks-split:not([data-open]) > .op-task-detail-col, .op-tasks-split[data-open] > .op-tasks-list-col { display: none; }
+  .op-toolbar:has(~ .op-tasks-split[data-open]) { display: none; }
+  /* Nothing is beside the list to belong to a marked row. */
+  .op-task-row[aria-pressed='true'] { background: transparent; }
+  .op-task-row[aria-pressed='true'] .op-task-key { color: var(--muted); }
+  .op-back { display: inline-flex; flex: none; align-self: flex-start; margin: 4px 0 0 4px; }
+  .op-task-detail-scroll { padding-top: 8px; }
+  .op-launch-dock { max-height: 55%; overflow-y: auto; box-sizing: border-box; }
+  .op-dock-actions > .op-row-sub { flex-basis: 100%; }
+  .op-dock-actions > .op-toolbar-spacer { display: none; }
+  .op-dock-actions > .btn { flex: 1 1 0; justify-content: center; }
+  .op-dock-actions > .control-select { flex: 1 1 100%; }
+  .tasks-page .tasks-repo { flex: 1 1 0; min-width: 96px; }
+}
+/* On a short screen, also with the keyboard open, the fields to start with would leave no room for
+   the issue. There it scrolls as one and they come after it. */
+@media (max-height: 640px) {
+  @container tasks (max-width: 720px) {
+    .op-task-detail-col { overflow-y: auto; }
+    .op-task-detail-scroll { flex: 1 0 auto; overflow: visible; }
+    .op-launch-dock { max-height: none; overflow: visible; }
+  }
+}
+/* The tab below says Tasks already. */
+@container tasks (max-width: 360px) { .tasks-page .op-toolbar > h1 { position: absolute; clip-path: inset(50%); } }
 
 /* Insights: 1:1 square heatmap cells + aligned 360px Limits column + framed provider cards */
 .insights-page .heat-cells { grid-auto-rows: 1fr; }
@@ -5721,13 +5765,19 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
   .op-spec, .op-spec.aligned-360 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .op-spec-cell:nth-child(2n) { border-right: 0; }
   .op-spec-cell:nth-child(n+3) { border-top: 1px solid var(--line); }
-  .op-auto-split { grid-template-columns: minmax(0, 1fr); overflow-y: auto; }
   .op-auto-left { border-right: 0; }
-  .op-inspector { border-top: 1px solid var(--line); }
-  .op-tasks-split { grid-template-columns: minmax(0, 1fr); overflow-y: auto; }
-  .op-tasks-list-col { border-right: 0; border-bottom: 1px solid var(--line); max-height: 360px; }
-  .op-cmp-grid { grid-template-columns: minmax(0, 1fr); overflow-y: auto; }
+  /* Stacked, the parts scroll as one: a scroll area of their own left each a strip. */
+  .op-auto-split:not(.op-list-detail), .op-cmp-grid { display: block; overflow-y: auto; }
+  .op-auto-split:not(.op-list-detail) > *, .op-cmp-col > .op-scroll { overflow: visible; }
+  .op-auto-split:not(.op-list-detail) > .op-inspector { border-top: 1px solid var(--line); }
   .op-cmp-col { border-right: 0; border-bottom: 1px solid var(--line); }
+  /* A list, or what is opened in it (ui/list-detail.ts). */
+  .op-list-detail { grid-template-columns: minmax(0, 1fr); }
+  .op-list-detail > .op-inspector .btn { justify-content: center; }
+  .op-list-detail:not([data-open]) > .op-inspector, .op-list-detail[data-open] > .op-auto-left { display: none; }
+  .op-list-detail > .op-inspector > .op-back { display: inline-flex; align-self: flex-start; margin: -10px 0 0 -10px; }
+  .op-list-detail > .op-auto-left .op-tbl-row[data-selected] { background: transparent; box-shadow: none; }
+  .op-page:has(.op-list-detail[data-open]) > :is(.op-toolbar, .op-attention-bar, .op-spec) { display: none; }
 }
 
 @media (max-width: 899px), (pointer: coarse) {
@@ -5747,6 +5797,33 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
   .op-task-detail-scroll { padding: 16px; }
   .op-launch-dock { padding: 14px 16px; }
   .wk-spec { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* On a phone a page scrolls as a whole. With its header rows fixed, half the screen was left for the
+   list. Tasks keeps its own scroll areas: its list and its issue each have the page. */
+@media (max-width: 760px) {
+  .page > .op-page:not(.tasks-page) { overflow-y: auto; }
+  .page > .op-page:not(.tasks-page) :is(.op-page, .op-scroll, .op-form, .op-auto-split, .op-auto-left, .op-inspector, .op-cmp-grid) { flex: 1 0 auto; overflow: visible; }
+  .op-toolbar-spacer:has(+ .input) { display: none; }
+  .op-toolbar > .input { flex: 1 1 100%; }
+  .op-toolbar-meta { white-space: normal; }
+  .op-auto-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .op-auto-grid > :first-child { grid-column: 1 / -1; }
+  .op-auto-grid > .op-ctrl-grid { justify-content: end; align-items: center; }
+  .op-scroll > :is(.auto-tab, .bots-tab) { padding: 16px; }
+  /* A form has the page: under the header rows it began below the screen. */
+  .op-page:has(.op-form) > :is(.op-toolbar, .op-attention-bar, .op-spec) { display: none; }
+  .op-pr-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .op-pr-grid > :first-child, .op-pr-grid > .op-pr-actions { grid-column: 1 / -1; }
+  .pulls-page .op-toolbar-meta { flex: 1 1 40px; min-width: 0; }
+  .device-toolbar { flex-wrap: wrap; }
+  .device-toolbar-target { flex: 1 1 100%; }
+  .device-toolbar-target .select, .device-toolbar-target .control-select { max-width: none; flex: 1 1 auto; }
+  .device-toolbar .control-select, .device-toolbar .segment-btn, .device-platform.segmented { height: auto; min-height: 44px; }
+  .device-toolbar-actions { flex: 1 1 auto; justify-content: flex-end; }
+  .device-toolbar-actions .icon-btn { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
+  .device-target-bar { height: auto; min-height: 44px; }
+  .device-app-input { min-height: 44px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

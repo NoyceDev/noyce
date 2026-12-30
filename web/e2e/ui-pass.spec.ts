@@ -146,11 +146,21 @@ for (const width of WIDTHS) {
     await open.click();
     await page.getByRole('tab', { name: 'Jira' }).click();
     const tasks = page.locator('.tasks-page');
-    await expect(tasks.getByRole('complementary', { name: 'Task preview' })).toBeVisible();
+    const preview = tasks.getByRole('complementary', { name: 'Task preview' });
     await expect(tasks.getByText('ENG-43').first()).toBeVisible();
     expect(await noSideScroll(page)).toBeLessThanOrEqual(0);
     expect(await tasks.locator('.op-tasks-scroll').evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
     await page.screenshot({ path: `test-results/ui-pass/jira-${width}.png` });
+    // Where the two do not fit side by side the list comes first, and choosing an issue opens it.
+    if (!await preview.isVisible()) {
+      await tasks.getByRole('button', { name: /Fix login timeout/ }).first().click();
+      await expect(preview).toBeVisible();
+      expect(await noSideScroll(page)).toBeLessThanOrEqual(0);
+      await page.screenshot({ path: `test-results/ui-pass/jira-issue-${width}.png` });
+      await preview.getByRole('button', { name: /Back/ }).click();
+      await expect(tasks.getByText('ENG-43').first()).toBeVisible();
+    }
+    if (width >= 1280) await expect(preview).toBeVisible();
   });
 
   test(`the pull request tab fits a ${width} px window`, async ({ page, openApp }) => {

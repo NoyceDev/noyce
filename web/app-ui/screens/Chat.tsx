@@ -66,7 +66,7 @@ import {
 } from '../ui/workspace-layout';
 import { registerLinkHost } from '../ui/links';
 import { isPaneAgentRequest, observePanes, planSplit, resolveAgentPane, type PaneAgentRequest } from '../ui/pane-agent';
-import { BrowserPane, desktopBrowser, useBrowserStatus, type BrowserReply } from '../ui/BrowserPane';
+import { BrowserPane, browserHere, desktopBrowser, useBrowserStatus, type BrowserReply } from '../ui/BrowserPane';
 import { agentUsedBrowser, useAgentRequests, workspaceResourcesKey } from '../ui/agent-browser';
 import { DevicePane } from '../ui/DevicePane';
 import { ANNOTATE_TOGGLE, notesLabel } from '../ui/annotate';
@@ -1815,7 +1815,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
     const restore = async () => {
       const stored = JSON.parse(localStorage.getItem(resourceKey) || 'null');
       if (!stored || stored.version !== 1) return;
-      if (Array.isArray(stored.browsers)) setBrowserViews(stored.browsers.filter((view: { id?: unknown; url?: unknown }) => typeof view?.id === 'string' && /^[a-zA-Z0-9:_-]{1,80}$/.test(view.id) && typeof view.url === 'string' && (view.url === '' || /^https?:\/\//i.test(view.url))).slice(0, 9));
+      if (Array.isArray(stored.browsers) && browserHere(source)) setBrowserViews(stored.browsers.filter((view: { id?: unknown; url?: unknown }) => typeof view?.id === 'string' && /^[a-zA-Z0-9:_-]{1,80}$/.test(view.id) && typeof view.url === 'string' && (view.url === '' || /^https?:\/\//i.test(view.url))).slice(0, 9));
       if (stored.agentTerminal === true) setTerminalKind('agent');
       if (stored.workers === true) setWorkersPaneOpen(true);
       if (stored.spotify === true) setSpotifyPaneOpen(true);
@@ -1955,7 +1955,10 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   };
   const openForAgent = async (request: PaneAgentRequest) => {
     const name = request.pane;
-    if (name === 'browser') openBrowser(request.url);
+    if (name === 'browser') {
+      if (!browserHere(source)) throw new Error('This device cannot show the browser pane. It opens in Noyce on the computer.');
+      openBrowser(request.url);
+    }
     else if (name === 'terminal') {
       if (conv.isOffline) throw new Error('This chat is not running, so it has no agent terminal. Ask the user to resume it first.');
       openTerminal('agent');
@@ -2313,7 +2316,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
           renderTrailing={({ openJiraPicker }) => <AddPaneMenu onOpen={() => { void source.chats().then(setAgentChoices).catch((e: Error) => setError(`Could not list other chats: ${reason(e, 'no answer')}. Open Add pane again to retry.`)); }}>
             <button type="button" className="btn" disabled={conv.isOffline} onClick={() => openTerminal('workspace', true)}>New workspace terminal</button>
             <button type="button" className="btn" disabled={conv.isOffline} onClick={() => openTerminal('agent')}>Main agent terminal</button>
-            <button type="button" className="btn" onClick={() => openBrowser()}>Browser</button>
+            {browserHere(source) && <button type="button" className="btn" onClick={() => openBrowser()}>Browser</button>}
             <button type="button" className="btn" onClick={openDevicePane}>Device</button>
             {spotifyConnected && <button type="button" className="btn" onClick={openSpotifyPane}>Spotify</button>}
             <button type="button" className="btn" onClick={openJiraPicker}>Link Jira issue</button>
@@ -2707,7 +2710,7 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
       {/* Workers need a project folder to branch from, so a chat without one has no Workers row. */}
       {!noFolder && <WorkersRow source={source} chat={chat} onOpen={onOpenWorkers} />}
       <AgentGraphRow onOpen={onOpenGraph} />
-      <BrowserRow chatId={chat.id} previewUrl={previewUrl && !remote ? previewUrl : null} hidden={browserHidden} onBrowser={onBrowser} />
+      {browserHere(source) && <BrowserRow chatId={chat.id} previewUrl={previewUrl && !remote ? previewUrl : null} hidden={browserHidden} onBrowser={onBrowser} />}
       <DeviceSection onOpenDevice={onOpenDevice} deviceOpen={deviceOpen} />
 
       <div className="ov-sep" />

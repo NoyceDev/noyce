@@ -167,3 +167,14 @@ for (const away of [false, true]) test(`no Settings page is empty on the phone${
     if (away) cloud.cut(false);
   }
 });
+
+test('a phone does not offer the computer\'s browser, which it cannot show', async ({ page }) => {
+  await openPhone(page);
+  const places = page.getByRole('navigation', { name: 'Projects and chats' });
+  await expect(places.getByRole('button', { name: 'Insights', exact: true })).toBeVisible();
+  await expect(places.getByRole('button', { name: 'Browser', exact: true })).toHaveCount(0);
+  // A link to it says where it is, and asks the computer for nothing it does not give a phone.
+  await page.evaluate(() => { location.hash = '#/browser'; });
+  await expect(page.getByText('The browser is on your computer')).toBeVisible();
+  await expect(page.getByText('Unsupported remote command')).toHaveCount(0);
+});

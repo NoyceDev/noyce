@@ -209,7 +209,7 @@ export function PullRequests({ source, onOpenChat, onOpenTab, onStart, onOpenSet
         ) : <LoadError what="your pull requests" reason={error} onRetry={again} />)}
 
         {missing.length > 0 && (
-          <ul className="pulls-missing" style={{ padding: '10px 20px', borderBottom: '1px solid var(--line)' }} aria-label="Not shown">
+          <ul className="pulls-missing" aria-label="Not shown">
             {missing.map(({ key, text, settings }) => (
               <li key={key}><span>{text}</span>
                 {settings && <button type="button" className="btn sm outline" onClick={() => onOpenSettings(settings)}>{settings} settings</button>}
