@@ -27,8 +27,8 @@ export function EmptyState({ title, reason, action, icon, size = 'block' }: { ti
   );
 }
 
-export function ListRow({ title, meta, lead, trail, quiet, onClick, selected }: {
-  title: ReactNode; meta?: ReactNode; lead?: ReactNode; trail?: ReactNode; quiet?: boolean; onClick?: () => void; selected?: boolean;
+export function ListRow({ title, meta, lead, trail, onClick, selected }: {
+  title: ReactNode; meta?: ReactNode; lead?: ReactNode; trail?: ReactNode; onClick?: () => void; selected?: boolean;
 }) {
   const body = (
     <>
@@ -37,7 +37,7 @@ export function ListRow({ title, meta, lead, trail, quiet, onClick, selected }: 
     </>
   );
   return (
-    <div className={`list-row${quiet ? ' row-quiet-actions' : ''}`} aria-current={selected ? 'true' : undefined}>
+    <div className="list-row" aria-current={selected ? 'true' : undefined}>
       {onClick ? <button type="button" className="list-row-main" onClick={onClick}>{body}</button> : body}
       {trail}
     </div>

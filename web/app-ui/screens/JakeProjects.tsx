@@ -1,6 +1,7 @@
 // Settings > Jake > Projects ready: copies of the projects used last on the computers he works on,
 // so he can begin there right away. What is shown is about the computer this window looks at.
 import { useCallback, useEffect, useState } from 'react';
+import { Icon } from '../ui/Icon';
 import { useDataChanged } from '../data/changes';
 import { askJake } from '../data/jake';
 import type { Source } from '../data/source';
@@ -41,9 +42,9 @@ export function JakeProjects({ source }: { source: Source }) {
       </Row>
       {copies.length > 0 && (
         <Row title={`${count}, about ${bytes(ready.bytes)}`} desc={copies.map((it) => it.name).join(', ')}>
-          <AskButton className="btn sm outline" disabled={busy} title="Remove these copies?" action="Remove"
+          <AskButton className="icon-btn danger" aria-label="Remove these copies" tip="Remove these copies" disabled={busy} title="Remove these copies?" action="Remove"
             body={`The copies on ${computer} are deleted, and no new ones are made there until you turn this on again. A copy with work that is nowhere else stays. Your own folders are not changed.`}
-            onConfirm={() => ask('remove')}>{busy ? 'Working' : 'Remove these copies'}</AskButton>
+            onConfirm={() => ask('remove')}><Icon name="trash" size={15} /></AskButton>
         </Row>
       )}
       {copies.filter((it) => it.note).map((it) => <Row key={it.folder} title={on ? `${it.name} is not up to date` : `${it.name} was kept`} desc={<>{it.note}<br />{it.folder}</>}>{on && again(it.name, it.remote)}</Row>)}

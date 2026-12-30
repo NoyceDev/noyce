@@ -138,7 +138,7 @@ test('saves a token without ever showing it, tests it, shows a failure and remov
   await expect(group.getByText(/Turned off/)).toBeVisible();
   expect(posted.at(-1)).toEqual({ enabled: false });
 
-  await group.getByRole('button', { name: 'Remove', exact: true }).click();
+  await group.getByRole('button', { name: /^Remove the Claude token/ }).click();
   await page.getByRole('alertdialog', { name: 'Remove the Claude token?' }).getByRole('button', { name: 'Remove', exact: true }).click();
   await expect(group.getByText('Not set up')).toBeVisible();
   await expect(group.getByText(/Token removed/)).toBeVisible();

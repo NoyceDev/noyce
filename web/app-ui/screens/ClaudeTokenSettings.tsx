@@ -2,6 +2,7 @@
 // desktop once and lives in the system's secure storage; this screen only ever learns whether
 // one is saved and its last four characters.
 import { useCallback, useEffect, useId, useState } from 'react';
+import { Icon } from '../ui/Icon';
 import type { DesktopApi } from '../data/source';
 import { Confirm } from '../ui/Confirm';
 import { CopyButton } from '../ui/Copy';
@@ -146,7 +147,7 @@ function TokenSection({ api, distro }: { api: DesktopApi; distro?: string }) {
           </div>
           <button type="submit" className="btn primary sm" disabled={busy !== '' || !token.trim()}>{busy === 'save' ? 'Saving...' : 'Save'}</button>
           <button type="button" className="btn sm" disabled={busy !== '' || (!token.trim() && !state.configured)} onClick={test}>{testing ? 'Testing...' : 'Test'}</button>
-          {state.configured && <button type="button" className="btn sm" disabled={busy !== ''} onClick={() => setConfirming(true)}>Remove</button>}
+          {state.configured && <button type="button" className="icon-btn danger" aria-label={`Remove the Claude token${where}`} title="Remove" disabled={busy !== ''} onClick={() => setConfirming(true)}><Icon name="trash" size={15} /></button>}
         </form>
       </Row>
       {(state.failing || shown || error || state.store_error || testing) && (

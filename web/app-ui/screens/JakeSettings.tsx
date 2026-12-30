@@ -293,9 +293,9 @@ function TalkPlace({ name, source, phone, on, missing, onOpen, onRemove }: { nam
 
 /** Removes a row: at once, or after `ask` when it cannot be brought back. */
 function Remove({ name, ask, onClick }: { name: string; ask?: { title: string; body: string }; onClick: () => void }) {
-  const button = { className: 'icon-btn', 'aria-label': `Remove ${name}`, title: 'Remove', children: <Icon name="close" size={15} /> };
-  if (!ask) return <button type="button" {...button} onClick={onClick} />;
-  return <AskButton {...button} title={ask.title} body={ask.body} action="Remove" onConfirm={onClick} />;
+  const button = { className: 'icon-btn danger', 'aria-label': `Remove ${name}`, children: <Icon name="trash" size={15} /> };
+  if (!ask) return <button type="button" title="Remove" {...button} onClick={onClick} />;
+  return <AskButton {...button} tip="Remove" title={ask.title} body={ask.body} action="Remove" onConfirm={onClick} />;
 }
 
 /** A time of day, saved when the person leaves it: half of a typed one is a time too. */
