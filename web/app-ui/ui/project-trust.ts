@@ -51,6 +51,16 @@ export interface TrustRunning {
   launched: TrustLevel;
 }
 
+/** What a run nobody watches may do without asking. */
+export type RunAccess = 'ask' | 'read' | 'edits' | 'commands';
+
+const RUN_BADGES: Record<RunAccess, string> = {
+  ask: 'Run: asks',
+  read: 'Run: read only',
+  edits: 'Run: edits only',
+  commands: 'Run: edits and commands',
+};
+
 export interface TrustState {
   /** The folder that was asked about. */
   folder: string;
@@ -59,6 +69,8 @@ export interface TrustState {
   /** The saved level; null when nobody chose one yet (the first-open question shows). */
   level: TrustLevel | null;
   running: TrustRunning[];
+  /** What the scheduled task or bot run this chat belongs to may do; null for any other chat. */
+  runAccess: RunAccess | null;
   /** Plain words when Antigravity cannot use its command sandbox where this folder is; empty otherwise. */
   agySandbox: string;
 }
@@ -81,12 +93,15 @@ export function parseTrust(reply: Record<string, unknown>): TrustState {
         launched: item.launched as TrustLevel,
       }))
     : [];
+  const access = reply.run_access;
+  const runAccess = typeof access === 'string' && Object.hasOwn(RUN_BADGES, access) ? access as RunAccess : null;
   const agySandbox = typeof reply.agy_sandbox === 'string' ? reply.agy_sandbox : '';
-  return { folder, projectFolder, level: isLevel(reply.level) ? reply.level : null, running, agySandbox };
+  return { folder, projectFolder, level: isLevel(reply.level) ? reply.level : null, running, runAccess, agySandbox };
 }
 
-/** The short label for the chat header. */
-export function trustBadge(level: TrustLevel | null): string {
+/** The short label for the chat header. A run's chat has its own access, whatever the project's level. */
+export function trustBadge(level: TrustLevel | null, run: RunAccess | null = null): string {
+  if (run) return RUN_BADGES[run];
   if (level === 'edits') return 'Trusted: edits';
   if (level === 'full') return 'Trusted: fully';
   if (level === 'skip_all') return 'Skip all';

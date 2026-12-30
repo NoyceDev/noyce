@@ -923,7 +923,16 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             let workspace = chat_workspace(db, request).await;
             let guard = db.lock().await;
             match folder_of(&guard, request, workspace.as_deref()) {
-                Ok(folder) => report(&guard, &folder),
+                Ok(folder) => {
+                    let mut reply = report(&guard, &folder);
+                    // The chat of a scheduled task or bot run has its own access, not the level.
+                    reply["run_access"] = request
+                        .get("session_id")
+                        .and_then(Value::as_str)
+                        .and_then(|chat| crate::automation_runs::run_access(&guard, chat))
+                        .into();
+                    reply
+                }
                 Err(reply) => reply,
             }
         }

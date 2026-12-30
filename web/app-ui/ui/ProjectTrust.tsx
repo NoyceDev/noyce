@@ -197,14 +197,14 @@ export function ProjectTrustBadge({ source, chat }: { source: Source; chat: Chat
     return () => window.removeEventListener(TRUST_CHANGED_EVENT, onChanged);
   }, [refresh]);
   if (!state || !state.projectFolder) return null;
-  const label = trustBadge(state.level);
+  const label = trustBadge(state.level, state.runAccess);
   return (
     <button
       type="button"
       className="btn sm st-trust"
-      data-level={state.level ?? 'ask'}
+      data-level={state.runAccess ? 'ask' : state.level ?? 'ask'}
       aria-label={`${label}. Change project trust`}
-      title="Project trust: what agents may do here without asking"
+      title={state.runAccess ? 'What this scheduled task or bot run may do without asking. It never gets Skip all permissions.' : 'Project trust: what agents may do here without asking'}
       onClick={() => openProjectTrust(state.projectFolder, chat.project || undefined)}
     >
       <Icon name="shield" size={13} /><span className="st-label">{label}</span>
