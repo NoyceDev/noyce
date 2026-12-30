@@ -218,8 +218,8 @@ export function OverviewLayout({ layout }: { layout: LayoutControls }) {
       {layout.named.length > 0 && <ul className="overview-presets" aria-label="Saved presets">
         {layout.named.map((preset) => <li key={preset.name}>
           <span className="grow ellipsis" title={preset.name}>{preset.name}</span>
-          <button type="button" className="btn sm" aria-label={`Rename preset ${preset.name}`} onClick={() => { setNaming(false); setRenaming(preset.name); setName(preset.name); }}>Rename</button>
-          <button type="button" className="btn sm" aria-label={`Delete preset ${preset.name}`} onClick={() => setDeleting(preset.name)}>Delete</button>
+          <button type="button" className="icon-btn" aria-label={`Rename preset ${preset.name}`} title="Rename" onClick={() => { setNaming(false); setRenaming(preset.name); setName(preset.name); }}><Icon name="pencil" size={15} /></button>
+          <button type="button" className="icon-btn danger" aria-label={`Delete preset ${preset.name}`} title="Delete" onClick={() => setDeleting(preset.name)}><Icon name="trash" size={15} /></button>
         </li>)}
       </ul>}
       {(naming || renaming) && <form onSubmit={(e) => {

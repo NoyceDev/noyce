@@ -983,9 +983,9 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
           else if (event.key === 'Escape') { event.preventDefault(); closeFind(); }
         }} />
       <span className="small faint" role="status">{!findText ? '' : matches && matches.matches > 0 ? `${matches.active} of ${matches.matches}` : 'No matches'}</span>
-      <button type="button" className="btn sm" disabled={!findText} onClick={() => find(findText, false, true)}>Previous</button>
-      <button type="button" className="btn sm" disabled={!findText} onClick={() => find(findText, true, true)}>Next</button>
-      <button type="button" className="btn sm" onClick={closeFind}>Close find</button>
+      <button type="button" className="icon-btn" aria-label="Previous result" title="Previous (Shift+Enter)" disabled={!findText} onClick={() => find(findText, false, true)}><Icon name="chevronUp" size={16} /></button>
+      <button type="button" className="icon-btn" aria-label="Next result" title="Next (Enter)" disabled={!findText} onClick={() => find(findText, true, true)}><Icon name="chevronDown" size={16} /></button>
+      <button type="button" className="icon-btn" aria-label="Close find" title="Close (Esc)" onClick={closeFind}><Icon name="close" size={16} /></button>
     </div>}
     {chat && <AnnotateBar annotate={annotate} />}
     {slow && <SlowNotice what="the page" hint="The site may be slow to respond." compact />}
@@ -995,7 +995,7 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
         <button type="button" className="btn sm" onClick={() => void act(async () => { await bridge?.act?.({ action: 'viewport', reset: true }, nativeId); setAgentSize(null); })}>Show at pane size</button>
       </p>
     )}
-    {note && <p className={`${noteInfo ? 'browser-info' : 'error'} browser-message`} role={noteInfo ? 'status' : 'alert'}>{note} <button type="button" className="btn sm" onClick={() => setNote('')}>Dismiss</button></p>}
+    {note && <p className={`${noteInfo ? 'browser-info' : 'error'} browser-message`} role={noteInfo ? 'status' : 'alert'}>{note} <button type="button" className="icon-btn" aria-label="Dismiss" title="Dismiss" onClick={() => setNote('')}><Icon name="close" size={15} /></button></p>}
     {error && (
       <BrowserErrorPage
         error={error}

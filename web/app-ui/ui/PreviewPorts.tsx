@@ -129,8 +129,8 @@ function PortSheet({ source, sessionId, initialResult, onUpdated, close, onOpenP
       onClick={(event) => { if (clickedDialogBackdrop(event)) close(); }}>
       <header className="port-sheet-head">
         <h2 id={title} className="grow">Preview ports</h2>
-        <button type="button" className="btn sm" onClick={() => { setLoading(true); setResult(null); setError(''); setClipboard(''); setRevision((value) => value + 1); }} disabled={loading}>Refresh</button>
-        <button type="button" className="btn sm" onClick={close}>Close</button>
+        <button type="button" className="icon-btn" aria-label="Refresh" title="Refresh" onClick={() => { setLoading(true); setResult(null); setError(''); setClipboard(''); setRevision((value) => value + 1); }} disabled={loading}><Icon name="refresh" size={16} /></button>
+        <button type="button" className="icon-btn" aria-label="Close" title="Close" onClick={close}><Icon name="close" size={16} /></button>
       </header>
       <div className="port-sheet-body">
         {loading && <p className="faint" role="status">Checking for listening servers...</p>}
@@ -154,7 +154,7 @@ function PortSheet({ source, sessionId, initialResult, onUpdated, close, onOpenP
               <div className="row-actions">
                 {embedded && <button type="button" className="btn sm outline" onClick={() => { close(); onOpenPane(item.url); }}>Open in pane</button>}
                 {local && /* External: this button is the explicit "Open in browser". */ <a className="btn sm outline" data-external href={item.url} target="_blank" rel="noopener noreferrer">Open in browser</a>}
-                <button type="button" className="btn sm outline" onClick={() => { void copyText(item.url, dialog.current ?? undefined).then((ok) => setClipboard(ok ? 'URL copied.' : 'Could not copy the URL because clipboard access is blocked. Select the URL and copy it manually.')); }}>Copy URL</button>
+                <button type="button" className="btn sm outline icon-only" aria-label={`Copy URL ${item.url}`} title="Copy URL" onClick={() => { void copyText(item.url, dialog.current ?? undefined).then((ok) => setClipboard(ok ? 'URL copied.' : 'Could not copy the URL because clipboard access is blocked. Select the URL and copy it manually.')); }}><Icon name="copy" size={15} /></button>
               </div>
             </li>)}
           </ul>}

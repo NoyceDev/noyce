@@ -121,7 +121,7 @@ export function StateSection({ source, chat }: { source: Source; chat: Chat }) {
               {naming === null ? (
                 <div className="state-row">
                   <span className="grow">{topic.label}</span>
-                  <button type="button" className="btn sm" onClick={() => setNaming(topic.label)}>Rename</button>
+                  <button type="button" className="icon-btn" aria-label="Rename topic" title="Rename" onClick={() => setNaming(topic.label)}><Icon name="pencil" size={15} /></button>
                 </div>
               ) : (
                 <form className="ov-inline" onSubmit={(event) => { event.preventDefault(); if (naming.trim()) change('rename_topic', topic.id, naming.trim()); setNaming(null); }}>
@@ -170,7 +170,7 @@ export function StateSection({ source, chat }: { source: Source; chat: Chat }) {
             <Part title="Decisions">
               <Few of={decisions}>{(decision) => (
                 <div key={decision.id} className="state-row"><span className="grow"><span className="state-text" title={decision.text}>{decision.text}</span><span className="faint state-origin">{originWords(decision.origin)}</span></span>
-                  <button type="button" className="icon-btn" aria-label={`Remove decision: ${decision.text}`} title="Remove" onClick={() => change('drop_decision', decision.id)}><Icon name="close" size={14} /></button>
+                  <button type="button" className="icon-btn danger" aria-label={`Remove decision: ${decision.text}`} title="Remove" onClick={() => change('drop_decision', decision.id)}><Icon name="trash" size={15} /></button>
                 </div>
               )}</Few>
             </Part>

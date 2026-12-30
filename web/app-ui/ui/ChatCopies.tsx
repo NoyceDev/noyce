@@ -1,6 +1,7 @@
 // The copies of the chats that Noyce keeps around updates: the list in Settings > About, and the
 // offer to go back when a newer version of Noyce has changed the chats.
 import { useCallback, useEffect, useState } from 'react';
+import { Icon } from './Icon';
 import type { DesktopApi, Source } from '../data/source';
 import { type ChatCopies, type ChatCopy, copiesText, copyDate, copyText, findCopy, goBackText, stillInCopies } from './chat-copies';
 import { askJake } from '../data/jake';
@@ -60,7 +61,7 @@ export function ChatCopiesRows({ api }: { api: DesktopApi }) {
           <div className="grow"><div>{copyDate(copy)}</div><div className="set-desc">{copyText(copy)}</div></div>
           <span className="row-actions">
             {copy.readable && <button type="button" className="btn outline" disabled={back.stopping} onClick={() => back.ask(copy)}>Go back to it</button>}
-            <AskButton className="btn outline" disabled={back.stopping} title={`Delete the copy from ${copyDate(copy)}?`} body={copy.kind === 'aside' ? 'It holds what you had when you went back to an older copy. It cannot be brought back. Your chats as they are now stay.' : 'It cannot be brought back. Your chats as they are now stay.'} action="Delete" onConfirm={() => remove(copy)}>Delete</AskButton>
+            <AskButton className="icon-btn danger" aria-label={`Delete the copy from ${copyDate(copy)}`} tip="Delete" disabled={back.stopping} title={`Delete the copy from ${copyDate(copy)}?`} body={copy.kind === 'aside' ? 'It holds what you had when you went back to an older copy. It cannot be brought back. Your chats as they are now stay.' : 'It cannot be brought back. Your chats as they are now stay.'} action="Delete" onConfirm={() => remove(copy)}><Icon name="trash" size={15} /></AskButton>
           </span>
         </div>
       ))}

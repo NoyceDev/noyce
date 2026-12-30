@@ -837,7 +837,7 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
           <>
             {(['markdown', 'html'].includes(preview.kind) || (preview.kind === 'csv' && !preview.unsent)) && saved != null && <button type="button" className="btn" aria-pressed={source_} onClick={() => setSource((v) => !v)}>{source_ ? 'Preview' : 'Source'}</button>}
             {(preview.kind === 'svg' || preview.kind === 'image') && read && (!shown || shown.dataUrl === preview.dataUrl) && <button type="button" className="btn" aria-pressed={source_} title={source_ ? 'Show the picture' : 'Show the words in this picture'} onClick={() => setSource((v) => !v)}>Text</button>}
-            {canEdit && <button type="button" className="btn" onClick={() => { setDraft(saved ?? ''); setNote(''); }}>Edit</button>}
+            {canEdit && <button type="button" className="icon-btn" aria-label="Edit" title="Edit" onClick={() => { setDraft(saved ?? ''); setNote(''); }}><Icon name="pencil" size={16} /></button>}
             {preview.inRepo && !isRemoteChat(chat) && <button type="button" className="btn file-ide" aria-label="Open in IDE" title="Open in IDE" onClick={openIde}><Icon name="external" size={15} /><span>Open in IDE</span></button>}
             {(preview.dataUrl || saved != null) && <button type="button" className="icon-btn" aria-label="Save to device" title="Save to device" onClick={() => {
               const name = shown?.name ?? shownName(preview.path);

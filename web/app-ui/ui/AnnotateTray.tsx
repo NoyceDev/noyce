@@ -159,7 +159,7 @@ export function AnnotateBar({ annotate }: { annotate: Annotate }) {
     </div>;
   }
   if (annotate.error && annotate.notes.length === 0) {
-    return <p className="error browser-message" role="alert">{annotate.error} <button type="button" className="btn sm" onClick={() => annotate.setError('')}>Dismiss</button></p>;
+    return <p className="error browser-message" role="alert">{annotate.error} <button type="button" className="icon-btn" aria-label="Dismiss" title="Dismiss" onClick={() => annotate.setError('')}><Icon name="close" size={15} /></button></p>;
   }
   return null;
 }
@@ -216,8 +216,8 @@ export function AnnotateTray({ annotate, chat }: { annotate: Annotate; chat: Cha
             {editing?.id === note.id
               ? <><button type="button" className="btn sm" disabled={!editing.text.trim()} onClick={() => void saveEdit()}>Save</button>
                 <button type="button" className="btn sm" onClick={() => setEditing(null)}>Cancel</button></>
-              : <><button type="button" className="btn sm" aria-label={`Edit note ${index + 1}`} onClick={() => setEditing({ id: note.id, text: note.note })}>Edit</button>
-                <button type="button" className="btn sm" aria-label={`Remove note ${index + 1}`} onClick={() => void annotate.remove(note.id)}>Remove</button></>}
+              : <><button type="button" className="icon-btn" aria-label={`Edit note ${index + 1}`} title="Edit" onClick={() => setEditing({ id: note.id, text: note.note })}><Icon name="pencil" size={15} /></button>
+                <button type="button" className="icon-btn danger" aria-label={`Remove note ${index + 1}`} title="Remove" onClick={() => void annotate.remove(note.id)}><Icon name="trash" size={15} /></button></>}
           </div>
         </li>)}
       </ol>

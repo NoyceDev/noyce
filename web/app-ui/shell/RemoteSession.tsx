@@ -570,8 +570,8 @@ export function SshPanel({ source, refreshKey = 0, onLoading }: { source: Source
                 <span className="small">{busy ? <span className="machine-state" data-state="testing"><Icon name="refresh" size={13} />Testing</span> : <MachineState status={machineStatus(c)} checkedAt={c?.checked_at} />}</span>
               </span>
               <button type="button" className="btn sm outline" disabled={busy} onClick={() => test(t.id)}>{busy ? 'Testing...' : 'Test'}</button>
-              <button type="button" className="btn sm outline" aria-label={`Edit ${machineName(t)}`} aria-expanded={editing?.id === t.id} onClick={() => (editing?.id === t.id ? setEditing(null) : startEdit(t))}>Edit</button>
-              <button type="button" className="icon-btn" aria-label={`Remove ${machineName(t)}`} title="Remove machine" onClick={() => remove(t)}><Icon name="trash" size={14} /></button>
+              <button type="button" className="icon-btn" aria-label={`Edit ${machineName(t)}`} title="Edit machine" aria-expanded={editing?.id === t.id} onClick={() => (editing?.id === t.id ? setEditing(null) : startEdit(t))}><Icon name="pencil" size={15} /></button>
+              <button type="button" className="icon-btn danger" aria-label={`Remove ${machineName(t)}`} title="Remove machine" onClick={() => remove(t)}><Icon name="trash" size={15} /></button>
             </div>
             {editing?.id === t.id && (
               <form className="ov-form" aria-label={`Edit ${machineName(t)}`} onSubmit={(e) => { e.preventDefault(); if (!editMissing) void saveEdit(); }}>
@@ -636,8 +636,8 @@ export function SshPanel({ source, refreshKey = 0, onLoading }: { source: Source
               )}
               {aoActive && (
                 <>
-                  <button type="button" className="btn sm outline" disabled={Boolean(aoBusy)} onClick={() => refreshAlwaysOnStatus(t)}>
-                    <Icon name="refresh" size={14} /> {aoBusy === 'Checking status...' ? 'Checking...' : 'Refresh status'}
+                  <button type="button" className="btn sm outline icon-only" aria-label="Refresh status" title={aoBusy === 'Checking status...' ? 'Checking...' : 'Refresh status'} disabled={Boolean(aoBusy)} onClick={() => refreshAlwaysOnStatus(t)}>
+                    <Icon name="refresh" size={14} />
                   </button>
                   <button type="button" className="btn sm outline" disabled={Boolean(aoBusy)} onClick={() => turnOffAlwaysOn(t, ao)}>
                     {aoBusy === 'Turning off...' ? 'Turning off...' : 'Turn off'}
@@ -679,7 +679,7 @@ export function SshPanel({ source, refreshKey = 0, onLoading }: { source: Source
                 {open.kind === 'worktrees' && worktrees?.filter((w) => !w.main).map((w) => (
                   <div key={w.path} className="dev-item">
                     <span className="grow small" title={w.path}>{w.branch || 'detached'}<br /><span className="faint">{w.path}</span></span>
-                    <button type="button" className="btn sm outline" onClick={() => setConfirm({ title: 'Remove this worktree?', body: `This deletes the folder ${w.path} on ${targetLabel(t)}.${w.branch ? ` The branch ${w.branch} stays, so its commits are kept.` : ''}`, action: 'Remove worktree', run: () => removeWorktree(w, t) })}>Remove</button>
+                    <button type="button" className="icon-btn danger" aria-label={`Remove worktree ${w.branch || w.path}`} title="Remove worktree" onClick={() => setConfirm({ title: 'Remove this worktree?', body: `This deletes the folder ${w.path} on ${targetLabel(t)}.${w.branch ? ` The branch ${w.branch} stays, so its commits are kept.` : ''}`, action: 'Remove worktree', run: () => removeWorktree(w, t) })}><Icon name="trash" size={15} /></button>
                   </div>
                 ))}
               </div>
@@ -727,7 +727,7 @@ export function SshPanel({ source, refreshKey = 0, onLoading }: { source: Source
       {tunnels.map((tun) => (
         <div key={tun.id} className="dev-item">
           <span className="grow small">localhost:{tun.local_port} to {tun.host}:{tun.remote_port} ({tun.status === 'active' ? 'open' : 'closed'})</span>
-          <button type="button" className="btn sm outline" onClick={() => { void closeTunnel(tun.id); }}>Close</button>
+          <button type="button" className="icon-btn" aria-label={`Close localhost:${tun.local_port}`} title="Close" onClick={() => { void closeTunnel(tun.id); }}><Icon name="close" size={15} /></button>
         </div>
       ))}
       <Toast of={toast} />

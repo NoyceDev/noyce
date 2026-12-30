@@ -7,7 +7,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { dotState } from '../data/activity';
 import type { Chat, Model, Project, ProviderLimits, ProviderProfile, Source } from '../data/source';
 import { useDataChanged } from '../data/changes';
-import { Mark } from '../ui/Icon';
+import { Icon, Mark } from '../ui/Icon';
 import { Composer, effortLabel, profileState, seedComposer, type SendOptions, type Started } from '../shell/Composer';
 import { RepoPicker, RepoPrepProgress } from './RepoSource';
 import type { RepoChoice, RepoPrep } from '../ui/repo-prep';
@@ -524,7 +524,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
             <div className="modal" role="dialog" aria-modal="true" aria-label={preview.name} style={{ width: 'min(760px, 94vw)', height: preview.kind === 'binary' ? undefined : '75vh', display: 'flex', flexDirection: 'column', gap: 'var(--s3)' }} onClick={(e) => e.stopPropagation()}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                 <strong className="ellipsis">{preview.name}</strong>
-                <button type="button" className="btn" onClick={() => setPreview(null)}>Close</button>
+                <button type="button" className="icon-btn" aria-label="Close" title="Close" onClick={() => setPreview(null)}><Icon name="close" size={16} /></button>
               </div>
               <FileContents file={preview} text={preview.content} otherwise={<p className="small faint">{UNSENT}</p>} />
             </div>

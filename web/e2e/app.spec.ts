@@ -2841,7 +2841,7 @@ test('diff review: inline/side-by-side, file nav, line comments, outdated anchor
 
   const axe = await new AxeBuilder({ page }).include('[data-pane="diff"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
   expect(axe.violations).toEqual([]);
-  await diffPane.getByRole('button', { name: 'Edit', exact: true }).click();
+  await diffPane.getByRole('button', { name: /^Edit comment: / }).click();
   const edit = page.getByRole('dialog', { name: 'Edit review comment' });
   await edit.getByLabel('Review comment').fill('Rename this constant');
   await edit.getByRole('button', { name: 'Save comment' }).click();
@@ -3533,8 +3533,13 @@ test('scheduled tasks: create, turn off, edit and delete against the real daemon
   await details.getByRole('button', { name: 'Edit' }).click();
   await expect(page.getByLabel('Task name')).toHaveValue('Nightly check');
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  const ask = details.getByRole('group', { name: 'Confirm deleting the task' });
   await details.getByRole('button', { name: 'Delete task' }).click();
-  await details.getByRole('button', { name: 'Delete', exact: true }).click();
+  await ask.getByRole('button', { name: 'Keep' }).click();
+  await expect(ask).toHaveCount(0);
+  await expect(rows.filter({ hasText: 'Nightly check' })).toHaveCount(1);
+  await details.getByRole('button', { name: 'Delete task' }).click();
+  await ask.getByRole('button', { name: 'Delete', exact: true }).click();
   await expect(rows.filter({ hasText: 'Nightly check' })).toHaveCount(0);
 });
 

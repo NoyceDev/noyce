@@ -315,7 +315,7 @@ export function Running({ source, onOpenChat }: { source: Source; onOpenChat?: (
             ))}
           </div>
           <span className="op-toolbar-spacer" />
-          <button type="button" className="btn sm outline" onClick={() => setRefresh(n => n + 1)}><Icon name="refresh" size={14} />Refresh</button>
+          <button type="button" className="btn sm outline icon-only" aria-label="Refresh" title="Refresh" onClick={() => setRefresh(n => n + 1)}><Icon name="refresh" size={14} /></button>
         </header>
 
         {shown.length > 0 && (

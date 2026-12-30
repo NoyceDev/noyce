@@ -185,12 +185,12 @@ export function QueuedMessages({ source, chat, saved, lastYours, newest, bubble,
               {unsure(q) ? (
                 <div className="queued-actions" role="group" aria-label="Unconfirmed message actions">
                   <button type="button" className="btn ghost sm" disabled={queueBusy} onClick={() => run('requeue_message', q.id)}>Send again</button>
-                  <button type="button" className="btn ghost sm" disabled={queueBusy} onClick={() => run('dismiss_message', q.id)}>Dismiss</button>
+                  <button type="button" className="icon-btn" aria-label={`Dismiss message: ${q.text.slice(0, 60)}`} title="Dismiss" disabled={queueBusy} onClick={() => run('dismiss_message', q.id)}><Icon name="close" size={15} /></button>
                 </div>
               ) : (
                 <div className="queued-actions" role="group" aria-label="Queued message actions">
-                  <button type="button" className="btn ghost sm" disabled={queueBusy} onClick={() => remove(q)}>Remove</button>
-                  <button type="button" className="btn ghost sm" disabled={queueBusy} onClick={() => setEditing(q.id)}>Edit</button>
+                  <button type="button" className="icon-btn danger" aria-label={`Remove message: ${q.text.slice(0, 60)}`} title="Remove" disabled={queueBusy} onClick={() => remove(q)}><Icon name="trash" size={15} /></button>
+                  <button type="button" className="icon-btn" aria-label={`Edit message: ${q.text.slice(0, 60)}`} title="Edit" disabled={queueBusy} onClick={() => setEditing(q.id)}><Icon name="pencil" size={15} /></button>
                   {offer === q.id
                     ? <button type="button" className="btn ghost sm" disabled={queueBusy} title="Stop the agent's current turn, then send this" onClick={() => run('send_now', q.id, { interrupt: true })}>Interrupt and send</button>
                     : <button type="button" className="btn ghost sm" disabled={queueBusy} title={sendNow.title} onClick={() => run('send_now', q.id, { now: true })}>{sendNow.label}</button>}

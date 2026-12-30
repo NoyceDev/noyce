@@ -196,7 +196,7 @@ export function drawRich(root: HTMLElement): () => void {
 
 /** A drawn diagram as a picture of its own, in the colours it has on screen: to zoom and to select from. */
 export function diagramPicture(el: HTMLElement): string | null {
-  const shown = el.querySelector('svg');
+  const shown = el.querySelector('.diagram-view svg');
   if (!shown) return null;
   const copy = shown.cloneNode(true) as SVGSVGElement;
   const style = getComputedStyle(shown);

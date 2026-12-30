@@ -1,6 +1,7 @@
 // The chat's note when an opted-in agent habit violation is detected after a turn.
 // The desktop evaluates turns deterministically in Rust; this only displays and dismisses notes.
 import { useCallback, useEffect, useState } from 'react';
+import { Icon } from './Icon';
 import { touches, useDataChanged } from '../data/changes';
 import type { Source } from '../data/source';
 
@@ -81,8 +82,8 @@ export function HabitNotice({ source, chatId }: { source: Source; chatId: string
       {notes.map((n) => (
         <div key={n.id} className="notice" role="status">
           <span className="grow">{n.message}</span>
-          <button type="button" className="btn" disabled={busyId === n.id} onClick={() => dismiss(n.id)}>
-            {busyId === n.id ? 'Dismissing...' : 'Dismiss'}
+          <button type="button" className="icon-btn" aria-label="Dismiss" title="Dismiss" disabled={busyId === n.id} onClick={() => dismiss(n.id)}>
+            <Icon name="close" size={15} />
           </button>
         </div>
       ))}

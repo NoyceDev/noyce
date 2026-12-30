@@ -4,7 +4,7 @@ import MarkdownIt from 'markdown-it';
 import { useMemo } from 'react';
 import { highlightLines, isCode } from './highlight';
 import { type LoadPicture, MarkdownHtml, picturesAsLinks } from './MarkdownHtml';
-import { richMarkdown } from './rich-markdown';
+import { SNIPPET_COPY, richMarkdown } from './rich-markdown';
 
 const md = new MarkdownIt({
   html: false,
@@ -37,7 +37,7 @@ md.renderer.rules.code_inline = (tokens, index, options, env, renderer) => {
 for (const rule of ['fence', 'code_block'] as const) {
   const render = md.renderer.rules[rule];
   md.renderer.rules[rule] = (tokens, index, options, env, renderer) =>
-    '<div class="reply-snippet"><div class="snippet-bar"><button type="button" class="btn snippet-copy" aria-label="Copy snippet">Copy</button></div>' +
+    '<div class="reply-snippet"><div class="snippet-bar">' + SNIPPET_COPY + '</div>' +
     render(tokens, index, options, env, renderer).replace(/^<pre(?=[ >])/, '<pre tabindex="0"') + '</div>';
 }
 

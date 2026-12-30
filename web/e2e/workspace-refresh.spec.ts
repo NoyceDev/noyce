@@ -392,7 +392,7 @@ test('queued prompts use the delivery queue and cancellation leaves no duplicate
   await page.clock.fastForward(6000);
   await expect(item).toContainText('queued follow-up');
   await item.hover();
-  await item.getByRole('button', { name: 'Remove', exact: true }).click();
+  await item.getByRole('button', { name: 'Remove message: queued follow-up', exact: true }).click();
   await expect(item).toHaveCount(0);
   await expect(page.getByRole('region', { name: 'Conversation' })).not.toContainText('queued follow-up');
   expect(cancelled).toBe('delivery-id');

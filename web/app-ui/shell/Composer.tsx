@@ -1345,11 +1345,11 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
                 {current.windows.map((w, i) => <li key={i}><span className="grow">{w.label}</span><span>{w.leftPct == null ? 'No reading' : `${Math.round(w.leftPct)}% left`}</span>{(w.runsOutAt || w.resetsAt) && <span className="faint">{w.runsOutAt ? ` runs out ~${when(w.runsOutAt)}` : ` resets ${when(w.resetsAt)}`}</span>}</li>)}
               </ul>
             ) : <p className="faint">{noLimitsText(agentCard?.name || agent, runWhere)}</p>)}
-            <span className="row">
+            {(commandNotice.reopen || commandNotice.terminal) && <span className="row">
               {commandNotice.reopen && <button type="button" className="btn primary sm" disabled={reopening} onClick={() => reopen(commandNotice.reopen!)}>{reopening ? 'Reopening...' : 'Reopen in terminal'}</button>}
               {commandNotice.terminal && <button type="button" className="btn sm" onClick={() => onOpenTerminal?.()}>Open in terminal</button>}
-              <button type="button" className="btn ghost sm" onClick={() => setCommandNotice(null)}>Dismiss</button>
-            </span>
+            </span>}
+            <button type="button" className="icon-btn" aria-label="Dismiss" title="Dismiss" onClick={() => setCommandNotice(null)}><Icon name="close" size={15} /></button>
           </div>
         )}
         {sending && uploading && <div className="composer-upload-status"><span role="status">{!connected ? 'Reconnecting before upload...' : reading?.text ?? 'Uploading files...'}</span>{reading?.skip && <button type="button" className="btn sm" title="The agent can start now. It is told that Noyce is still reading this file." onClick={reading.skip}>Send now</button>}<button type="button" className="btn sm" aria-label="Cancel upload" onClick={() => abortRef.current?.abort()}>Cancel</button></div>}
@@ -1492,7 +1492,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             <p className="faint small">A chat keeps the profile it starts with, also when it resumes. To use another account, start a new chat.</p>
             {selectedProfile && <div className="profile-current">
               <span className="faint small ellipsis" title={selectedProfile.config_root}>{selectedProfile.config_root}</span>
-              <button type="button" className="btn sm outline" disabled={removingProfile !== ''} onClick={() => setAskRemove(selectedProfile)}>{removingProfile === selectedProfile.id ? 'Removing...' : 'Remove'}</button>
+              <button type="button" className="icon-btn danger" aria-label={`Remove the profile ${selectedProfile.label}`} title="Remove" disabled={removingProfile !== ''} onClick={() => setAskRemove(selectedProfile)}><Icon name="trash" size={15} /></button>
             </div>}
             <div className="profile-new" role="group" aria-label="Add a profile">
               <div className="profile-new-head">Add a profile</div>
