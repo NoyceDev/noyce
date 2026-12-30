@@ -94,8 +94,46 @@ test('any accent keeps the dark theme black, with panels that step up in order',
   }
 });
 
+// Every colour of the default look that is lime or moss, on the element that wears it (#984).
+test('an accent takes over every lime and moss colour, and each still reads', () => {
+  for (const side of ['dark', 'light']) for (const high of [false, true]) for (const accent of ['#8b5cf6', '#ff0000', '#103c46', '#ffffff', '#000000', '#facc15']) {
+    const at = `${side}${high ? ' high contrast' : ''} ${accent}`;
+    const own = { ...theme.NOYCE_COLORS[side], ...(high ? { panel: side === 'dark' ? '#000000' : '#ffffff', 'code-bg': side === 'dark' ? '#161616' : '#f0f0f0' } : {}) };
+    const colors = theme.lookColors({ accent }, side, high);
+    const c = { ...own, ...colors };
+    assert.equal(colors.live, c.accent, `${at}: working dots`);
+    assert.equal(colors['brand-mark'], c.accent, `${at}: the mark`);
+    const knob = side === 'dark' ? '#f5eee5' : '#ffffff';
+    assert.ok(contrast(colors.secondary, knob) >= 3, `${at}: the knob on a switch is ${contrast(colors.secondary, knob).toFixed(2)}`);
+    assert.ok(contrast(colors.secondary, c.panel) >= 3, `${at}: a switch on the panel is ${contrast(colors.secondary, c.panel).toFixed(2)}`);
+    assert.ok(contrast(colors.code, c['code-bg']) >= (high ? 7 : 4.5), `${at}: code is ${contrast(colors.code, c['code-bg']).toFixed(2)}`);
+  }
+});
+
+test('a preset with an accent takes the lime away too, and keeps the colours it names', () => {
+  const preset = { key: 'dusk/dusk', label: 'Dusk', dark: { accent: '#7aa2f7', code: '#f7b37a' } };
+  const c = theme.lookColors({ preset }, 'dark');
+  assert.equal(c.live, '#7aa2f7');
+  assert.equal(c['brand-mark'], '#7aa2f7');
+  assert.equal(c.code, '#f7b37a');
+  assert.ok(c.secondary && c.selected, 'switches and selected rows');
+  const own = theme.lookColors({ preset, accent: '#ff5555' }, 'dark');
+  assert.equal(own.live, own.accent, 'an accent of the person wins over the preset');
+  assert.deepEqual(theme.lookColors({ preset: { ...preset, dark: { canvas: '#0b0e14' } } }, 'dark'), { canvas: '#0b0e14' }, 'no accent, no change');
+});
+
+test('Send and the search marks follow the accent, and a reset brings the lime back', () => {
+  for (const selector of [':root', ":root[data-theme='light']"]) assert.doesNotMatch(css.slice(css.indexOf(`\n${selector} {`)).match(/\{([^}]*)\}/)[1], /--(on-)?action: #/);
+  assert.match(css, /--action: var\(--accent\);\s*--on-action: var\(--on-accent\);/);
+  root.dataset.theme = 'dark';
+  theme.applyLook('dark', { accent: '#8b5cf6' });
+  assert.ok(props.get('--live') && props.get('--secondary'));
+  theme.applyLook('dark', {});
+  assert.deepEqual([...props.keys()], []);
+});
+
 test('an accent in Light keeps its surfaces, and reads on the background too', () => {
-  assert.deepEqual(theme.lookColors({ accent: '#2563eb' }, 'light'), { accent: '#235ddd', canvas: '#e6e8ea', panel: '#f7f8fa', raised: '#fcfdff', hover: '#e8eaee', 'code-bg': '#e7e9ed', line: '#d3d7dd', 'line-strong': '#c0c5cd', 'on-accent': '#ffffff', 'accent-tint': '#e2e9f7', selected: '#e2e9f7' });
+  assert.deepEqual(theme.lookColors({ accent: '#2563eb' }, 'light'), { accent: '#235ddd', canvas: '#e6e8ea', panel: '#f7f8fa', raised: '#fcfdff', hover: '#e8eaee', 'code-bg': '#e7e9ed', line: '#d3d7dd', 'line-strong': '#c0c5cd', 'on-accent': '#ffffff', 'accent-tint': '#e2e9f7', selected: '#e2e9f7', live: '#235ddd', 'brand-mark': '#235ddd', secondary: '#235ddd', code: '#235ddd' });
 });
 
 test('any background and foreground stay readable, on every surface', () => {

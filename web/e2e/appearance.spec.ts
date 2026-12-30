@@ -45,6 +45,30 @@ test('Light and Dark take their own colours, which survive a restart and can be 
   await expect(page.getByRole('button', { name: 'Reset the Dark theme colors' })).toHaveCount(0);
 });
 
+// #984: these kept Noyce's lime and moss under any other accent.
+test('an accent reaches switches, Send, code, working dots and the mark', async ({ page, openApp }) => {
+  await openApp('#settings');
+  await openAppearance(page);
+  const worn = () => page.evaluate(() => {
+    const probe = document.createElement('div');
+    probe.innerHTML = '<button class="switch" aria-checked="true"></button><button class="send"></button><span class="dot running"></span><code>x</code>';
+    document.body.append(probe);
+    const style = (selector: string) => getComputedStyle(probe.querySelector(selector)!);
+    const out = { switch: style('.switch').backgroundColor, send: style('.send').backgroundColor, dot: style('.dot').backgroundColor, code: style('code').color, mark: getComputedStyle(document.documentElement).getPropertyValue('--brand-mark').trim().toLowerCase() };
+    probe.remove();
+    return out;
+  });
+  const lime = await worn();
+  expect(lime).toMatchObject({ send: 'rgb(201, 242, 75)', switch: 'rgb(85, 114, 15)', mark: '#c9f24b' });
+  await page.getByLabel('Dark theme accent, hex value').fill('8B5CF6');
+  await expect.poll(() => token(page, '--accent')).not.toBe('#c9f24b');
+  const own = await worn();
+  for (const [part, color] of Object.entries(own)) expect(color, part).not.toBe(lime[part as keyof typeof lime]);
+  expect(own.dot).toBe(own.send);
+  await page.getByRole('button', { name: 'Reset the Dark theme colors' }).click();
+  await expect.poll(worn).toEqual(lime);
+});
+
 test('half a colour changes nothing, and the font size reaches the page', async ({ page, openApp }) => {
   await openApp('#settings');
   await openAppearance(page);

@@ -225,11 +225,12 @@ const TINTS: Record<Side, Record<string, [Rgb, number]>> = {
  * The colour tokens a look changes. Nothing chosen can make the app unreadable: a background is
  * moved toward black (Dark) or white (Light) until warnings and quiet text read on it, text and the
  * accent are moved the other way until they do, text on an accent fill is whichever of black or
- * white reads better, and the selected-row tint stays faint. High contrast takes only the accent.
+ * white reads better, and the selected-row tint stays faint. An accent, the person's or the preset's,
+ * also colours what is lime or moss in Noyce's own look. High contrast takes only the accent.
  */
 export function lookColors(look: Look, side: Side, high = false): Record<string, string> {
   const toward = side === "dark" ? WHITE : BLACK;
-  const own = high ? { ...NOYCE_COLORS[side], panel: side === "dark" ? "#000000" : "#ffffff", faint: side === "dark" ? "#cccccc" : "#303030" } : NOYCE_COLORS[side];
+  const own = high ? { ...NOYCE_COLORS[side], panel: side === "dark" ? "#000000" : "#ffffff", faint: side === "dark" ? "#cccccc" : "#303030", "code-bg": side === "dark" ? "#161616" : "#f0f0f0" } : NOYCE_COLORS[side];
   const out: Record<string, string> = high ? {} : { ...look.preset?.[side] };
   const at = (token: string) => toRgb(out[token] ?? own[token]);
   if (!high && look.background) {
@@ -261,13 +262,24 @@ export function lookColors(look: Look, side: Side, high = false): Record<string,
     const accent = readable(look.accent ? toRgb(look.accent) : at("accent"), ground, high ? 7 : 4.5, toward);
     out.accent = toHex(accent);
     out["on-accent"] = contrastRatio(BLACK, accent) >= contrastRatio(WHITE, accent) ? "#000000" : "#ffffff";
-    if (look.accent) {
+  }
+  const preset = high ? undefined : look.preset?.[side];
+  if (look.accent || preset?.accent) {
+    const accent = at("accent");
+    if (look.accent || look.background || !preset?.selected) {
       // The tint behind selected rows: as much accent as the faintest text on it allows.
+      const panel = at("panel");
       let t = side === "dark" ? 0.14 : 0.1;
       while (t > 0.02 && contrastRatio(at("faint"), mix(panel, accent, t)) < 4.6) t -= 0.01;
       out["accent-tint"] = toHex(mix(panel, accent, t));
       if (!high) out.selected = out["accent-tint"];
     }
+    out.live = toHex(accent);
+    if (look.accent || !preset?.["brand-mark"]) out["brand-mark"] = toHex(accent);
+    // A switch that is on: a deeper accent in Dark, so it is not taken for the action, and its pale knob shows on it.
+    out.secondary = toHex(side === "dark" ? readable(mix(accent, BLACK, 0.5), at("raised"), 3, WHITE) : readable(accent, WHITE, 3, BLACK));
+    // Code keeps a colour the preset gives it: a preset may set it apart from its accent.
+    if (!preset?.code) out.code = toHex(readable(side === "dark" ? mix(accent, at("text"), 0.45) : accent, at("code-bg"), high ? 7 : 4.5, toward));
   }
   return out;
 }
@@ -280,7 +292,7 @@ export function paintLook() {
   const high = root.dataset.contrast === "high";
   const look = readLook(side);
   const colors = lookColors(look, side, high);
-  for (const token of [...PLUGIN_THEME_TOKENS, "accent-tint"]) root.style.removeProperty(`--${token}`);
+  for (const token of [...PLUGIN_THEME_TOKENS, "accent-tint", "live", "secondary"]) root.style.removeProperty(`--${token}`);
   for (const [token, value] of Object.entries(colors)) root.style.setProperty(`--${token}`, value);
   if (look.preset && !high) root.dataset.pluginTheme = look.preset.key;
   else delete root.dataset.pluginTheme;
