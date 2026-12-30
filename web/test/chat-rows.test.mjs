@@ -23,6 +23,13 @@ test('a chat row names its project, falling back to the folder for older desktop
   assert.equal(chatFromRow(row).project, 'No project');
 });
 
+test('a chat row and its subagents say when they began, not only when they last did something', () => {
+  const row = { id: 'claude-code:1', agent: 'claude-code', title: 'Fix it', started_at: '2026-11-29T09:00:00Z', last_event_at: '2026-11-29T10:00:00Z' };
+  const chat = chatFromRow({ ...row, subagents: [{ ...row, id: 'claude-code:2', started_at: '2026-11-29T09:47:00Z' }] });
+  assert.deepEqual([chat.startedAt, chat.subagents[0].startedAt], ['2026-11-29T09:00:00Z', '2026-11-29T09:47:00Z']);
+  assert.equal('startedAt' in chatFromRow({ ...row, started_at: undefined }), false);
+});
+
 test('a chat row carries whether Noyce can send to it and where it runs', () => {
   const row = { id: 'codex:1', agent: 'codex', title: 'x' };
   assert.equal(chatFromRow({ ...row, managed: false, surface_label: 'Codex desktop app' }).managed, false);

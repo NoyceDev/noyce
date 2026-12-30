@@ -228,6 +228,7 @@ export type RawSession = {
   can_background?: boolean;
   delivery_capability?: { queued_count?: number };
   last_event_at?: string;
+  started_at?: string;
   total_cost_usd?: number;
   priced_turns?: number;
   unpriced_turns?: number;
@@ -309,6 +310,7 @@ export function chatFromRow(raw: RawSession): Chat {
     workspace: raw.repo_path || undefined,
     state: state(raw),
     lastAt: raw.last_event_at || '',
+    ...(raw.started_at && { startedAt: raw.started_at }),
     subagents: (raw.subagents || []).map((child) => ({
       ...chatFromRow({ ...child, parent_session_id: raw.id, agent: child.agent || raw.agent, project_name: project, project_id: raw.project_id, repo_path: raw.repo_path || child.repo_path }),
       parent: { id: raw.id, title },

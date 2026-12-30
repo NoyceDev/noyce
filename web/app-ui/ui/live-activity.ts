@@ -41,6 +41,20 @@ export function liveActivityPillLabel(subagentCount: number, taskCount: number):
   return `${subPart || taskPart} running`;
 }
 
+/**
+ * When something that has run for `seconds` began. An answer that took long to arrive makes the start
+ * look later than it was, so the earliest one stands; fewer seconds than before mean a new run.
+ */
+export function beganAt(was: number | null, wasSeconds: number | null, seconds: number, now: number): number {
+  const start = now - seconds * 1000;
+  return was === null || wasSeconds === null || seconds < wasSeconds ? start : Math.min(was, start);
+}
+
+/** Milliseconds until the time since `start` shows another second. */
+export function untilNextSecond(start: number, now: number): number {
+  return 1000 - ((((now - start) % 1000) + 1000) % 1000);
+}
+
 /** Formats elapsed seconds compactly for the live activity modal, omitting unknown values. */
 export function formatElapsedSeconds(seconds: number | null | undefined): string {
   if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return '';

@@ -9,7 +9,6 @@ import { usePopoverFocus } from './popover-focus';
 import {
   activeSubagentsForChat,
   activeTasksForChat,
-  formatElapsedSeconds,
   liveActivityPillLabel,
   type LiveTask,
 } from './live-activity';
@@ -158,8 +157,6 @@ export function LiveActivityPill({
                   <div className="live-activity-list">
                     {activeSubagents.map((sub) => {
                       const stateText = sub.state === 'running' ? 'working' : sub.state === 'waiting' ? 'waiting' : 'starting';
-                      const lastMs = sub.lastAt ? Date.parse(sub.lastAt) : NaN;
-                      const elapsed = Number.isFinite(lastMs) ? formatElapsedSeconds(Math.max(0, (now - lastMs) / 1000)) : '';
                       return (
                         <button
                           key={sub.id}
@@ -170,7 +167,7 @@ export function LiveActivityPill({
                           <span className={`dot ${dotState(sub, now)}`} aria-hidden="true" />
                           <span className="live-activity-name ellipsis">{sub.title}</span>
                           <span className="live-activity-meta">{stateText}</span>
-                          {elapsed && <span className="live-activity-time">{elapsed}</span>}
+                          {sub.startedAt && <span className="live-activity-time"><Elapsed since={sub.startedAt} live /></span>}
                           <Icon name="forward" size={14} />
                         </button>
                       );

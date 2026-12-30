@@ -71,6 +71,8 @@ export interface Chat {
   workspace?: string;
   state: ChatState;
   lastAt: string;
+  /** When it began. */
+  startedAt?: string;
   subagents: Chat[];
   parentSessionId?: string;
   parent?: { id: string; title: string };

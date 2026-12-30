@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  beganAt,
+  untilNextSecond,
   activeSubagentsForChat,
   activeTasksForChat,
   formatElapsedSeconds,
@@ -49,4 +51,26 @@ test('formatElapsedSeconds formats seconds compactly and omits null/negative', (
   assert.equal(formatElapsedSeconds(9), '9s');
   assert.equal(formatElapsedSeconds(75), '1m 15s');
   assert.equal(formatElapsedSeconds(3665), '1h 1m');
+});
+
+test('a late answer never makes the time jump: the earliest start is the true one', () => {
+  const now = 1_000_000;
+  let start = beganAt(null, null, 60, now);
+  assert.equal(start, now - 60_000);
+  // Five seconds later the answer says 65, and arrives four seconds late.
+  start = beganAt(start, 60, 65, now + 9_000);
+  assert.equal(start, now - 60_000);
+  // The first answer was the late one: the next one corrects it, forwards only.
+  start = beganAt(now - 50_000, 50, 65, now + 5_000);
+  assert.equal(start, now - 60_000);
+  // Less time than before is another run under the same name.
+  assert.equal(beganAt(now - 60_000, 60, 2, now + 5_000), now + 3_000);
+});
+
+test('the time is drawn again right when its second changes', () => {
+  assert.equal(untilNextSecond(0, 61_250), 750);
+  assert.equal(untilNextSecond(0, 61_999), 1);
+  assert.equal(untilNextSecond(0, 62_000), 1000);
+  // A start in the future (another clock) still counts on.
+  assert.ok(untilNextSecond(5_000, 1_250) > 0);
 });
