@@ -92,6 +92,8 @@ pub struct Setup {
     pub signed_in: bool,
     /// Use this desktop from your phone (Remote) is on, or an older pairing is saved.
     pub remote: bool,
+    /// Somebody has access to a chat, or an invitation to one.
+    pub guests: bool,
     /// Publish usage to your account is on.
     pub desktop_summary: bool,
     /// Back up usage history is on.
@@ -156,6 +158,9 @@ pub fn read_setup(home: &Path, db: Option<&Database>) -> Setup {
         price_list: db.map_or_else(crate::prices::allowed, crate::prices::enabled),
         signed_in,
         remote: (signed_in && account_access) || home.join("remote-device.json").exists(),
+        guests: db
+            .and_then(|db| db.guests().ok())
+            .is_some_and(|guests| guests.iter().any(crate::guest_link::open_until)),
         desktop_summary: signed_in && toggles.account_sync_enabled,
         usage_backup: signed_in && toggles.usage_history_sync_enabled,
         sign_in_sync: signed_in && crate::credential_sync::enabled_in(home),
@@ -328,8 +333,8 @@ pub fn destinations(endpoints: &Endpoints, setup: &Setup) -> Vec<Destination> {
         entry(
             "Remote relay",
             &[&host(&endpoints.relay)],
-            "End-to-end encrypted traffic with your phone or browser, and between your computers: Jake's steps, files, unfinished work and how much each used.",
-            Use::from(setup.remote),
+            "End-to-end encrypted traffic with your phone or browser, and between your computers: Jake's steps, files, unfinished work and how much each used. Also with a guest you let see a chat: only that chat.",
+            Use::from(setup.remote || setup.guests),
         ),
         entry(
             "Notification service",
@@ -561,6 +566,13 @@ mod tests {
         ] {
             assert_eq!(state(&off, name), Use::Off, "{name}");
         }
+        let guests = Setup {
+            guests: true,
+            ..Setup::default()
+        };
+        let guests = destinations(&endpoints(), &guests);
+        assert_eq!(state(&guests, "Remote relay"), Use::On);
+        assert_eq!(state(&guests, "Notification service"), Use::Off);
         // Contacted only when you connect an account, then to renew that sign-in.
         assert_eq!(state(&off, "Sign-in service"), Use::OnRequest);
         let connected = Setup {

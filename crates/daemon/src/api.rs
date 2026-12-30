@@ -783,6 +783,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/remote/status", get(remote_status_handler))
         .route("/api/v1/remote/revoke", post(remote_revoke_handler))
         .route(
+            "/api/v1/guests",
+            get(guests_get_handler).post(guests_post_handler),
+        )
+        .route(
             "/api/v1/remote/toggle",
             get(remote_toggle_get_handler).post(remote_toggle_post_handler),
         )
