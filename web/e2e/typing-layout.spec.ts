@@ -124,6 +124,15 @@ for (const { name, selector, open } of BOXES) {
     const place = (await box.boundingBox())!;
     await page.mouse.move(place.x + place.width / 2, place.y - 120);
     await page.waitForTimeout(1_000);
+    if (name === 'a chat whose agent works') {
+      // The first letter brings in Send now, which moves the buttons beside it and nothing else.
+      const conversation = await page.locator('.chat-scroll').boundingBox();
+      await page.keyboard.type('o');
+      await expect(page.getByRole('button', { name: 'Send now' })).toBeVisible();
+      await page.waitForTimeout(500);
+      expect(await box.boundingBox()).toEqual(place);
+      expect(await page.locator('.chat-scroll').boundingBox()).toEqual(conversation);
+    }
     for (const lines of [1, 3]) {
       if (lines === 3) { await page.keyboard.press('Shift+Enter'); await page.keyboard.type('second'); await page.keyboard.press('Shift+Enter'); await page.keyboard.type('third'); }
       await page.waitForTimeout(300);
