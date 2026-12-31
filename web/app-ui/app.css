@@ -5807,7 +5807,11 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
   }
 }
 /* The tab below says Tasks already. */
-@container tasks (max-width: 360px) { .tasks-page .op-toolbar > h1 { position: absolute; clip-path: inset(50%); } }
+@container tasks (max-width: 360px) {
+  .tasks-page .op-toolbar > h1 { position: absolute; clip-path: inset(50%); }
+  /* No title to stand beside: it ends the last row. */
+  .tasks-page .op-toolbar > .btn.icon-only { order: 0; }
+}
 
 /* Insights: 1:1 square heatmap cells + aligned 360px Limits column + framed provider cards */
 .insights-page .heat-cells { grid-auto-rows: 1fr; }
