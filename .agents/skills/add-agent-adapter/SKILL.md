@@ -33,6 +33,8 @@ Follow this procedure whenever adding support for a new AI coding agent or updat
    - Parse every file in `fixtures/<agent>/` and assert against a snapshot (`insta`).
    - Add tests for: (a) truncated trailing line, (b) corrupted middle line skipped cleanly, (c) duplicate lines producing identical `dedup_key`s, and (d) CRLF vs LF parity.
 
+5. **Say how its sign-in is found on a server:** set `ssh_sign_in` in `AGENT_CLIS` (`crates/core/src/agent_cli.rs`). Sign the agent in over SSH on a Linux machine, then ask it for its status with `systemd-run --user --pipe`: if only the SSH terminal finds the sign-in, use `SshSignIn::OnlyOverSsh`. `crates/cli/tests/server_sign_in.rs` starts every agent in the table this way.
+
 ## Verify against real logs
 
 After changing an adapter, ingest into a scratch database (`noyce --db <tmp>/state.db status`) and run `python scripts/verify-ingest.py <tmp>/state.db`. Every token class must print OK; investigate any MISMATCH or missing session before merging, then turn the case into a fixture test.
