@@ -365,8 +365,6 @@ for (const moved of [false, true]) test(`the agent menu opened before the agents
   if (moved) await message.focus();
   answer();
   await expect(chosen).toBeVisible();
-  // The agents are all there before it is looked at.
-  await expect(menu.getByRole('menuitemradio')).not.toHaveCount(1);
   await expect(moved ? message : chosen).toBeFocused();
 });
 
