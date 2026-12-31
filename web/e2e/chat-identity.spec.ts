@@ -192,8 +192,8 @@ for (const [how, first, then] of [['gets another id', false, true], ['goes by it
     await expect(box).toHaveCount(0);
     linked = then;
     // The list is read anew when the app starts; the draft was kept before that.
-    await page.reload();
-    await expect(page.getByRole('textbox', { name: 'Message' })).toBeVisible();
+    await Promise.all([page.waitForResponse(/\/api\/v1\/sessions\?/), page.reload()]);
+    await expect(page.locator('.app')).toBeVisible();
     await page.evaluate((id) => { location.hash = `#/chat/${encodeURIComponent(id)}`; }, chat.id);
     await expect(box).toHaveValue('my half-written reply');
     // Sent or emptied, it does not come back under the other id.
