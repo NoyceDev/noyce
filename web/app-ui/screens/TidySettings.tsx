@@ -21,12 +21,12 @@ export function TidySettings({ api }: { api: DesktopApi }) {
     api.get<Tidy>('settings/tidy').then(setValue).catch((e: Error) => setError(`These settings could not be read: ${reason(e, 'the computer did not answer')}.`));
   }, [api, setValue]);
   useEffect(load, [load]);
-  const save = (change: Partial<Tidy>) => {
+  const save = async (change: Partial<Tidy>) => {
     if (!value) return;
     const before = value;
     setError('');
     setValue({ ...value, ...change });
-    api.post<Tidy>('settings/tidy', { ...value, ...change }).then(setValue)
+    await api.post<Tidy>('settings/tidy', { ...value, ...change }).then(setValue)
       .catch((e: Error) => { setValue(before); setError(`Your change was not saved: ${reason(e, 'the computer did not answer')}. Try again.`); });
   };
   const waits = error ? <button type="button" className="btn outline" onClick={load}>Retry</button> : <SkInline w={44} />;

@@ -311,7 +311,7 @@ async fn apart(file: &Path, within: &[String], piece: Piece<'_>) -> Result<Vec<u
         return extract(file, within, piece).map_err(|why| why.to_string());
     }
     let damaged = || Unreadable::Damaged.to_string();
-    let me = std::env::current_exe().map_err(|_| damaged())?;
+    let me = noyce_platform::executables::own_program().map_err(|error| error.to_string())?;
     let mut command = noyce_platform::executables::background_command(me);
     command.arg("read-document").arg(file);
     command.args(within.iter().map(|it| format!("--in={it}")));

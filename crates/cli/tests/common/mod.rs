@@ -7,7 +7,12 @@ use std::process::Command;
 /// folders point there, and no data-folder or agent-folder override from this shell is kept.
 /// The data folder is `<home>/.noyce` unless the test sets `NOYCE_HOME`.
 pub(crate) fn noyce(home: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_noyce"));
+    noyce_from(Path::new(env!("CARGO_BIN_EXE_noyce")), home)
+}
+
+/// [`noyce`], started from a copy of the binary at `program`.
+pub(crate) fn noyce_from(program: &Path, home: &Path) -> Command {
+    let mut command = Command::new(program);
     for var in [
         "NOYCE_HOME",
         "GNOMCODE_HOME",

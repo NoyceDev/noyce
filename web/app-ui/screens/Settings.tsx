@@ -142,8 +142,18 @@ export function Row({ title, desc, children }: { title: string; desc?: ReactNode
   );
 }
 
-export function Switch({ on, label, onChange, disabled }: { on: boolean; label: string; onChange: (on: boolean) => void; disabled?: boolean }) {
-  return <button type="button" role="switch" aria-checked={on} aria-label={label} className="switch" disabled={disabled} onClick={() => onChange(!on)}><span /></button>;
+export function Switch({ on, label, onChange, disabled }: { on: boolean; label: string; /** While what it answers is on its way, the switch shows what was pressed, whatever is read meanwhile. */ onChange: (on: boolean) => unknown; disabled?: boolean }) {
+  const [held, setHeld] = useState<{ on: boolean } | null>(null);
+  const shown = held?.on ?? on;
+  const press = () => {
+    const saves = onChange(!shown);
+    if (!(saves instanceof Promise)) return;
+    const mine = { on: !shown };
+    setHeld(mine);
+    const over = () => setHeld((now) => (now === mine ? null : now));
+    saves.then(over, over);
+  };
+  return <button type="button" role="switch" aria-checked={shown} aria-label={label} className="switch" disabled={disabled} onClick={press}><span /></button>;
 }
 
 export function Segmented<T extends string>({ value, options, label, onChange, disabled }: { value: T; options: readonly (readonly [T, string, string?])[]; label: string; onChange: (v: T) => void; disabled?: boolean }) {
@@ -293,21 +303,21 @@ function useSetting<T>(api: DesktopApi | null, path: string) {
     const next = await api.get<T>(path);
     if (ticket === latest.current) setValue(next);
   }, [api, path, setValue]);
-  const load = useCallback(() => {
+  const load = useCallback(async () => {
     if (!api) return;
     setError(''); setLoadReason('');
-    fetchValue().catch((e: unknown) => {
+    await fetchValue().catch((e: unknown) => {
       const why = e instanceof Error && e.message ? e.message : 'the desktop did not answer';
       setLoadReason(why);
       setError(`Could not load this setting: ${why}.`);
     });
   }, [api, fetchValue]);
-  useEffect(load, [load]);
+  useEffect(() => { void load(); }, [load]);
   const save = async (fn: () => Promise<unknown>) => {
     setError('');
     try {
       await fn();
-      load();
+      await load();
       setSaved(true);
       window.clearTimeout(savedTimer.current);
       savedTimer.current = window.setTimeout(() => setSaved(false), 2000);
@@ -318,7 +328,18 @@ function useSetting<T>(api: DesktopApi | null, path: string) {
       fetchValue().catch(() => undefined);
     }
   };
-  return { value, setValue, error, loadReason, saved, save, reload: load };
+  // These settings are saved as a whole: each change builds on the one before it, also when that
+  // one is still being saved. A read from before it no longer counts.
+  const newest = useRef(value);
+  newest.current = value;
+  const change = (patch: Partial<T>) => {
+    latest.current++;
+    const next = { ...newest.current, ...patch } as T;
+    newest.current = next;
+    setValue(next);
+    return save(() => api!.post(path, next));
+  };
+  return { value, setValue, error, loadReason, saved, save, change, reload: load };
 }
 
 export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onOpenInsights, onOpenJake, onSwitchComputer }: { source: Source; onClose: () => void; initial?: Section; onLaunched?: (id: string) => void; onOpenJira?: () => void; onOpenInsights?: () => void; onOpenJake?: () => void; onSwitchComputer?: (id: string) => void }) {
@@ -653,7 +674,7 @@ function General({ api }: { api: DesktopApi }) {
         </Row>
         <Row title="Warn 30 minutes before" desc="Once per limit window, on desktop and phone.">
           {notify.value ? (
-            <Switch label="Warn 30 minutes before a limit runs out" on={Boolean(notify.value.limit_running_out)} onChange={(on) => notify.save(() => api.post('settings/notifications', { ...notify.value, limit_running_out: on }))} />
+            <Switch label="Warn 30 minutes before a limit runs out" on={Boolean(notify.value.limit_running_out)} onChange={(on) => notify.change({ limit_running_out: on })} />
           ) : notify.error ? (
             <button type="button" className="btn outline" onClick={notify.reload}>Retry</button>
           ) : <SkInline w={44} />}
@@ -703,7 +724,7 @@ function General({ api }: { api: DesktopApi }) {
               <Switch
                 label="Auto-hibernate idle sessions"
                 on={Boolean(hibernation.value.enabled)}
-                onChange={(enabled) => hibernation.save(() => api.post('settings/hibernation', { ...hibernation.value, enabled }))}
+                onChange={(enabled) => hibernation.change({ enabled })}
               />
             ) : hibernation.error ? (
               <button type="button" className="btn outline" onClick={hibernation.reload}>Retry</button>
@@ -715,7 +736,7 @@ function General({ api }: { api: DesktopApi }) {
               value={String(hibernation.value?.idle_minutes ?? 30)}
               disabled={hibernation.value ? !hibernation.value.enabled : false}
               options={hibernationOptions(hibernation.value?.idle_minutes ?? 30)}
-              onChange={(v) => hibernation.save(() => api.post('settings/hibernation', { enabled: hibernation.value?.enabled ?? true, idle_minutes: Number(v) }))}
+              onChange={(v) => hibernation.change({ idle_minutes: Number(v) })}
             />
           </Row>
           {hibernation.error && <p className="error small" role="alert">{hibernation.error}</p>}
@@ -804,7 +825,7 @@ function Agents({ api }: { api: DesktopApi }) {
                 {limitsError && limitsBusy === '' && src && <span className="desc-line error" role="alert">{limitsError}</span>}
               </>}>
                 {state && <span className={`status ${state.tone}`}>{state.text}</span>}
-                {src && <Switch label={`Exact ${src.name} limits`} on={src.enabled} disabled={limitsBusy !== ''} onChange={(on) => void setExact(src.id, on)} />}
+                {src && <Switch label={`Exact ${src.name} limits`} on={src.enabled} disabled={limitsBusy !== ''} onChange={(on) => setExact(src.id, on)} />}
               </Row>
             );
           })()}
@@ -821,32 +842,32 @@ function Agents({ api }: { api: DesktopApi }) {
       )}
       <Group>
         <Row title="Give agents Noyce tools" desc="Agents started from Noyce can check limits, propose a handoff and use the browser pane. Their own settings files are not changed.">
-          <Switch label="Give agents Noyce tools" disabled={features.value === null} on={features.value?.agent_tools_enabled !== false} onChange={(on) => features.save(() => api.post('settings/features', { ...features.value, agent_tools_enabled: on }))} />
+          <Switch label="Give agents Noyce tools" disabled={features.value === null} on={features.value?.agent_tools_enabled !== false} onChange={(on) => features.change({ agent_tools_enabled: on })} />
         </Row>
         <Row title="Let agents use the web" desc={<>
           <span className="desc-line">Agents started from Noyce can search the web and read web pages, in chats and in scheduled tasks.</span>
           <span className="desc-line">Turning this off works for Claude Code and Codex, and keeps the browser pane to pages on this computer. Antigravity can always search, and OpenCode and terminal agents follow their own settings.</span>
         </>}>
-          <Switch label="Let agents use the web" disabled={features.value === null} on={features.value?.agent_web_enabled !== false} onChange={(on) => features.save(() => api.post('settings/features', { ...features.value, agent_web_enabled: on }))} />
+          <Switch label="Let agents use the web" disabled={features.value === null} on={features.value?.agent_web_enabled !== false} onChange={(on) => features.change({ agent_web_enabled: on })} />
         </Row>
         <Row title="Suggested messages" desc={<>
           <span className="desc-line">When Claude Code finishes, the next message it suggests shows in grey in the empty message box. Press Tab to edit it, or Escape to hide it. It is never sent by itself.</span>
           <span className="desc-line">Claude Code writes each suggestion with a short extra request of its own, which counts toward your plan's usage or API cost, also when you are close to a limit. Turning this off stops those requests in chats started from Noyce.</span>
           <span className="desc-line">Applies when a chat starts or resumes. If you turned suggestions off in Claude Code, they stay off. Chats on SSH machines do not show them, and Codex and Antigravity do not suggest messages.</span>
         </>}>
-          <Switch label="Suggested messages" disabled={features.value === null} on={features.value?.suggested_messages_enabled !== false} onChange={(on) => features.save(() => api.post('settings/features', { ...features.value, suggested_messages_enabled: on }))} />
+          <Switch label="Suggested messages" disabled={features.value === null} on={features.value?.suggested_messages_enabled !== false} onChange={(on) => features.change({ suggested_messages_enabled: on })} />
         </Row>
         <Row title="Let agents control the browser pane" desc={<>
           <span className="desc-line">Agents can click, type and scroll in the browser pane of their own chat, for example to test a web app. You see every action and can stop it.</span>
           <span className="desc-line">Agents can act in any account signed in to that browser, and a page can contain text meant to mislead them. They never type into payment, bank or verification-code fields, and what they type is never shown.</span>
         </>}>
-          <Switch label="Let agents control the browser pane" disabled={features.value === null} on={features.value?.agent_browser_control_enabled !== false} onChange={(on) => features.save(() => api.post('settings/features', { ...features.value, agent_browser_control_enabled: on }))} />
+          <Switch label="Let agents control the browser pane" disabled={features.value === null} on={features.value?.agent_browser_control_enabled !== false} onChange={(on) => features.change({ agent_browser_control_enabled: on })} />
         </Row>
         <Row title="Let agents control devices" desc={<>
           <span className="desc-line">Agents can tap, type, swipe, install and launch your target app on the Android device or iOS Simulator bound to their chat.</span>
           <span className="desc-line">Turning this off keeps read-only tools (list, screenshot, UI tree and logs) available.</span>
         </>}>
-          <Switch label="Let agents control devices" disabled={features.value === null} on={features.value?.agent_device_control_enabled !== false} onChange={(on) => features.save(() => api.post('settings/features', { ...features.value, agent_device_control_enabled: on }))} />
+          <Switch label="Let agents control devices" disabled={features.value === null} on={features.value?.agent_device_control_enabled !== false} onChange={(on) => features.change({ agent_device_control_enabled: on })} />
         </Row>
         {features.error && <p className="error">{features.error}</p>}
       </Group>
@@ -1084,12 +1105,12 @@ function Notifications({ source }: { source: Source }) {
   useEffect(load, [load]);
   // Opened before the desktop answered: it fills in when the link is there.
   useDataChanged(source, [], load);
-  const set = (patch: NotifySettings) => {
+  const set = async (patch: NotifySettings) => {
     if (!value) return;
     const previous = value;
     const next = { ...value, ...patch };
     setValue(next); setError('');
-    source.command({ type: 'notification_settings', settings: next }, 'notification_settings').then((r) => setValue((r.settings as NotifySettings) || next)).catch((e: Error) => {
+    await source.command({ type: 'notification_settings', settings: next }, 'notification_settings').then((r) => setValue((r.settings as NotifySettings) || next)).catch((e: Error) => {
       setValue(previous);
       const to = Object.values(patch)[0];
       setError(`Could not save: ${reason(e, 'the desktop did not answer')}.${typeof to === 'boolean' ? ` Still ${to ? 'off' : 'on'}.` : ''}`);
@@ -1299,7 +1320,7 @@ function Account({ api }: { api: DesktopApi }) {
   const [password, setPassword] = useState('');
   const [note, setNote] = useState('');
   useEffect(() => onDesktopAccountChanged(session.reload), [session.reload]);
-  const setFeature = (key: string, on: boolean) => features.save(() => api.post('settings/features', { ...features.value, [key]: on }));
+  const setFeature = (key: string, on: boolean) => features.change({ [key]: on });
   if (session.value === null) return <LoadingState loading={!session.error} error={session.loadReason} what="remote access settings" onRetry={session.reload} skeleton={<SkSettings rows={2} />} />;
 
   const github = async () => {
@@ -2443,7 +2464,7 @@ function OfflineHistorySettings() {
         title="Save chats on this device"
         desc="So you can read them when your computer is off, and Noyce opens at once. Encrypted on this device."
       >
-        <Switch on={enabled} label="Save chats on this device" disabled={busy} onChange={(next) => void toggle(next)} />
+        <Switch on={enabled} label="Save chats on this device" disabled={busy} onChange={(next) => toggle(next)} />
       </Row>
       <Row
         title="Storage limit"

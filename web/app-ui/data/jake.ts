@@ -70,12 +70,69 @@ export const NOT_APPROVED = 'This device cannot read Jake by itself yet. When a 
 const WITH_ZONE = ['say', 'settings', 'state'];
 export const timeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 
+/** What he can be trusted to send by himself. */
+export const SENDS: [id: string, name: string][] = [
+  ['draft_pr_early', 'Open draft pull requests'], ['pr_ready', 'Open pull requests for review'], ['pr_comment', 'Comment on pull requests'], ['issue_comment', 'Comment on tickets'], ['event', 'Put things in my calendar'],
+];
+
+/**
+ * What this window just changed of his settings. He may live on another computer: the one that is
+ * asked then answers from its own copy, which hears of the change a little later. Until that copy
+ * says the same, what was pressed is what shows. By computer, then by setting.
+ */
+type Pressed = Map<string, { to: unknown; at: number }>;
+const pressed = new WeakMap<object, Map<string, Pressed>>();
+/** The copy may still say what was there before two quick presses, so it counts only after this. */
+const SETTLES = 5000;
+/** A change that is not in the copy by now was not made. */
+const GIVES_UP = 60_000;
+const TRUST = 'trusted.';
+
+function pressedOf(source: Source): Pressed {
+  const all = pressed.get(source) ?? new Map<string, Pressed>();
+  pressed.set(source, all);
+  const computer = source.connection?.desktopId ?? '';
+  const mine = all.get(computer) ?? new Map();
+  all.set(computer, mine);
+  return mine;
+}
+
+/** The settings a request changes. */
+function changes(op: string, more: Record<string, unknown>): [string, unknown][] {
+  if (op === 'settings') return Object.entries(more.settings as object);
+  if (op !== 'trust') return [];
+  const which = more.action === 'everything' ? SENDS.map(([id]) => id) : [String(more.action)];
+  return which.map((id) => [TRUST + id, more.on === true]);
+}
+
+/** An answer about him, with what was just pressed in it. */
+function asPressed<T>(source: Source, op: string, answer: T): T {
+  const mine = pressedOf(source);
+  const its = (answer as { settings?: Record<string, unknown> } | null)?.settings;
+  if (!mine.size || !its) return answer;
+  const settings = { ...its, ...(its.trusted ? { trusted: { ...its.trusted } } : {}) } as Record<string, unknown> & { trusted?: Record<string, unknown> };
+  for (const [key, { to, at }] of mine) {
+    const id = key.startsWith(TRUST) ? key.slice(TRUST.length) : null;
+    const says = id === null ? its[key] : Boolean((its.trusted as Record<string, unknown> | undefined)?.[id]);
+    const age = Date.now() - at;
+    if (age > GIVES_UP || (op === 'state' && age > SETTLES && JSON.stringify(says) === JSON.stringify(to))) { mine.delete(key); continue; }
+    if (id === null) settings[key] = to;
+    else if (settings.trusted && says !== to) { if (to) settings.trusted[id] = new Date(at).toISOString(); else delete settings.trusted[id]; }
+  }
+  return { ...answer, settings };
+}
+
 /** Asks Jake for something. Throws what the desktop said when it could not. */
 export async function askJake<T = JakeState>(source: Source, op: string, more: Record<string, unknown> = {}): Promise<T> {
+  const change = changes(op, more);
+  const at = Date.now();
+  const mine = pressedOf(source);
+  for (const [key, to] of change) mine.set(key, { to, at });
   try {
     const zone = WITH_ZONE.includes(op) && timeZone();
-    return await source.command({ type: 'jake', op, ...(zone && { zone }), ...more }, 'jake', op === 'approve' || op === 'connect' ? 120_000 : undefined) as unknown as T;
+    return asPressed(source, op, await source.command({ type: 'jake', op, ...(zone && { zone }), ...more }, 'jake', op === 'approve' || op === 'connect' ? 120_000 : undefined) as unknown as T);
   } catch (error) {
+    for (const [key] of change) if (mine.get(key)?.at === at) mine.delete(key);
     // What Noyce before 2.4.4 answers. The phone's own console is newer than the computer it shows.
     if (error instanceof Error && /unsupported remote command/i.test(error.message)) throw new Error('The Noyce on this computer is from before Jake. Update it there, then try again.');
     throw error;

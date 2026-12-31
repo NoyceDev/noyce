@@ -166,3 +166,108 @@ fn a_session_host_keeps_an_ssh_workspace_label_as_given() {
     drop(host);
     assert_eq!(record["repo_path"], label);
 }
+
+/// `noyce update` puts a new program in the place of the one a daemon runs from, and removes the
+/// old one. The daemon runs on until it is restarted, and still starts agents.
+#[tokio::test]
+async fn a_daemon_whose_program_was_replaced_starts_agents_and_again_as_the_new_one() {
+    let home = tempfile::tempdir().expect("home");
+    let repo = tempfile::tempdir().expect("repo");
+    let name = format!("noyce{}", std::env::consts::EXE_SUFFIX);
+    let program = home.path().join("bin").join(&name);
+    let old = home.path().join("bin").join("old").join(&name);
+    std::fs::create_dir_all(old.parent().expect("folder")).expect("folders");
+    let built = common::noyce(home.path()).get_program().to_owned();
+    std::fs::copy(&built, &program).expect("installed program");
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .expect("free port")
+        .port();
+    let daemon = Stop(
+        isolated(common::noyce_from(&program, home.path()).args([
+            "daemon",
+            "--headless",
+            "--port",
+            &port.to_string(),
+        ]))
+        .spawn()
+        .expect("daemon"),
+    );
+    let info_file = home.path().join(".noyce").join("daemon.json");
+    wait_for("daemon.json", || info_file.is_file());
+    let info: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&info_file).expect("info")).expect("info");
+
+    std::fs::rename(&program, &old).expect("move the running program away");
+    std::fs::copy(&built, &program).expect("new program");
+    // Windows keeps a program that runs.
+    let _ = std::fs::remove_file(&old);
+
+    let launched = reqwest::Client::new()
+        .post(format!("http://127.0.0.1:{port}/api/v1/sessions/launch"))
+        .bearer_auth(info["token"].as_str().expect("token"))
+        .json(&serde_json::json!({"agent": "terminal", "repo_path": repo.path()}))
+        .send()
+        .await
+        .expect("answer");
+    let ok = launched.status().is_success();
+    let said = launched.text().await.unwrap_or_default();
+    let session = serde_json::from_str::<serde_json::Value>(&said)
+        .ok()
+        .and_then(|it| it["session_id"].as_str().map(str::to_owned));
+    // It ends as `noyce update` asks, and only for its own program.
+    let ask = |port: u16, token: String, program: PathBuf| async move {
+        reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{port}/api/v1/update/restart"))
+            .bearer_auth(token)
+            .json(&serde_json::json!({ "program": program }))
+            .send()
+            .await
+            .expect("answer")
+            .status()
+    };
+    let read = || {
+        std::fs::read(&info_file)
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
+    };
+    let token = info["token"].as_str().expect("token").to_owned();
+    let other = ask(port, token.clone(), PathBuf::from(&built)).await;
+    let own = ask(port, token.clone(), program.clone()).await;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut again = None;
+    while again.is_none() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        again = read().filter(|it| it["token"] != token.as_str());
+    }
+    let record = |session: &str| {
+        std::fs::read(home.path().join(format!(".noyce/sessions/{session}.json")))
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
+    };
+    let lives = session
+        .as_deref()
+        .and_then(record)
+        .and_then(|it| it["host_pid"].as_u64())
+        .is_some_and(|pid| working_dir(u32::try_from(pid).expect("pid")).is_some());
+    let pid = again.as_ref().and_then(|it| it["pid"].as_u64());
+    if let Some(session) = &session {
+        let _ = isolated(common::noyce(home.path()).args(["stop", session])).status();
+    }
+    #[cfg(windows)]
+    if let Some(pid) = pid {
+        let _ = Command::new("taskkill")
+            .args(["/F", "/PID", &pid.to_string()])
+            .stdout(Stdio::null())
+            .status();
+    }
+    let first = u64::from(daemon.0.id());
+    drop(daemon);
+    assert!(ok && session.is_some(), "{said}");
+    assert_eq!(other.as_u16(), 409);
+    assert!(own.is_success(), "{own}");
+    assert!(again.is_some(), "it did not start again");
+    // Windows has no way to go on as the same process.
+    assert_eq!(pid == Some(first), cfg!(unix));
+    assert!(lives, "the agent ended with the restart");
+}

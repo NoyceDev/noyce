@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useKept } from '../data/kept';
 import type { Project, Source } from '../data/source';
-import { type PullRequest, type PullRequestPage, type State, type Whose, STATES, WHOSE, badges, isWhose, matching, numberOf, problems, projectsOf } from '../data/pull-requests';
+import { type PullRequest, type PullRequestPage, type State, type Whose, STATES, WHOSE, badges, closedProblems, isWhose, keepClosed, matching, numberOf, problems, projectsOf, stillClosed } from '../data/pull-requests';
 import { BrandIcon } from '../ui/BrandIcon';
 import { ago } from '../ui/format';
 import { Icon } from '../ui/Icon';
@@ -104,6 +104,7 @@ export function PullRequests({ source, onOpenChat, onOpenTab, onStart, onOpenSet
   const [query, setQuery] = useState('');
   const [count, setCount] = useState(SHOWN);
   const [asked, setAsked] = useState(0);
+  const [closed, setClosed] = useState(closedProblems);
   const refresh = useRef(false);
 
   useEffect(() => {
@@ -125,6 +126,7 @@ export function PullRequests({ source, onOpenChat, onOpenTab, onStart, onOpenSet
         const read = reply as unknown as PullRequestPage;
         setPage(read);
         setError('');
+        if (!read.reading) setClosed((was) => { const still = stillClosed(was, problems(read)); if (still.length === was.length) return was; keepClosed(still); return still; });
         if (read.reading) next = SOON;
         if (pressed) {
           const wait = Math.min(...read.hosts.map((host) => host.next_read_in));
@@ -147,13 +149,17 @@ export function PullRequests({ source, onOpenChat, onOpenTab, onStart, onOpenSet
   const projects = projectsOf(all);
   const found = matching(all, { project: projects.some((p) => p.id === project) ? project : '', state, query });
   const shown = found.filter((pr) => isWhose(pr, whose));
-  const missing = page ? problems(page) : [];
+  const wrong = page ? problems(page) : [];
   const filtered = whose !== 'all' || project !== '' || state !== '' || query.trim() !== '';
   const clear = () => { setWhose('all'); setProject(''); setState(''); setQuery(''); };
   const read = page?.hosts.map((host) => host.read_at).filter((at): at is string => !!at).sort()[0];
   // Before the first answer of any host, an empty list says nothing yet.
   const waiting = page === null || (page.reading && all.length === 0);
   const answered = page?.hosts.some((host) => host.read_at && !host.error);
+  // With nothing else to show, these lines are the page: they stay.
+  const closes = all.length > 0 || Boolean(answered);
+  const missing = closes ? wrong.filter((it) => !closed.includes(it.key)) : wrong;
+  const close = () => { const now = [...new Set([...closed, ...missing.map((it) => it.key)])]; keepClosed(now); setClosed(now); };
   const nothing: Parameters<typeof EmptyState>[0] | null = filtered && all.length > 0
     ? { title: 'No pull requests match', action: <button type="button" className="btn outline" onClick={clear}>Clear filters</button> }
     : answered ? { title: 'No open pull requests', reason: 'They show here when you, a chat or someone else opens one in your projects.' }
@@ -210,13 +216,15 @@ export function PullRequests({ source, onOpenChat, onOpenTab, onStart, onOpenSet
         ) : <LoadError what="your pull requests" reason={error} onRetry={again} />)}
 
         {missing.length > 0 && (
-          <ul className="pulls-missing" aria-label="Not shown">
+          <div className="pulls-missing"><ul aria-label="Not shown">
             {missing.map(({ key, text, settings }) => (
               <li key={key}><span>{text}</span>
                 {settings && <button type="button" className="btn sm outline" onClick={() => onOpenSettings(settings)}>{settings} settings</button>}
               </li>
             ))}
           </ul>
+            {closes && <button type="button" className="icon-btn" aria-label="Close these notices" title="Close. New ones still show." onClick={close}><Icon name="close" size={16} /></button>}
+          </div>
         )}
 
         <div className="op-scroll">

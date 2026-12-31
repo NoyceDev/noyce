@@ -128,7 +128,7 @@ export function McpServersSettings({ api, source }: { api: DesktopApi; source?: 
                 </details>
               </>}>
                 <div className="slack-actions">
-                  <Switch label={`Add ${s.name} to new chats`} on={s.enabled} disabled={busy === s.id} onChange={(on) => { void toggle(s, on); }} />
+                  <Switch label={`Add ${s.name} to new chats`} on={s.enabled} disabled={busy === s.id} onChange={(on) => toggle(s, on)} />
                   <button type="button" className="btn outline sm" disabled={tests[s.id]?.busy} onClick={() => { void runTest(s.id, { id: s.id }); }}>{tests[s.id]?.busy ? 'Testing...' : 'Test'}</button>
                   <button type="button" className="icon-btn" aria-label={`Edit ${s.name}`} title="Edit" onClick={() => { setDraft(draftFromServer(s)); clearDraftTest(); setNotice(''); setError(''); }}><Icon name="pencil" size={15} /></button>
                   <button type="button" className="icon-btn danger" aria-label={`Remove ${s.name}`} title="Remove" disabled={busy === s.id} onClick={() => setRemoving(s)}><Icon name="trash" size={15} /></button>

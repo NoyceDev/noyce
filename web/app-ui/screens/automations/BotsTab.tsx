@@ -167,7 +167,7 @@ export function BotsTab({ source, onShowRuns }: { source: Source; onShowRuns: ()
                 </p>
                 <p className="set-desc">{asksFirst(bot) ? 'Asks you first' : 'Runs right away for listed people'} · {PR_WORDS[bot.open_prs ?? 'when_asked']}</p>
               </div>
-              <Switch on={Boolean(bot.intake)} label={`${botName(bot)} on`} disabled={busy.busy(`toggle:${botId(bot)}`)} onChange={(on) => void toggle(bot, on)} />
+              <Switch on={Boolean(bot.intake)} label={`${botName(bot)} on`} disabled={busy.busy(`toggle:${botId(bot)}`)} onChange={(on) => toggle(bot, on)} />
               {api && <button type="button" className="icon-btn" aria-label={`Edit ${botName(bot)}`} title="Edit" onClick={() => setEditing(botId(bot))}><Icon name="pencil" size={15} /></button>}
             </div>
             {mine.length > 0 && (

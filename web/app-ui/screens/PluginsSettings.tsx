@@ -266,7 +266,7 @@ export function PluginsPanel({ source }: { source: Source }) {
             <span className="faint" style={{ display: 'block' }}>{p.source.label}</span>
           </>}>
             <div className="row" style={{ gap: 8 }}>
-              <Switch label={`Turn on ${p.name}`} on={p.enabled} disabled={busy} onChange={(on) => void toggle(p, on)} />
+              <Switch label={`Turn on ${p.name}`} on={p.enabled} disabled={busy} onChange={(on) => toggle(p, on)} />
               {p.can_update && <button type="button" className="btn outline" disabled={busy} onClick={() => void update(p)}>Update</button>}
               <button type="button" className="icon-btn danger" aria-label={`Remove ${p.name}`} title="Remove" disabled={busy} onClick={() => setRemoving(p)}><Icon name="trash" size={15} /></button>
             </div>

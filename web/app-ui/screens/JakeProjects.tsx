@@ -38,7 +38,7 @@ export function JakeProjects({ source }: { source: Source }) {
   return (
     <Group title="Projects ready">
       <Row title={`Copy recent projects to ${computer}`} desc={<>Up to 5, so Jake can start on them when he works there. Your own folders are not changed. <span role="status">{now}</span></>}>
-        <Switch label={`Copy recent projects to ${computer}`} on={on} disabled={busy} onChange={(yes) => void ask(yes ? 'on' : 'off')} />
+        <Switch label={`Copy recent projects to ${computer}`} on={on} disabled={busy} onChange={(yes) => ask(yes ? 'on' : 'off')} />
       </Row>
       {copies.length > 0 && (
         <Row title={`${count}, about ${bytes(ready.bytes)}`} desc={copies.map((it) => it.name).join(', ')}>

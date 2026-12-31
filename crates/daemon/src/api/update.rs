@@ -2,6 +2,49 @@
 
 use super::*;
 
+static RESTART: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// Resolves when a new version is in the place of this one: Noyce has to start again as that.
+pub async fn restart_asked() {
+    RESTART.notified().await;
+}
+
+/// Asks for the restart, once the answer to this request is out.
+fn restart_soon() {
+    tokio::spawn(async {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        RESTART.notify_one();
+    });
+}
+
+#[derive(Deserialize)]
+pub(super) struct RestartBody {
+    /// The program that was replaced.
+    program: std::path::PathBuf,
+}
+
+/// `noyce update` replaced a program. This Noyce starts again when it is the one it runs from.
+pub(super) async fn update_restart_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Json(body): Json<RestartBody>,
+) -> Result<axum::response::Response, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    let real = |path: std::path::PathBuf| std::fs::canonicalize(path).ok();
+    let own = noyce_platform::executables::own_program()
+        .ok()
+        .and_then(real);
+    if own.is_none() || own != real(body.program) {
+        return Ok((
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": "Another copy of Noyce runs here." })),
+        )
+            .into_response());
+    }
+    restart_soon();
+    Ok(Json(serde_json::json!({ "restarting": true })).into_response())
+}
+
 #[derive(Deserialize)]
 pub(super) struct UpdatePreferenceBody {
     enabled: bool,
@@ -91,7 +134,12 @@ pub(super) async fn update_run_handler(
 ) -> Result<axum::response::Response, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
     Ok(match crate::update::install::run_manager().await {
-        Ok(said) => Json(serde_json::json!({ "updated": said })).into_response(),
+        Ok((said, restarts)) => {
+            if restarts {
+                restart_soon();
+            }
+            Json(serde_json::json!({ "updated": said })).into_response()
+        }
         Err(message) => (
             StatusCode::CONFLICT,
             Json(serde_json::json!({ "error": message })),

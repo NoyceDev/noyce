@@ -20,3 +20,15 @@ test('a link without its end says so', async ({ page }) => {
   await page.goto(`/join#${LINK.slice(0, 60)}`);
   await expect(page.getByRole('heading', { name: 'This link is not complete' })).toBeVisible({ timeout: 40_000 });
 });
+
+for (const size of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+  test(`it has the whole screen, without the site's menu and footer over the chat, ${size.width}`, async ({ page }) => {
+    await page.setViewportSize(size);
+    await page.goto(`/join#${LINK}`);
+    await expect(page.getByLabel('Your name, so they know who asks')).toBeVisible({ timeout: 40_000 });
+    await expect(page.getByRole('link', { name: 'Changelog' })).toHaveCount(0);
+    await expect(page.getByRole('navigation')).toHaveCount(0);
+    // Where the title of the chat stands, nothing else is on top.
+    expect(await page.evaluate(() => Boolean(document.elementFromPoint(40, 20)?.closest('.join-page')))).toBe(true);
+  });
+}

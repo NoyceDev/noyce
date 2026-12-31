@@ -191,7 +191,7 @@ export function SignInSync({ source, host }: { source: Source; host?: string }) 
           title="Keep agent sign-ins the same on my machines"
           desc={<>Copies the sign-ins you pick to the machines you approve, so each agent stays signed in everywhere and a renewed sign-in reaches the others. Between computers and VMs that run Noyce, they travel through your account end-to-end encrypted: the account stores only ciphertext it cannot open. SSH machines and WSL distros get them from this computer. Turning this on is your request for Noyce to write those agents&apos; sign-in files here and on the machines you turn on; the first file it replaces is kept beside it as <code>.noyce-backup</code>. If a provider allows one active copy of a sign-in, using it on two machines at once can sign one of them out.</>}
         >
-          <Switch label="Keep agent sign-ins the same on my machines" disabled={locked} on={view.enabled} onChange={(on) => void send({ action: 'set', enabled: on })} />
+          <Switch label="Keep agent sign-ins the same on my machines" disabled={locked} on={view.enabled} onChange={(on) => send({ action: 'set', enabled: on })} />
         </Row>
         {view.read_only && <p className="set-desc">Sign-in sync on a computer is changed in Noyce on that computer.</p>}
         {!view.enabled && view.withdrawing && <p className="set-desc">Turning off: this machine&apos;s key stays listed in your account until Noyce reaches it again.</p>}
@@ -215,7 +215,7 @@ export function SignInSync({ source, host }: { source: Source; host?: string }) 
             : baseNote;
           return (
             <Row key={a.id} title={a.name} desc={desc}>
-              <Switch label={`Sync the ${a.name} sign-in`} disabled={locked || (!a.available && !a.on)} on={a.on} onChange={(on) => void send({ action: 'set', items: on ? [...chosen, a.id] : chosen.filter((id) => id !== a.id) })} />
+              <Switch label={`Sync the ${a.name} sign-in`} disabled={locked || (!a.available && !a.on)} on={a.on} onChange={(on) => send({ action: 'set', items: on ? [...chosen, a.id] : chosen.filter((id) => id !== a.id) })} />
             </Row>
           );
         })}
@@ -244,7 +244,7 @@ export function SignInSync({ source, host }: { source: Source; host?: string }) 
         <Group title="SSH machines">
           {targets.map((t) => (
             <Row key={t.id} title={machineName(t)} desc={machine(t.id)?.note || 'Gets the sign-ins from this computer over SSH, and sends back the ones its agents renew.'}>
-              <Switch label={`Sync sign-ins to ${machineName(t)}`} disabled={locked} on={machine(t.id)?.on !== false && Boolean(machine(t.id))} onChange={(on) => void send({ action: 'machine', target_id: t.id, on })} />
+              <Switch label={`Sync sign-ins to ${machineName(t)}`} disabled={locked} on={machine(t.id)?.on !== false && Boolean(machine(t.id))} onChange={(on) => send({ action: 'machine', target_id: t.id, on })} />
             </Row>
           ))}
         </Group>
@@ -253,7 +253,7 @@ export function SignInSync({ source, host }: { source: Source; host?: string }) 
         <Group title="WSL distros">
           {distros.map((d) => (
             <Row key={d.name} title={d.name} desc={d.note || 'Gets the sign-ins from this computer through WSL, and sends back the ones its agents renew. Synced only while the distro runs.'}>
-              <Switch label={`Sync sign-ins to ${d.name}`} disabled={locked} on={d.on} onChange={(on) => void send({ action: 'distro', distro: d.name, on })} />
+              <Switch label={`Sync sign-ins to ${d.name}`} disabled={locked} on={d.on} onChange={(on) => send({ action: 'distro', distro: d.name, on })} />
             </Row>
           ))}
         </Group>

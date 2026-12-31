@@ -259,7 +259,7 @@ export function DiscordSettings({ source }: { source: Source }) {
             <div className="set-form">
               <div className="bots-switch-row">
                 <span className="grow">Post agent updates to a channel</span>
-                <Switch on={notifications.enabled} label="Post agent updates to a channel" onChange={(on) => void saveNotifications({ enabled: on, channel_id: channel.trim() })} />
+                <Switch on={notifications.enabled} label="Post agent updates to a channel" onChange={(on) => saveNotifications({ enabled: on, channel_id: channel.trim() })} />
               </div>
               <p className="set-desc">Project, agent and what happened, with a pull request link. Never chat text. Only the computer running the bot sends them.</p>
               <label htmlFor="discord-channel">Channel ID</label>
@@ -267,7 +267,7 @@ export function DiscordSettings({ source }: { source: Source }) {
               {EVENTS.map(([key, label]) => (
                 <div className="bots-switch-row" key={key}>
                   <span className="grow">{label}</span>
-                  <Switch on={Boolean(notifications[key])} label={label} onChange={(on) => void saveNotifications({ [key]: on })} />
+                  <Switch on={Boolean(notifications[key])} label={label} onChange={(on) => saveNotifications({ [key]: on })} />
                 </div>
               ))}
               <div className="slack-actions">

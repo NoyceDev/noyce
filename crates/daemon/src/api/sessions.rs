@@ -375,7 +375,7 @@ pub(super) async fn wsl_integrate_handler(
         if !noyce_core::wsl::valid_origin(&format!("wsl:{distro}")) {
             return Err(format!("Noyce cannot keep Claude limits apart for \"{distro}\": a WSL distro name may use only letters, digits, dot, dash and underscore, up to 64 characters. Rename it with `wsl --export` and `wsl --import`, then set it up again."));
         }
-        let exe = std::env::current_exe().map_err(|_| "Noyce path unavailable".to_owned())?;
+        let exe = noyce_platform::executables::own_program().map_err(|error| error.to_string())?;
         let interop = noyce_platform::wsl::windows_to_wsl_path(&exe.to_string_lossy())
             .ok_or_else(|| "Noyce is not on a drive WSL can reach".to_owned())?;
         let states = noyce_platform::wsl::claude_hook_states(&distro);

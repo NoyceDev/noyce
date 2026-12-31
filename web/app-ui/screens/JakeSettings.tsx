@@ -1,6 +1,6 @@
 // Settings > Jake: what he watches, what goes to which project, and what he may do without asking.
 import { useCallback, useEffect, useState, type FormEvent, type InputHTMLAttributes, type ReactNode } from 'react';
-import { askJake, type JakeAccount, type JakeMachines, type JakeState } from '../data/jake';
+import { askJake, SENDS, type JakeAccount, type JakeMachines, type JakeState } from '../data/jake';
 import { announceChange, useDataChanged } from '../data/changes';
 import { useKept } from '../data/kept';
 import { NEEDS_KEY } from '../data/jake-sealed';
@@ -45,9 +45,6 @@ const MORNING: [id: string, name: string, desc: string][] = [
   ['day', 'Your day', 'Calendar and reminders.'],
 ];
 const HOW: [string, string][] = [['implement_only', 'Do it'], ['fix', 'Do it, then have another agent check it'], ['investigate_only', 'Look into it']];
-const SENDS: [id: string, name: string][] = [
-  ['draft_pr_early', 'Open draft pull requests'], ['pr_ready', 'Open pull requests for review'], ['pr_comment', 'Comment on pull requests'], ['issue_comment', 'Comment on tickets'], ['event', 'Put things in my calendar'],
-];
 /** Days he keeps messages. */
 const KEEPS: [number, string][] = [[7, 'After a week'], [30, 'After a month'], [90, 'After 3 months'], [365, 'After a year']];
 const AGENTS = ['codex', 'antigravity', 'opencode', 'claude-code'];
@@ -77,7 +74,11 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
   useEffect(load, [load]);
   useEffect(() => { source.models().then(setModels, () => undefined); }, [source]);
   useDataChanged(source, ['jake'], load);
-  const ask = (op: string, more: Record<string, unknown>) => { setError(''); return askJake(source, op, more).then(take, (e: Error) => setError(e.message)); };
+  const ask = (op: string, more: Record<string, unknown>) => { setError(''); return askJake(source, op, more).then(take, (e: Error) => {
+    setError(e.message);
+    // It was shown as changed already: back to what is so.
+    return askJake(source, 'state').then(take, () => undefined);
+  }); };
   const set = (patch: Partial<JakeSettings>) => { take((it) => it && { ...it, settings: { ...it.settings, ...patch } as JakeState['settings'] }); return ask('settings', { settings: patch }).then(() => undefined); };
   // A device without his key reads nothing of him. It can ask to be let in, and looks every few
   // seconds whether it was.
@@ -107,8 +108,8 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
       {(error || away) && <p className="error" role="alert">{error || away}</p>}
       <SectionHelp doc="jake" topic="Jake">What he can do, what waits for your yes, and his limits.</SectionHelp>
       <Group>
-        <Row title="Take on tickets" desc="Off, he still answers and reminds you."><Switch label="Take on tickets" on={value.enabled} onChange={(enabled) => void set({ enabled })} /></Row>
-        <Row title="On my phone" desc={phone ? 'Changed at your computer.' : keyed ? 'Text him from your phone. Only your devices that have his key can read him.' : 'Text him from your phone. Every device that is signed in to your Noyce account can then read him.'}><Switch label="On my phone" on={value.on_phone} disabled={phone} onChange={(on_phone) => void set({ on_phone })} /></Row>
+        <Row title="Take on tickets" desc="Off, he still answers and reminds you."><Switch label="Take on tickets" on={value.enabled} onChange={(enabled) => set({ enabled })} /></Row>
+        <Row title="On my phone" desc={phone ? 'Changed at your computer.' : keyed ? 'Text him from your phone. Only your devices that have his key can read him.' : 'Text him from your phone. Every device that is signed in to your Noyce account can then read him.'}><Switch label="On my phone" on={value.on_phone} disabled={phone} onChange={(on_phone) => set({ on_phone })} /></Row>
         <Row title="Thinks with">
           <Select aria-label="Agent he thinks with" value={value.chat_agent ?? ''} onValueChange={(it) => void set({ chat_agent: it || null, chat_model: null })}>
             <SelectOption value="">Whoever has room</SelectOption>
@@ -127,19 +128,19 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
       </Group>
 
       <Group title="Speaks up">
-        <Row title="Failing checks" desc={watched ? 'A message each time checks on your branches fail.' : 'He does not look at checks. Turn on Checks under Watches first.'}><Switch label="Tell me about failing checks" on={watched && tells} disabled={!watched} onChange={(tells_checks) => void set({ tells_checks })} /></Row>
-        <Row title="Things you may have forgotten" desc="Reviews and questions waiting for you, and what you said you’d do."><Switch label="Things you may have forgotten" on={value.nudges} onChange={(nudges) => void set({ nudges })} /></Row>
-        <Row title="Offer to refine new work" desc="He asks before new work starts. Only on your yes does he read the project and put the work more clearly, and you approve that before it starts. Uses extra tokens."><Switch label="Offer to refine new work" on={value.refines ?? false} onChange={(refines) => void set({ refines })} /></Row>
+        <Row title="Failing checks" desc={watched ? 'A message each time checks on your branches fail.' : 'He does not look at checks. Turn on Checks under Watches first.'}><Switch label="Tell me about failing checks" on={watched && tells} disabled={!watched} onChange={(tells_checks) => set({ tells_checks })} /></Row>
+        <Row title="Things you may have forgotten" desc="Reviews and questions waiting for you, and what you said you’d do."><Switch label="Things you may have forgotten" on={value.nudges} onChange={(nudges) => set({ nudges })} /></Row>
+        <Row title="Offer to refine new work" desc="He asks before new work starts. Only on your yes does he read the project and put the work more clearly, and you approve that before it starts. Uses extra tokens."><Switch label="Offer to refine new work" on={value.refines ?? false} onChange={(refines) => set({ refines })} /></Row>
       </Group>
 
       <Group title="Good morning">
         <Row title="Say good morning" desc="A message with what the day has and what waits for you.">
-          <Switch label="Good morning" on={value.morning_at !== null} onChange={(on) => void set({ morning_at: on ? '08:30:00' : null })} />
+          <Switch label="Good morning" on={value.morning_at !== null} onChange={(on) => set({ morning_at: on ? '08:30:00' : null })} />
         </Row>
         {value.morning_at && <>
           <Row title="At"><Clock label="Good morning at" value={value.morning_at.slice(0, 5)} onSave={(it) => void set({ morning_at: `${it}:00` })} /></Row>
           {MORNING.map(([id, name, desc]) => (
-            <Row key={id} title={name} desc={desc}><Switch label={`${name} in the good morning`} on={!without.includes(id)} onChange={(on) => void set({ morning_without: on ? without.filter((it) => it !== id) : [...without, id] })} /></Row>
+            <Row key={id} title={name} desc={desc}><Switch label={`${name} in the good morning`} on={!without.includes(id)} onChange={(on) => set({ morning_without: on ? without.filter((it) => it !== id) : [...without, id] })} /></Row>
           ))}
         </>}
       </Group>
@@ -175,7 +176,7 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
           return (
             <Row key={id} title={name} desc={missing ? 'Not connected yet.' : desc}>
               {missing && !on ? <button type="button" className="btn sm outline" aria-label={`Connect ${name}`} onClick={() => onOpen(page as 'Linear')}>Connect</button>
-                : <Switch label={`Watch ${name}`} on={on} onChange={(yes) => void set({ sources: yes ? [...value.sources, id] : value.sources.filter((it) => it !== id) })} />}
+                : <Switch label={`Watch ${name}`} on={on} onChange={(yes) => set({ sources: yes ? [...value.sources, id] : value.sources.filter((it) => it !== id) })} />}
             </Row>
           );
         })}
@@ -219,7 +220,7 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
 
       <AdvancedArea open={claude}>
         <Group>
-          <Row title="Claude Code works on tickets" desc="Otherwise only your other agents do."><Switch label="Claude Code works on tickets" on={claude} onChange={(on) => void set({ claude_for: on ? [...HOW.map(([id]) => id), 'review'].map((template) => ({ template, step: null })) : [] })} /></Row>
+          <Row title="Claude Code works on tickets" desc="Otherwise only your other agents do."><Switch label="Claude Code works on tickets" on={claude} onChange={(on) => set({ claude_for: on ? [...HOW.map(([id]) => id), 'review'].map((template) => ({ template, step: null })) : [] })} /></Row>
           <Count title="Agents at the same time" value={value.concurrency} min={1} max={3} onSave={(it) => set({ concurrency: it ?? 1 })} />
           <Count title="Leave this much of a limit" unit="%" value={value.min_left_pct} min={0} max={100} onSave={(it) => set({ min_left_pct: it ?? 15 })} />
           <Count title="Longest step" unit="min" value={value.step_timeout_minutes} min={1} max={1440} onSave={(it) => set({ step_timeout_minutes: it ?? 45 })} />

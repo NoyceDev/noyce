@@ -203,7 +203,7 @@ fn clean(text: String) -> String {
 
 /// The command line an agent that knows the file as `shown` runs.
 fn tool(shown: &str) -> String {
-    let me = std::env::current_exe().unwrap_or_else(|_| "noyce".into());
+    let me = noyce_platform::executables::own_program().unwrap_or_else(|_| "noyce".into());
     let me = me.display().to_string();
     let me = if shown.starts_with("/mnt/") {
         noyce_platform::wsl::windows_to_wsl_path(&me).unwrap_or(me)

@@ -1,6 +1,7 @@
 //! Platform-specific shell selection and PATH discovery without starting processes.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// Settings for every git Noyce runs in a project: no file-system monitor daemon and no
 /// background gc or maintenance, which would outlive the command and keep the folder in use (a
@@ -13,6 +14,61 @@ pub const GIT_NO_BACKGROUND: [&str; 6] = [
     "-c",
     "maintenance.autoDetach=false",
 ];
+
+/// The program this process runs, where it was when the process first asked. `main` asks at once.
+///
+/// An update puts a new program in that place while this one runs. Linux then answers
+/// `current_exe` with where the old file went, which is soon gone: a daemon that asked again could
+/// start nothing of its own until somebody restarted it.
+///
+/// # Errors
+/// Returns an error in words for the person when no program is there any more.
+pub fn own_program() -> std::io::Result<PathBuf> {
+    static AT_START: OnceLock<PathBuf> = OnceLock::new();
+    let program = match AT_START.get() {
+        Some(program) => program,
+        None => {
+            let now = std::env::current_exe()?;
+            AT_START.get_or_init(|| now)
+        }
+    };
+    still_there(program)
+}
+
+fn still_there(program: &Path) -> std::io::Result<PathBuf> {
+    if program.is_file() {
+        return Ok(program.to_path_buf());
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        "Noyce was updated or moved while it was running. Restart Noyce, then try again.",
+    ))
+}
+
+/// Runs the program that is now in this one's place, with the same arguments. On Linux and macOS
+/// it takes over this process, so a service manager sees no stop and the agents that Noyce
+/// started run on. Windows cannot do that: there it starts on its own, and the caller ends.
+///
+/// # Errors
+/// Returns an error when there is no program or it could not be started.
+pub fn start_again() -> std::io::Result<()> {
+    let mut command = background_command(own_program()?);
+    command.args(std::env::args_os().skip(1));
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        Err(command.exec())
+    }
+    #[cfg(not(unix))]
+    {
+        command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map(drop)
+    }
+}
 
 /// Builds a shell-free command line for the distro that owns a WSL repository.
 ///
@@ -727,6 +783,19 @@ pub fn helper_missing(program: &str, path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_program_that_is_gone_says_that_noyce_needs_a_restart() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let program = dir.path().join("noyce");
+        std::fs::write(&program, "old").expect("program");
+        assert_eq!(super::still_there(&program).expect("there"), program);
+        std::fs::remove_file(&program).expect("removed");
+        let why = super::still_there(&program).expect_err("gone").to_string();
+        assert!(why.contains("Restart Noyce"), "{why}");
+        std::fs::write(&program, "new").expect("replaced");
+        assert_eq!(super::still_there(&program).expect("there again"), program);
+    }
+
     #[test]
     fn helpers_run_from_their_own_folder_never_the_callers() {
         let dir = tempfile::tempdir().expect("tempdir");

@@ -448,7 +448,7 @@ function About({ source, state, run, onTick, busy, onClose, onCleared, onOpenSet
       <div className="jake-about-head"><h2 ref={head} tabIndex={-1}>Jake</h2><button type="button" data-back className="icon-btn" aria-label="Close" onClick={onClose}><Icon name="close" size={16} /></button></div>
       {!kept && <div className="jake-toggle">
         <span><strong>Take on tickets</strong><span>{settings.enabled ? settings.paused ? 'Paused. He starts nothing new.' : 'He watches the sources you chose.' : 'Off. You can still text him.'}</span></span>
-        <Switch label="Take on tickets" on={settings.enabled} disabled={busy === 'enabled'} onChange={(enabled) => void run('enabled', 'settings', { settings: { enabled } })} />
+        <Switch label="Take on tickets" on={settings.enabled} disabled={busy === 'enabled'} onChange={(enabled) => run('enabled', 'settings', { settings: { enabled } })} />
       </div>}
       {!kept && settings.enabled && <button type="button" className="btn outline" disabled={busy === 'paused'} onClick={() => void run('paused', 'settings', { settings: { paused: !settings.paused } })}>{settings.paused ? 'Go on' : 'Pause'}</button>}
       <Part title="Working on" none="Nothing at the moment." empty={open.length === 0}>

@@ -86,13 +86,13 @@ fn update_method_for_exe(os: &str, exe: Option<&Path>) -> UpdateMethod {
 fn current_method() -> UpdateMethod {
     update_method_for_exe(
         std::env::consts::OS,
-        std::env::current_exe().ok().as_deref(),
+        noyce_platform::executables::own_program().ok().as_deref(),
     )
 }
 
 /// This copy of Noyce, by the real path of its binary.
 fn current_install() -> Option<Install> {
-    let exe = std::env::current_exe().ok()?;
+    let exe = noyce_platform::executables::own_program().ok()?;
     let real = std::fs::canonicalize(&exe).unwrap_or(exe);
     Some(Install::of(std::env::consts::OS, &plain(real)))
 }
