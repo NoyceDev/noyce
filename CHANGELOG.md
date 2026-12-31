@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Improvements
+
+- `noyce update` has a Noyce that is running start again as the new version by itself, and agents that work go on. Update now does the same for npm and Homebrew. The update from 2.7.0 is still done the old way, so restart Noyce yourself once after it.
+- Every switch in Settings shows what you pressed at once.
+
+### Fixes
+
+- After an update on a Linux or macOS computer without the desktop app, a Noyce that kept running could start no agent, and Jake said "No such file or directory (os error 2)".
+- A switch in Jake's settings no longer jumps back and forth when Jake runs on another of your computers.
+- Two switches pressed quickly one after the other both stay. The second used to put the first one back.
+- Jake's face no longer covers the heading of his empty page.
+- A chat shown to a guest has the whole page. The menu of the website covered its title.
+
 ## 2.7.0 - 2026-12-31
 
 ### New

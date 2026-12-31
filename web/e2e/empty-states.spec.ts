@@ -231,6 +231,11 @@ base.describe('Jake after the chat is cleared', () => {
       await expect(welcome).toBeVisible();
       await expect(welcome.locator('svg').first()).toBeVisible();
       await expect(welcome.getByText('What should Jake do next?')).toBeVisible();
+      // His whole face shows, above the words and in the middle of them.
+      const [face, icon, title] = await Promise.all(['.jake-face', '.state-icon', '.empty-title'].map(async (it) => (await welcome.locator(it).boundingBox())!));
+      expect(face.y + face.height).toBeLessThanOrEqual(title.y);
+      expect(Math.abs(face.x + face.width / 2 - (title.x + title.width / 2))).toBeLessThan(2);
+      expect(icon.width).toBeGreaterThanOrEqual(face.width);
       const tries = welcome.getByRole('button');
       await expect(tries).toHaveCount(4);
       // He has said nothing, so nothing looks like a message of his.

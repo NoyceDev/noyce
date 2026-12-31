@@ -10,6 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use noyce_core::always_on::SYSTEMD_UNIT_NAME;
 use noyce_core::update::{HeldUpdate, UpdateMethod, verify_sha256_hex};
 use noyce_platform::app_update::{DebAnswer, Install, InstallKind, Swapped, Unpacked, install_deb};
 use noyce_store::{Copies, DatabaseCopy, DatabaseNow};
@@ -20,6 +21,9 @@ use super::{current_method, fetch_release, plain, remember, updates_dir};
 const START_LIMIT: Duration = Duration::from_secs(180);
 /// How long the app may take to quit.
 const QUIT_LIMIT: Duration = Duration::from_secs(120);
+/// How long `noyce update` watches a running Noyce start again. It stops what it has open first,
+/// and a new version may change the database.
+const RESTART_LIMIT: Duration = Duration::from_secs(90);
 
 /// One installation, as the desktop app asks for it.
 #[derive(Debug, Clone)]
@@ -330,7 +334,8 @@ async fn hold(version: &str, failed: Option<String>) {
 }
 
 /// Updates this copy with the package manager that installed it, and answers what to do next.
-pub(crate) async fn run_manager() -> Result<String, String> {
+/// `true` when Noyce can now start again as the new version by itself.
+pub(crate) async fn run_manager() -> Result<(String, bool), String> {
     let status = super::shared_state().read().await.clone();
     let command = status
         .update_command
@@ -351,7 +356,15 @@ pub(crate) async fn run_manager() -> Result<String, String> {
     .map_err(|_| format!("It took longer than 15 minutes. Run it in a terminal: {command}"))?
     .map_err(|_| format!("{program} was not found. Run it in a terminal: {command}"))?;
     if ran.status.success() {
-        return Ok("Noyce is updated. Restart Noyce to use the new version.".into());
+        // Homebrew on Linux keeps each version in a folder of its own, so the place this one ran
+        // from is gone.
+        let restarts = noyce_platform::executables::own_program().is_ok();
+        let said = if restarts {
+            "Noyce is updated and starts again now."
+        } else {
+            "Noyce is updated. Restart Noyce to use the new version."
+        };
+        return Ok((said.into(), restarts));
     }
     let said = String::from_utf8_lossy(&ran.stderr);
     Err(if said.contains("EACCES") {
@@ -462,7 +475,91 @@ pub async fn update_command(
             }
         },
     };
+    // Going back, the person chooses when: the older version may not know the database.
+    let restart = if back {
+        "If Noyce is running, stop it and start it again.".to_owned()
+    } else {
+        restart(&install.root, &version).await
+    };
     Ok(format!(
-        "Noyce is now {version} (was {current}).{chats} If Noyce is running, stop it and start it again. To return: noyce update --back"
+        "Noyce is now {version} (was {current}).{chats} {restart} To return: noyce update --back"
     ))
+}
+
+/// Has the Noyce that runs from `program` start again as `version`, and answers how that went.
+/// Agents that work go on.
+async fn restart(program: &Path, version: &str) -> String {
+    let by_hand = || async {
+        let service = tokio::task::spawn_blocking(runs_as_service).await;
+        restart_words(service.is_ok_and(|runs| runs))
+    };
+    let Some(running) = crate::read_daemon_info() else {
+        return "It was not running.".into();
+    };
+    let Some(client) = super::client() else {
+        return by_hand().await;
+    };
+    let asked = client
+        .post(format!(
+            "http://127.0.0.1:{}/api/v1/update/restart",
+            running.port
+        ))
+        .bearer_auth(&running.token)
+        .json(&serde_json::json!({ "program": program }))
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await;
+    match asked {
+        Ok(answer) if answer.status().is_success() => {}
+        Ok(answer) if answer.status() == reqwest::StatusCode::CONFLICT => {
+            return "Another copy of Noyce runs here and was left alone.".into();
+        }
+        // It ended without removing its address.
+        Err(error) if error.is_connect() => return "It was not running.".into(),
+        // A version from before this request.
+        _ => return by_hand().await,
+    }
+    let deadline = tokio::time::Instant::now() + RESTART_LIMIT;
+    while tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let Some(now) = crate::read_daemon_info().filter(|now| now.token != running.token) else {
+            continue;
+        };
+        let health = client
+            .get(format!("http://127.0.0.1:{}/health", now.port))
+            .bearer_auth(&now.token)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await;
+        if let Ok(health) = health
+            && let Ok(health) = health.json::<serde_json::Value>().await
+            && health["version"] == version
+        {
+            return "It was running and has started again; agents that were working go on.".into();
+        }
+    }
+    "It is still starting again. See how it goes with: noyce status.".into()
+}
+
+/// Whether Noyce runs in the background here as the systemd service that "always on" sets up.
+fn runs_as_service() -> bool {
+    noyce_platform::executables::background_command("systemctl")
+        .args(["--user", "is-active", "--quiet", SYSTEMD_UNIT_NAME])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// What is left to do after the program was replaced. A restart of the service ends the agents it
+/// started, so the person chooses when.
+fn restart_words(service: bool) -> String {
+    if service {
+        format!(
+            "The old version still runs in the background until you restart it, which stops the agents it runs: systemctl --user restart {SYSTEMD_UNIT_NAME}."
+        )
+    } else {
+        "If Noyce is running, stop it and start it again.".to_owned()
+    }
 }

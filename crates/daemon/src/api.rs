@@ -77,6 +77,7 @@ use settings::*;
 use slack::*;
 use support::*;
 use sync::*;
+pub use update::restart_asked;
 use update::*;
 
 /// Server application state shared across HTTP handlers.
@@ -548,6 +549,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/update/copies/delete", post(copy_delete_handler))
         .route("/api/v1/update/allow", post(update_allow_handler))
         .route("/api/v1/update/run", post(update_run_handler))
+        .route("/api/v1/update/restart", post(update_restart_handler))
         .route(
             "/api/v1/settings/claude-token",
             get(crate::claude_token::get_handler)

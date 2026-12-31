@@ -315,7 +315,7 @@ pub(crate) fn wsl_script(cwd: &str) -> Option<String> {
         return None;
     }
     noyce_core::wsl::distro_of(cwd)?;
-    let program = std::env::current_exe().ok()?;
+    let program = noyce_platform::executables::own_program().ok()?;
     let program = noyce_platform::wsl::windows_to_wsl_path(&program.to_string_lossy())?;
     let quoted = format!("'{}'", program.replace('\'', r"'\''"));
     Some(include_str!("turn.sh").replace("@NOYCE@", &quoted))
@@ -330,7 +330,8 @@ pub(crate) fn rule(cwd: &str) -> String {
     } else if noyce_platform::executables::resolve_terminal_executable("noyce").is_some() {
         "Put `noyce turn --`".to_owned()
     } else {
-        let program = std::env::current_exe().unwrap_or_else(|_| Path::new("noyce").to_path_buf());
+        let program = noyce_platform::executables::own_program()
+            .unwrap_or_else(|_| Path::new("noyce").to_path_buf());
         format!("Put `\"{}\" turn --`", program.display())
     };
     format!(

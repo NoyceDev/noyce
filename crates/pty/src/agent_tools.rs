@@ -634,7 +634,11 @@ pub(crate) fn current_server(session_id: &str, repo: &Path) -> Option<ToolServer
     if !enabled() {
         return None;
     }
-    server_for(session_id, repo, std::env::current_exe().ok().as_deref())
+    server_for(
+        session_id,
+        repo,
+        noyce_platform::executables::own_program().ok().as_deref(),
+    )
 }
 
 /// Antigravity's MCP server list (the file `agy mcp add` writes) for the home folder `home`.
@@ -1326,7 +1330,11 @@ pub(crate) fn prepare_approval_hook(
     if !matches!(agent, "claude" | "claude-code") {
         return false;
     }
-    let Some(server) = server_for(session_id, repo, std::env::current_exe().ok().as_deref()) else {
+    let Some(server) = server_for(
+        session_id,
+        repo,
+        noyce_platform::executables::own_program().ok().as_deref(),
+    ) else {
         return false;
     };
     if let (Some(dir), Some(cutoff)) = (

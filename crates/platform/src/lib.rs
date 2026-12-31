@@ -1363,7 +1363,7 @@ pub fn spawn_agent_in_terminal(agent: &str, cwd: &str) -> bool {
     let Some(clean_agent) = relay_launch_agent(agent) else {
         return false;
     };
-    let Ok(exe) = std::env::current_exe() else {
+    let Ok(exe) = executables::own_program() else {
         return false;
     };
     let mut command = std::process::Command::new(exe);

@@ -3896,7 +3896,8 @@ async fn start_host(
         .chain(&ports)
         .chain(&trust)
         .collect::<Vec<_>>();
-    let exe = std::env::current_exe().map_err(Error::Io)?;
+    let exe = noyce_platform::executables::own_program()
+        .map_err(|error| Error::Process(error.to_string()))?;
 
     let mut args = vec![
         "pty-host".to_owned(),

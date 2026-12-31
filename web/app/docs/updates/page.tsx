@@ -27,7 +27,7 @@ export default function Page() {
           <li>{"macOS, when Noyce still runs from the disk image: Move to Applications comes first, because Noyce cannot replace itself there."}</li>
           <li>{"Linux, installed from the deb: Install update. Your system asks for your password, then Noyce opens again."}</li>
           <li>{"Command line from npm or Homebrew: Update now, which runs npm install -g @noycedev/cli@latest or brew upgrade noyce for you. npm on Windows cannot replace a program that runs, so there Noyce shows the command: close Noyce first, then run it."}</li>
-          <li>{"Command line downloaded on its own: run noyce update in a terminal, then restart Noyce."}</li>
+          <li>{"Command line downloaded on its own: run noyce update in a terminal. A Noyce that runs in the background starts again as the new version by itself, and agents that work go on. From 2.7.0 or older, restart it yourself this once."}</li>
           <li>{"Android app: Noyce N is ready. Android asks once whether Noyce may install its own updates. From Android 12 on it asks nothing more; older versions ask each time. Noyce closes, and you open it again. The iPhone web app and the website are always current."}</li>
         </ul>
         <p>{"If the check fails, Noyce says Could not check for updates with the reason. Check your internet connection, then select Check now again."}</p>

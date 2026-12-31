@@ -5424,6 +5424,8 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
 .jake-try { margin-top: var(--s3); }
 .jake-welcome { display: flex; flex: 1; }
 .jake-welcome > .empty-state { max-width: 560px; padding-inline: 0; }
+/* His face is the picture, in the size it says: no icon box around it. */
+.jake-welcome .state-icon { width: auto; height: auto; border: 0; background: none; }
 .jake-welcome .empty-state > .empty-title { font-size: calc(20px * var(--text-scale, 1)); }
 .jake-welcome .jake-replies { justify-content: center; }
 /* Room for both side by side. */

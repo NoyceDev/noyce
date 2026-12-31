@@ -448,10 +448,17 @@ async fn cmd_media(action: MediaAction) -> Result<()> {
     Ok(())
 }
 
+/// The daemon ended because a new version is in its place.
+static START_AGAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn main() -> Result<()> {
     let runtime = runtime()?;
     let result = runtime.block_on(run());
     end(runtime);
+    if START_AGAIN.load(std::sync::atomic::Ordering::Relaxed) {
+        // An error, so that a service manager starts it when it could not start itself.
+        noyce_platform::executables::start_again().context("Noyce could not start again")?;
+    }
     result
 }
 
@@ -469,6 +476,8 @@ async fn run() -> Result<()> {
     ) {
         attach_parent_console();
     }
+    // Remembers where this program is, before an update can put another in its place.
+    let _ = noyce_platform::executables::own_program();
     noyce_platform::keep_handles_private();
     noyce_store::measure_free_space_with(noyce_platform::disk_free_bytes);
 
@@ -1875,6 +1884,11 @@ async fn cmd_daemon(
         _ = daemon_shutdown_signal() => None,
         _ = noyce_daemon::api::stop_asked() => {
             goes_back = true;
+            None
+        }
+        _ = noyce_daemon::api::restart_asked() => {
+            tracing::info!("starting again as the version that was installed");
+            START_AGAIN.store(true, std::sync::atomic::Ordering::Relaxed);
             None
         }
     };
