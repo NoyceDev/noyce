@@ -450,7 +450,8 @@ a.btn { text-decoration: none; cursor: pointer; }
 .guest-bar { display: flex; flex-direction: column; gap: var(--s3); padding: var(--s3); border: 1px solid var(--line-strong); border-radius: var(--r-md, var(--r-sm)); background: var(--panel); }
 .join-page { display: flex; flex-direction: column; }
 .join-page > .screen { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.join-page > .signin-screen p { max-width: 46ch; margin: 0; }
+.join-page > .signin-screen p { max-width: 46ch; margin: 0 auto; }
+.signin-screen > [role='status'] { display: grid; gap: var(--s3); }
 .join-form { display: grid; gap: var(--s2); width: min(100%, 320px); margin-top: var(--s3); text-align: left; }
 .join-form label { color: var(--muted); font-size: var(--t-small); }
 .join-form input { height: var(--control-height); padding: 0 var(--s3); border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--raised); color: var(--text); font: inherit; }

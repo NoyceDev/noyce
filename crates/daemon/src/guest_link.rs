@@ -216,6 +216,7 @@ async fn talk(
     let mut timer = tokio::time::interval(Duration::from_secs(5));
     let mut ticks = 0u8;
     let mut changes = crate::changes::subscribe();
+    let mut heard = suggested(db, guest).await;
     let (reply, mut replies) = mpsc::channel::<Value>(AT_ONCE);
     let slots = Arc::new(tokio::sync::Semaphore::new(AT_ONCE));
     loop {
@@ -256,6 +257,10 @@ async fn talk(
                 };
                 // Only that one of their chats has news, never which other chats do.
                 let concerns = match changed {
+                    Ok(change) if change.topics.contains(&"guests") => {
+                        let before = std::mem::replace(&mut heard, suggested(db, &row).await);
+                        before != heard
+                    }
                     Ok(change) => {
                         change.topics.contains(&"chats")
                             || theirs(db, &row, change.chats).await
@@ -335,6 +340,17 @@ async fn talk(
     }
     let _ = writer.send(Message::Close(None)).await;
     None
+}
+
+/// The guest's own suggestions and what became of each: when this changes they have news.
+async fn suggested(db: &Db, guest: &Guest) -> Vec<(String, &'static str)> {
+    let guard = db.lock().await;
+    guest
+        .chats
+        .iter()
+        .flat_map(|chat| guard.suggestions_of(&guest.id, chat).unwrap_or_default())
+        .map(|it| (it.id, it.state.word()))
+        .collect()
 }
 
 /// Whether one of the chats with news is one this guest sees.
@@ -490,13 +506,24 @@ async fn messages(db: &Db, chat: &str, request: &Value) -> Value {
     let Some(events) = reply["events"].as_array() else {
         return json!({"type":"error","message":"This chat could not be read. Try again."});
     };
+    let first = events.first().and_then(|event| event["event_id"].as_str());
+    let more = match first {
+        Some(first) => {
+            let earlier = db
+                .lock()
+                .await
+                .conversation_chat(chat, Some(1), Some(first));
+            earlier.is_ok_and(|it| !it.is_empty())
+        }
+        None => false,
+    };
     json!({
         "type": "guest_chat",
         "chat": chat,
         "messages": events.iter().filter_map(message).collect::<Vec<_>>(),
         // Where the page before this one ends.
-        "before": events.first().map(|event| event["event_id"].clone()),
-        "more": !events.is_empty(),
+        "before": first,
+        "more": more,
     })
 }
 

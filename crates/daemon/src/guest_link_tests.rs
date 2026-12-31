@@ -1,4 +1,5 @@
 //! Guests over a relay that works like the real one: two ends in a room, sealed frames only.
+#![allow(clippy::panic)]
 
 use super::*;
 use noyce_core::{ChatEvent, ChatRole};
@@ -246,7 +247,7 @@ async fn computer() -> Db {
     db.commit_batch(
         &[noyce_core::Project::from_origin(None, "/fixture", None)],
         &[
-            session("codex:shared", codex.clone(), "gpt-5-codex"),
+            session("codex:shared", codex, "gpt-5-codex"),
             session("codex:secret", codex, "gpt-5-codex"),
         ],
         &[],
@@ -356,6 +357,14 @@ async fn a_guest_reads_the_shared_chat_and_no_other() {
             ("assistant", Some("They pass now."), None),
         ]
     );
+    assert_eq!(
+        chat["more"], false,
+        "nothing comes before the first message"
+    );
+    let last = mia
+        .ask(json!({"type":"guest_chat","chat":"codex:shared","limit":1}))
+        .await;
+    assert_eq!(last["more"], true);
     for (kind, chat) in [
         ("guest_chat", "codex:secret"),
         ("guest_writing", "codex:secret"),
@@ -646,6 +655,34 @@ async fn news_of_a_chat_reaches_only_who_sees_it() {
     assert!(theirs(&db, &guest(&["codex:secret"]), news()).await);
     assert!(!theirs(&db, &guest(&["codex:shared"]), news()).await);
     assert!(!theirs(&db, &guest(&["codex:shared"]), Vec::new()).await);
+}
+
+#[tokio::test]
+async fn a_guest_hears_what_became_of_their_own_suggestion_and_nobody_elses() {
+    let (base, _) = relay().await;
+    let db = computer().await;
+    let (mia_id, link) = invited(&db, &base, "suggest").await;
+    let (noor_id, _) = invited(&db, &base, "suggest").await;
+    let (mut mia, _) = Browser::join(&base, &link, 5, "Mia").await;
+    let_in(&db, &mia_id, &mut mia).await;
+    let kept = mia
+        .ask(json!({"type":"guest_suggest","chat":"codex:shared","id":"one","text":"Run it"}))
+        .await;
+    let of = async |id: &str| {
+        let guests = db.lock().await.guests().expect("guests");
+        let guest = guests.into_iter().find(|it| it.id == id).expect("guest");
+        suggested(&db, &guest).await
+    };
+    let id = kept["id"].as_str().expect("id").to_owned();
+    assert_eq!(of(&mia_id).await, [(id.clone(), "waiting")]);
+    // The news of having suggested it comes before or after the answer: it is over before the
+    // owner decides.
+    let quiet = Duration::from_millis(300);
+    while tokio::time::timeout(quiet, mia.next()).await.is_ok() {}
+    op(&db, json!({"op":"decline","id":id})).await.expect("no");
+    mia.hear("guest_changed").await;
+    assert_eq!(of(&mia_id).await, [(id, "declined")]);
+    assert!(of(&noor_id).await.is_empty(), "nobody else hears of it");
 }
 
 #[tokio::test]

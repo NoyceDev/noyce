@@ -35,7 +35,7 @@ const STATES: Record<string, [string, string]> = {
 };
 
 function Notice({ of }: { of: [string, string] }) {
-  return <main className="screen signin-screen" role="status"><h1>{of[0]}</h1><p className="muted">{of[1]}</p></main>;
+  return <main className="screen signin-screen"><div role="status"><h1>{of[0]}</h1><p className="muted">{of[1]}</p></div></main>;
 }
 
 /** Who they are, before anything connects. */
@@ -132,8 +132,9 @@ function Suggest({ link, chat, news }: { link: GuestLink; chat: string; news: nu
         ))}
       </ul>}
       {problem && <p className="notice" role="alert">{problem}</p>}
+      {list.length === 0 && <p className="faint small">The owner decides whether the agent gets what you suggest.</p>}
       <form className="composer" onSubmit={send}>
-        <textarea aria-label="Suggest a message" placeholder="Suggest a message. The owner decides whether the agent gets it." rows={2} maxLength={8000} value={text}
+        <textarea aria-label="Suggest a message" placeholder="Suggest a message" rows={2} maxLength={8000} value={text}
           onChange={(e) => { setText(e.target.value); id.current = ""; }}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); e.currentTarget.form?.requestSubmit(); } }} />
         <button type="submit" className="btn primary" disabled={busy || !text.trim()}>Suggest</button>
@@ -309,13 +310,15 @@ export default function JoinPage() {
   else if (link && (state.state === "in" || (state.state === "offline" && was))) shown = <Inside link={link} state={state} news={news} />;
   else if (state.state === "asking") {
     shown = (
-      <main className="screen signin-screen" role="status">
-        <h1>Read this code out to them</h1>
-        <p className="join-code" aria-label={`Code ${spokenCode(state.code ?? "")}`}>{spokenCode(state.code ?? "")}</p>
+      <main className="screen signin-screen">
+        <div role="status">
+          <h1>Read this code out to them</h1>
+          <p className="join-code">{spokenCode(state.code ?? "")}</p>
+        </div>
         <p className="muted">They see the same code and let you in. Tell it to them yourself, by voice or in a chat you both trust. Leave this page open.</p>
       </main>
     );
-  } else if (state.state === "offline") shown = <Notice of={["Their computer cannot be reached", "It may be off or asleep. This page tries again by itself."]} />;
-  else shown = <main className="screen signin-screen" role="status"><p className="muted">Connecting...</p></main>;
-  return <div className="gc-app-host join-page">{shown}<p className="join-foot faint small"><Icon name="lock" size={12} /> Only you and their computer can read this.</p></div>;
+  } else if (state.state === "offline") shown = <Notice of={["No answer yet", "Their computer may be off or asleep, or somebody else is using this link now. This page tries again by itself."]} />;
+  else shown = <main className="screen signin-screen"><p className="muted" role="status">Connecting...</p></main>;
+  return <div className="gc-app-host join-page">{shown}<footer className="join-foot faint small"><Icon name="lock" size={12} /> Only you and their computer can read this.</footer></div>;
 }

@@ -2,6 +2,7 @@
 // and the guest's own page, each in a browser of its own.
 import { type ChildProcess, spawn } from 'node:child_process';
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { createServer as createSite, type Server } from 'node:http';
 import { type AddressInfo, createServer } from 'node:net';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -35,7 +36,7 @@ async function seedWith(home: string): Promise<void> {
     logged('assistant', [{ type: 'text', text: 'The dark theme is **ready**.' }]),
   ].join(''));
 }
-let relay: ChildProcess, relayUrl: string, desk: Daemon, page: string, fixture: Awaited<ReturnType<typeof componentFixture>>;
+let relay: ChildProcess, relayUrl: string, desk: Daemon, site: string, server: Server, fixture: Awaited<ReturnType<typeof componentFixture>>;
 
 test.beforeAll(async () => {
   const free = createServer();
@@ -46,10 +47,17 @@ test.beforeAll(async () => {
   await new Promise<void>((resolve) => relay.stdout!.on('data', (it) => String(it).includes('listening') && resolve()));
   relayUrl = `ws://127.0.0.1:${port}/relay`;
   fixture = await componentFixture('fixtures/join-page.tsx');
-  page = await readFile(fixture.script, 'utf8');
+  const script = await readFile(fixture.script);
+  server = createSite((request, reply) => {
+    const file = request.url === '/join.js' ? 'text/javascript' : request.url === '/join' ? 'text/html' : null;
+    reply.writeHead(file ? 200 : 404, { 'content-type': file ?? 'text/plain' });
+    reply.end(file === 'text/javascript' ? script : file ? '<!doctype html><html lang="en"><title>Noyce</title><meta name="viewport" content="width=device-width, initial-scale=1"><body><div id="root"></div><script src="/join.js"></script></body></html>' : '');
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  site = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   desk = await startDaemon({ seedWith, env: { NOYCE_REMOTE_RELAY_URL: relayUrl } });
 });
-test.afterAll(async () => { relay?.kill(); await desk?.stop(); await fixture?.dispose(); });
+test.afterAll(async () => { relay?.kill(); server?.close(); await desk?.stop(); await fixture?.dispose(); });
 test.beforeEach(async () => {
   const { guests } = await owners('GET') as { guests: { id: string; state: string }[] };
   for (const it of guests) if (it.state !== 'ended') await owners('POST', { op: 'end', id: it.id });
@@ -67,11 +75,8 @@ async function guest(browser: Browser, link: string, options: Parameters<Browser
     const Real = WebSocket;
     window.WebSocket = class extends Real { constructor(url: string | URL) { super(String(url).replace('wss://relay.noyce.dev/relay', to)); } } as typeof WebSocket;
   }, relayUrl);
-  await context.route('http://127.0.0.1:9/**', (route) => (route.request().url().endsWith('.js')
-    ? route.fulfill({ body: page, contentType: 'text/javascript' })
-    : route.fulfill({ body: '<!doctype html><html lang="en"><title>Noyce</title><meta name="viewport" content="width=device-width, initial-scale=1"><body><div id="root"></div><script src="/join.js"></script></body></html>', contentType: 'text/html' })));
   const at = await context.newPage();
-  await at.goto(link.replace('https://noyce.dev/', 'http://127.0.0.1:9/'));
+  await at.goto(link.replace('https://noyce.dev/', `${site}/`));
   return { context, at };
 }
 
@@ -112,6 +117,7 @@ test('a guest sees nothing until the owner lets them in, then the chat as it goe
   await expect(at.locator('.reply', { hasText: 'The dark theme is ready.' })).toBeVisible();
   // They see that a tool ran and which file was attached, not what the tool did or where the file is.
   await expect(at.locator('.join-steps')).toHaveText('1 step: Bash');
+  await expect(at.getByRole('button', { name: 'Earlier messages' })).toHaveCount(0);
   await expect(at.locator('.bubble-wrap')).toContainText('theme plan.md');
   for (const secret of [FOLDER, COMMAND, 'what-the-command-printed', '/work/shop']) expect(await at.content()).not.toContain(secret);
   await expect(at.getByText('You can read, until')).toBeVisible();
@@ -126,11 +132,14 @@ test('a guest sees nothing until the owner lets them in, then the chat as it goe
   const late = await guest(browser, link);
   await late.at.getByLabel('Your name, so they know who asks').fill('Eve');
   await late.at.getByRole('button', { name: 'Ask to come in' }).click();
-  await expect(late.at.getByRole('heading', { name: 'You cannot come in with this link' })).toBeVisible();
+  // While the guest is there the relay lets nobody else into their room.
+  await expect(late.at.getByRole('heading', { name: 'No answer yet' })).toBeVisible();
+  await at.goto('about:blank');
+  await expect(late.at.getByRole('heading', { name: 'You cannot come in with this link' })).toBeVisible({ timeout: 30_000 });
   await late.context.close();
 
   // The same browser comes back by itself, also after somebody else tried.
-  await at.reload();
+  await at.goBack();
   await expect(at.locator('.reply', { hasText: 'All green for the guest.' })).toBeVisible({ timeout: 20_000 });
 
   await dialog.getByRole('button', { name: 'End access: Mia' }).click();
