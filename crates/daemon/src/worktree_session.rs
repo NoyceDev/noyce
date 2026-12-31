@@ -684,8 +684,20 @@ async fn remove_worktree(
 /// `git worktree prune`: in a project used from Windows and WSL that drops every worktree of the
 /// other system too, as it finds no folder at their paths.
 async fn forget_entry(record: &WorktreeRecord) {
-    let args = ["worktree", "remove", "--force", &record.path];
-    let _ = run("git", Path::new(&record.repo), &args).await;
+    let (repo, path) = (Path::new(&record.repo), Path::new(&record.path));
+    let remove = async |it: &str| {
+        let ran = run("git", repo, &["worktree", "remove", "--force", it]).await;
+        ran.is_ok_and(|it| it.ok)
+    };
+    if remove(&record.path).await || path.exists() {
+        return;
+    }
+    // Git may know a folder that is gone by another spelling: a short name, or where a link goes.
+    // It also takes the end of a path, and these two names are of this chat only.
+    let mut names = path.iter().rev().filter_map(|it| it.to_str());
+    if let (Some(name), Some(own)) = (names.next(), names.next()) {
+        remove(&format!("{own}/{name}")).await;
+    }
 }
 
 /// Undoes a launch whose agent never started.
@@ -3511,6 +3523,16 @@ mod tests {
         let now = recover(root.path(), &record).await.expect("recover");
         assert!(now.is_none());
         assert_eq!(left(), ["theirs"], "looked at after its folder was deleted");
+
+        // Git resolved a link or a short name that Noyce kept.
+        let mut record = made("linked").await;
+        gone(&record);
+        let name = Path::new(&record.path).file_name().expect("name");
+        let linked = Path::new("/a link to").join("linked").join(name);
+        record.path = linked.to_string_lossy().into_owned();
+        let now = recover(root.path(), &record).await.expect("recover");
+        assert!(now.is_none());
+        assert_eq!(left(), ["theirs"], "known to Git by another path");
     }
 
     #[tokio::test]

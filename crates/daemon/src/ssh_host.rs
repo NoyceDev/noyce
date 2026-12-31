@@ -501,7 +501,8 @@ const REMOVE_WORKTREE_SCRIPT: &str = r#"case $2 in */.noyce/worktrees/checkouts/
 cd "$1" 2>/dev/null || exit 97
 git worktree remove --force "$2" >/dev/null 2>&1
 if [ -e "$2" ]; then rm -rf "$2" || exit 1; fi
-git worktree remove --force "$2" >/dev/null 2>&1
+git worktree remove --force "$2" >/dev/null 2>&1 ||
+git worktree remove --force "$(basename "$(dirname "$2")")/$(basename "$2")" >/dev/null 2>&1
 rmdir "$(dirname "$2")" 2>/dev/null
 git branch "$3" "$4" >/dev/null 2>&1
 exit 0"#;
