@@ -313,7 +313,7 @@ On first run Noyce checks each agent CLI and shows the command that fixes a miss
 
 ## Also included
 
-- **Tasks.** GitHub issues, Linear and Jira on one page. Filter to what is assigned to you, then start a chat or a worktree for an issue, on this computer or an SSH machine, or send it to a chat already working.
+- **Tasks.** GitHub issues, Linear and Jira on one page. Descriptions are shown as they were written, and a very long one says where it was cut. Filter to what is assigned to you, then start a chat or a worktree for an issue, on this computer or an SSH machine, or send it to a chat already working.
 - **Worktrees.** Every agent can run in its own worktree, with its branch shown in the chat header.
 - **A tidy chat list.** Pin a chat to the top of its project, or snooze it until later; it comes back at its time, or sooner when it needs you. If you turn it on in Settings, finished chats are archived after some days, and Noyce offers to remove worktrees that are merged and clean. You can also review every old worktree and delete the ones you choose, merged or not.
 - **Compare.** Send one request to two agents, each in its own worktree, and keep the answer you prefer.
@@ -333,7 +333,7 @@ On first run Noyce checks each agent CLI and shows the command that fixes a miss
 - **Chat state.** Overview shows the open requests, tasks, tests, decisions and changed files Noyce found in a chat. Tick them off, correct them, or mark a message yourself.
 - **Agents in the Browser pane.** Agents can click, type and scroll in their own chat's Browser pane while you watch, with a Stop button. They can fill a password field, but Noyce shows only its length and never returns the value, and they cannot type into card, bank or one-time-code fields.
 - **Live output of background tasks.** Choose a background task in the running activity above a chat's message box, and what it prints opens in a pane beside the chat and grows as it is printed. On the Running page, Output shows the same in a window. It is to read, copy and quote only: nothing is typed into the task. Claude Code, Codex and Antigravity tasks on this computer have it; other agents do not say where their output goes, so their tasks show only a name and a time.
-- **Running.** See the background tasks, processes and ports each chat's agent left running, plus Docker containers and Kubernetes pods on this computer and your SSH machines. Stop also ends the background terminals Codex started.
+- **Running.** See the background tasks, processes and ports each chat's agent left running, plus Docker containers and Kubernetes pods on this computer and your SSH machines. A task Antigravity may only run with your permission says that it waits for you. Stop also ends the background terminals Codex started.
 - **Integration tools.** Sign in to GitHub, GitLab, Bitbucket, Jira and Linear. Agents use typed tools for them, and each write asks you first unless you allow it under Agent tools. On Linear, agents can list, read, create and comment on issues and change their state.
 - **Agents arrange panes.** Agents can see, open, split and resize the workspace panes in their own chat.
 - **Terminal copy and paste.** Ctrl+C copies a selection and otherwise interrupts, Ctrl+V or Shift+Insert pastes, and right-click copies or pastes.
