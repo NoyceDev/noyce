@@ -330,3 +330,64 @@ async fn a_token_for_one_gitlab_server_is_not_sent_to_another() {
             .is_err()
     );
 }
+
+/// How many requests a host holds at this moment, and the most it held at once.
+type Load = Arc<StdMutex<(usize, usize)>>;
+
+/// A host that takes a moment to answer every query about some repositories.
+async fn slow_host(load: Load) -> String {
+    let answer = |State(load): State<Load>, Json(body): Json<Value>| async move {
+        {
+            let mut load = load.lock().expect("lock");
+            load.0 += 1;
+            load.1 = load.1.max(load.0);
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        load.lock().expect("lock").0 -= 1;
+        let query = body["query"].as_str().unwrap_or_default().to_owned();
+        let mut data = json!({
+            "viewer": {"login": "ada"},
+            "currentUser": {"username": "ada"},
+            "rateLimit": {"cost": 1, "remaining": 4000, "limit": 5000},
+        });
+        for at in (0..GITHUB_BATCH).filter(|at| query.contains(&format!("r{at}: "))) {
+            data[format!("r{at}")] = json!({"nameWithOwner": "Acme/app"});
+        }
+        for at in (0..GITLAB_BATCH).filter(|at| query.contains(&format!("p{at}: "))) {
+            data[format!("p{at}")] = json!({"fullPath": "Acme/app"});
+        }
+        Json(json!({ "data": data }))
+    };
+    spawn(
+        Router::new()
+            .route("/graphql", post(answer))
+            .with_state(load),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn many_repositories_are_asked_about_side_by_side() {
+    let names: Vec<String> = (0..25).map(|n| format!("acme/app{n}")).collect();
+    let asked: BTreeSet<String> = names.into_iter().collect();
+
+    let load = Load::default();
+    let api = slow_host(Arc::clone(&load)).await;
+    let read = github(Ok(source(Provider::Github, api)), &[], &asked)
+        .await
+        .expect("github");
+    assert_eq!(read.unseen, Vec::<String>::new());
+    assert_eq!(
+        load.lock().expect("lock").1,
+        3,
+        "25 repositories, 10 a query"
+    );
+
+    let load = Load::default();
+    let api = slow_host(Arc::clone(&load)).await;
+    let read = gitlab(&source(Provider::Gitlab, api), &asked)
+        .await
+        .expect("gitlab");
+    assert_eq!(read.unseen, Vec::<String>::new());
+    assert_eq!(load.lock().expect("lock").1, AT_ONCE);
+}
