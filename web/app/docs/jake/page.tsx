@@ -42,7 +42,8 @@ const settings: [string, string, string][] = [
   ["Take on tickets", "He works on tickets. Off, he still answers and reminds you.", "Off"],
   ["On my phone", "Text him from your phone.", "Off"],
   ["Thinks with", "The agent and model behind his answers.", "Whoever has room"],
-  ["Good morning", "A message with what the day has, at a time you choose.", "Off"],
+  ["Failing checks", "A message each time checks on your branches fail. Off, they are only in his good morning. Needs Checks under Watches.", "On"],
+  ["Good morning", "A message with what the day has, at a time you choose. You also choose what is in it: finished work, failing checks, automations, merge conflicts, reviews and questions, mail, tickets and your day.", "Off"],
   ["Things you may have forgotten", "Reviews, questions and promises that waited for a day.", "On"],
   ["Delete old messages", "After a week, a month, 3 months or a year. Important messages stay.", "Never"],
   ["Text him from", "Your own Slack or Discord bot.", "Not linked"],
@@ -68,7 +69,7 @@ export default function Page() {
     <DocPage
       path="/docs/jake"
       published="2026-12-24"
-      updated="2026-12-26"
+      updated="2026-12-31"
       title="Jake, the Sidekick You Can Text"
       answer="Jake is your sidekick in Noyce. You text him what you want in plain words, and he gets it done with the coding agents you already have: a ticket, a review, a question, a reminder. Nothing other people would see goes out until you say yes, unless you allowed that kind of thing."
     >
@@ -93,6 +94,7 @@ export default function Page() {
           <li>{"The other way round: say in any chat that Jake should know something or remind you, and its agent leaves him a note. He shows which chat it came from, and does nothing else for it until you say so."}</li>
           <li>{"What you would click in Noyce: make a folder, clone a repository, look at changes, commit, push, open or merge a pull request, tidy up chats."}</li>
           <li>{"Everyday things: reminders on days and times you choose, timers, lists, questions, and work to do later or every week."}</li>
+          <li>{"Your automations: which ones there are, when each runs next, how the last runs went and what one of them found. He can also run, pause or stop one, or make a new one, on the computer you name."}</li>
           <li>{"Your calendar and mail, once connected: what is on, where the gaps are, who wrote. He writes answers and events for you."}</li>
         </ul>
         <p>{"Say how you want it done and he passes that on: what to leave alone, who does it, and whether another agent checks it. He adds no steps of his own."}</p>
@@ -147,7 +149,9 @@ export default function Page() {
       <section>
         <h2>{"How do I connect calendar and mail?"}</h2>
         <p>{"In Settings > Jake, under Calendar and mail. Use a mail address with an app password (iCloud, Fastmail, Yahoo, GMX, mailbox.org, Gmail's mail and others, or your own server), or a calendar's private link, which also covers Google and Outlook calendars; a link can be read but not changed. Passwords are kept in the secret store of each of your computers and travel between them only encrypted. He never marks mail as read and never deletes it."}</p>
-        <p>{"Good morning, in the same settings, has him say at a time you choose what the day has and what waits for you. All his times are yours: he goes by the time zone of the device you last talked to him from, also while he runs on a server with another clock. Things you may have forgotten brings up reviews and questions that waited for a day, and what you wrote you would do, once each."}</p>
+        <p>{"Good morning, in the same settings, has him say at a time you choose what the day has and what waits for you. A switch for each part decides what is in it: finished work, failing checks, automations, merge conflicts, reviews and questions, mail, tickets and your day. Automations are the scheduled tasks and bots of the computer he is on: which ran since yesterday, which failed, did not start or wait for you, and which run today. You can also just tell him: leave mail out of the good morning. If you want something in it that is not there, ask him to do that every morning."}</p>
+        <p>{"Failing checks, under Speaks up, decides whether he writes each time checks on your branches fail. With it off he sends no message and no notification about them; they are in his good morning, he still answers when you ask, and rules that start work on failed checks go on."}</p>
+        <p>{"All his times are yours: he goes by the time zone of the device you last talked to him from, also while he runs on a server with another clock. Things you may have forgotten brings up reviews and questions that waited for a day, and what you wrote you would do, once each."}</p>
       </section>
       <section id="kept">
         <h2>{"Where is he kept?"}</h2>

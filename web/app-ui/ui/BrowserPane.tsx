@@ -16,9 +16,8 @@ import { EmptyState } from './Primitives';
 import { LoadError, SkRows, SlowNotice, useSlowLoading } from './Skeleton';
 import { AnnotateBar, AnnotateButton, AnnotateTray, useAnnotate, type AnnotateBridge, type AnnotateState } from './AnnotateTray';
 import { revealActiveTab } from './tabStrip';
-import { agentUsesBrowser } from './agent-browser';
 
-type Bounds = { x: number; y: number; width: number; height: number };
+type Bounds = { x: number; y: number; width: number; height: number; radius?: number };
 type Tab = { id: string; url: string };
 type BrowserEvent =
   | { kind: 'tab'; url: string }
@@ -114,9 +113,20 @@ export const browserHere = (source: Source) => source.kind === 'local' || Boolea
 const AGENT_HOLD_MS = 2000;
 /** How long a page may go on loading after it opened before an agent works with what is there. */
 const SETTLE_MS = 10_000;
-/** How long the page of a tab waits for the next pane that shows it, before it is closed. */
-const PARTING_MS = 3000;
-const parting = new Map<string, number>();
+/** Pages that are out of view, the longest away first. Whoever shows their tab next finds them as they were. */
+const resting = new Set<string>();
+/** How many pages stay open out of view. One more closes the one that was away the longest. */
+const MAX_RESTING = 8;
+/** Pages whose tab the person closed: these close at once. */
+const closing = new Set<string>();
+
+/** How round the page's corners are: as its panel's where it reaches the bottom of it, else square. */
+function cornerRadius(host: HTMLElement, bottom: number) {
+  const panel = host.closest('.panel');
+  if (!panel || Math.abs(panel.getBoundingClientRect().bottom - bottom) > 2) return 0;
+  const style = getComputedStyle(panel);
+  return Math.max(0, Math.round((parseFloat(style.borderBottomLeftRadius) || 0) - (parseFloat(style.borderBottomWidth) || 0)));
+}
 
 function readStoredTabs(key: string, legacyKey: string, initialUrl: string) {
   const initial = { tabs: [{ id: crypto.randomUUID(), url: allowedBrowserUrl(initialUrl) ? initialUrl : '' }] };
@@ -385,6 +395,7 @@ export function BrowserPane({
     } catch (cause) { setNotice(`Could not remove the bookmark. ${browserError(cause)}`); }
   };
   const close = (id: string) => {
+    closing.add(nativeId(id));
     setModel((current) => {
       const index = current.tabs.findIndex((tab) => tab.id === id);
       const tabs = current.tabs.filter((tab) => tab.id !== id);
@@ -646,7 +657,8 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
   }, [visible, focusAddressSeq]);
   const bounds = () => {
     const rect = host.current?.getBoundingClientRect();
-    return aboveNotices(browserViewBounds({ x: Math.round(rect?.x ?? 0), y: Math.round(rect?.y ?? 0), width: Math.round(rect?.width ?? 0), height: Math.round(rect?.height ?? 0) }, agentActiveRef.current));
+    const area = aboveNotices(browserViewBounds({ x: Math.round(rect?.x ?? 0), y: Math.round(rect?.y ?? 0), width: Math.round(rect?.width ?? 0), height: Math.round(rect?.height ?? 0) }, agentActiveRef.current));
+    return host.current ? { ...area, radius: cornerRadius(host.current, area.y + area.height) } : area;
   };
   const suggestions = focused && draft !== tab.url ? suggestAddresses(draft, hits, bookmarks) : [];
   const bookmarked = bookmarks.some((item) => item.url === tab.url);
@@ -690,9 +702,7 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
 
   useEffect(() => {
     if (!bridge || !host.current) return;
-    if (parting.has(nativeId)) {
-      window.clearTimeout(parting.get(nativeId));
-      parting.delete(nativeId);
+    if (resting.delete(nativeId)) {
       started.current = true;
       visit.current ??= { id: crypto.randomUUID(), url: tab.url, title: '', favicon: '' };
     }
@@ -762,14 +772,18 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
       window.removeEventListener('resize', schedule);
       document.removeEventListener('visibilitychange', schedule);
       document.removeEventListener('toggle', schedule, true);
-      if (started.current && chat && agentUsesBrowser(chat.id)) {
-        // The chat leaves or enters the screen: the next pane with this tab takes the page over as it is.
+      const closed = closing.delete(nativeId);
+      if (started.current && closed) void bridge.close(nativeId).catch(() => undefined);
+      else if (started.current) {
+        // Another chat or page is on screen: the page stays as it is until its tab shows again.
         void bridge.setVisible(false, nativeId).catch(() => undefined);
-        parting.set(nativeId, window.setTimeout(() => {
-          parting.delete(nativeId);
-          void bridge.close(nativeId).catch(() => undefined);
-        }, PARTING_MS));
-      } else if (started.current) void bridge.close(nativeId).catch(() => undefined);
+        resting.add(nativeId);
+        for (const oldest of resting) {
+          if (resting.size <= MAX_RESTING) break;
+          resting.delete(oldest);
+          void bridge.close(oldest).catch(() => undefined);
+        }
+      }
       started.current = false;
     };
   }, [bridge, nativeId, browserProfileId]); // eslint-disable-line react-hooks/exhaustive-deps

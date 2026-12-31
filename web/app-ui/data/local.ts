@@ -372,6 +372,7 @@ export class LocalSource implements Source {
   readonly kind = 'local' as const;
 
   readonly desktop = {
+    owner: this,
     get: <T,>(path: string) => get<T>(`/api/v1/${path}`),
     post: <T,>(path: string, body?: unknown, timeoutMs?: number) => send<T>(`/api/v1/${path}`, 'POST', body ?? {}, timeoutMs),
     put: <T,>(path: string, body?: unknown) => send<T>(`/api/v1/${path}`, 'PUT', body ?? {}),

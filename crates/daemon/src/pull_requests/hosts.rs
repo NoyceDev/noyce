@@ -32,6 +32,8 @@ const GITHUB_BATCH: usize = 10;
 const GITLAB_BATCH: usize = 4;
 /// Bitbucket needs one request for each pull request's checks: only this many are read.
 const BITBUCKET_CHECKS: usize = 15;
+/// Requests one host answers at the same time: a person with many repositories does not wait for
+/// each batch in turn.
 const AT_ONCE: usize = 4;
 
 /// One open pull request as a host reports it. What it did not say is `None` or `unknown`.
@@ -475,8 +477,20 @@ async fn github(
     let mut points = 0_u32;
     'ways: for way in &ways {
         let mut unseen = Vec::new();
-        for (at, batch) in left.chunks(GITHUB_BATCH).enumerate() {
-            let reply = match ask_github(way, &github_query(batch, at == 0)).await {
+        let batches: Vec<_> = left.chunks(GITHUB_BATCH).enumerate().collect();
+        let asking: Vec<_> = batches
+            .iter()
+            .map(|(at, batch)| {
+                let query = github_query(batch, *at == 0);
+                async move { ask_github(way, &query).await }
+            })
+            .collect();
+        let mut replies = stream::iter(asking).buffered(AT_ONCE);
+        for (at, batch) in batches {
+            let Some(reply) = replies.next().await else {
+                break;
+            };
+            let reply = match reply {
                 Ok(reply) => reply,
                 Err(error) => {
                     let stop = error.code == "rate_limited";
@@ -663,8 +677,19 @@ async fn gitlab(source: &ListSource, repos: &BTreeSet<String>) -> Result<Read, F
             .for_each(|pr| read.add(pr));
     }
     let asked: Vec<&String> = repos.iter().filter(|repo| plain(repo)).collect();
+    let asking: Vec<_> = asked
+        .chunks(GITLAB_BATCH)
+        .map(|batch| {
+            let (query, url) = (gitlab_repos(batch), url.as_str());
+            async move { ask_gitlab(source, url, &query).await }
+        })
+        .collect();
+    let mut replies = stream::iter(asking).buffered(AT_ONCE);
     for batch in asked.chunks(GITLAB_BATCH) {
-        let reply = ask_gitlab(source, &url, &gitlab_repos(batch)).await?;
+        let Some(reply) = replies.next().await else {
+            break;
+        };
+        let reply = reply?;
         for (at, repo) in batch.iter().enumerate() {
             let Some(found) = reply["data"]
                 .get(format!("p{at}"))

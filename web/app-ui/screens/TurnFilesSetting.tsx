@@ -3,20 +3,21 @@ import { useCallback, useEffect, useState } from 'react';
 import type { DesktopApi } from '../data/source';
 import { Confirm } from '../ui/Confirm';
 import { reason } from '../ui/format';
+import { useKept } from '../data/kept';
 import { SkInline } from '../ui/Skeleton';
 import { Group, Row, Switch } from './Settings';
 
 type Features = Record<string, boolean>;
 
 export function TurnFilesSetting({ api }: { api: DesktopApi }) {
-  const [on, setOn] = useState<boolean | null>(null);
+  const [on, setOn] = useKept<boolean | null>(api, 'turn files', null);
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState('');
   const load = useCallback(() => {
     setError('');
     api.get<Features>('settings/features').then((now) => setOn(now.turn_pictures_enabled !== false))
       .catch((e: unknown) => setError(`This setting could not be read: ${reason(e, 'the computer did not answer')}.`));
-  }, [api]);
+  }, [api, setOn]);
   useEffect(load, [load]);
   const save = async (next: boolean) => {
     setError('');

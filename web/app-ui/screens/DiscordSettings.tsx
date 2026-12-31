@@ -3,6 +3,7 @@
 // notifications. Works the same on the desktop and on a phone over Remote. The token goes
 // straight to the desktop's system credential store; Noyce only shows whether one is set.
 import { useCallback, useEffect, useState } from 'react';
+import { useKept } from '../data/kept';
 import { Icon } from '../ui/Icon';
 import type { Source } from '../data/source';
 import { PasswordInput } from '../ui/PasswordInput';
@@ -50,7 +51,7 @@ function leaseWords(lease: Lease, phone: boolean): string {
 
 export function DiscordSettings({ source }: { source: Source }) {
   const phone = source.kind === 'account';
-  const [data, setData] = useState<Overview | null>(null);
+  const [data, setData] = useKept<Overview | null>(source, 'discord', null);
   const [token, setToken] = useState('');
   const [editing, setEditing] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
@@ -70,7 +71,7 @@ export function DiscordSettings({ source }: { source: Source }) {
     setChannel((current) => current || next.notifications.channel_id);
     setAppId((current) => current || next.app_id || '');
     return next;
-  }, [source]);
+  }, [source, setData]);
   useEffect(() => {
     void load().catch((e: Error) => setNotice(e.message || 'Noyce did not answer. Check that it is running, then reopen Settings.'));
     const timer = window.setInterval(() => { void load().catch(() => undefined); }, 5000);

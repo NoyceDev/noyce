@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { Source } from './source';
 import { useDataChanged } from './changes';
+import { useKept } from './kept';
 import { loadMachines, type MachineInventory } from './machines';
 
 /**
@@ -9,14 +10,14 @@ import { loadMachines, type MachineInventory } from './machines';
  * `pollMs` while given (connection states of remote chats change without an event).
  */
 export function useMachines(source: Source, { enabled = true, pollMs }: { enabled?: boolean; pollMs?: number } = {}): { inventory: MachineInventory | null; error: string; reload: () => void } {
-  const [inventory, setInventory] = useState<MachineInventory | null>(null);
+  const [inventory, setInventory] = useKept<MachineInventory | null>(source, 'machines', null);
   const [error, setError] = useState('');
   const reload = useCallback(() => {
     if (!enabled) return;
     loadMachines(source)
       .then((r) => { setInventory({ machines: r.machines, sessions: r.sessions, tunnels: r.tunnels }); setError(''); })
       .catch((e: Error) => setError(e?.message || 'no answer'));
-  }, [source, enabled]);
+  }, [source, enabled, setInventory]);
   useEffect(() => { reload(); }, [reload]);
   useEffect(() => {
     if (!enabled || !pollMs) return undefined;

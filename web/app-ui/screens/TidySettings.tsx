@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { DesktopApi } from '../data/source';
+import { useKept } from '../data/kept';
 import { SkInline } from '../ui/Skeleton';
 import { reason } from '../ui/format';
 
@@ -12,13 +13,13 @@ type Tidy = { archive_after_days: number | null; offer_worktrees: boolean };
 const DAYS = [3, 7, 14, 30];
 
 export function TidySettings({ api }: { api: DesktopApi }) {
-  const [value, setValue] = useState<Tidy | null>(null);
+  const [value, setValue] = useKept<Tidy | null>(api, 'tidy settings', null);
   const [error, setError] = useState('');
   const [reviewing, setReviewing] = useState(false);
   const load = useCallback(() => {
     setError('');
     api.get<Tidy>('settings/tidy').then(setValue).catch((e: Error) => setError(`These settings could not be read: ${reason(e, 'the computer did not answer')}.`));
-  }, [api]);
+  }, [api, setValue]);
   useEffect(load, [load]);
   const save = (change: Partial<Tidy>) => {
     if (!value) return;

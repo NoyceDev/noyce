@@ -1,13 +1,17 @@
 //! What the person asked for later: Jake says it, or does it, when it is time. Works whether or
 //! not he is turned on for tickets.
 
-use super::desk::{ALL_DAY, Desk};
+use super::desk::Desk;
+use super::local::ended;
 use super::tools::{one, text, word};
 use crate::automation::store;
+use crate::automation_runs::RunStatus;
+use crate::repo_triggers::TriggerKind;
+use crate::schedule::Repeat as Runs;
 use chrono::{DateTime, LocalResult, NaiveDateTime, Utc};
 use noyce_core::jake::{
-    DUE, EventSource, MORNING, Morning, News, REMINDER, Repeat, TaskStatus, morning,
-    morning_notice, next_due,
+    BriefKind, DUE, EventSource, MORNING, Morning, MorningPart, News, REMINDER, Repeat, TaskStatus,
+    morning, morning_notice, next_due,
 };
 use noyce_core::redact::redact_chat_content;
 use noyce_store::{Database, Error, JAKE, JakeTask, Reminder, Zone};
@@ -32,7 +36,11 @@ pub(super) async fn serve(db: Arc<Mutex<Database>>) {
             tokio::time::sleep(Duration::from_secs(5)).await;
             continue;
         }
-        let greets = store(&db, |db| Ok(morning_due(db, &db.zone()?.now())?.is_some()));
+        let greets = store(&db, |db| {
+            let out = db.jake_settings()?.morning_without;
+            let looks = !out.contains(&MorningPart::Day) || !out.contains(&MorningPart::Mail);
+            Ok(looks && morning_due(db, &db.zone()?.now())?.is_some())
+        });
         let desk = match greets.await {
             Ok(true) => super::desk::today(&db).await,
             _ => super::desk::Desk::default(),
@@ -108,10 +116,9 @@ fn greet<Z: chrono::TimeZone>(db: &Database, now: &DateTime<Z>, desk: Desk) -> R
     let utc = now.to_utc();
     let mut day = day(db, now)?;
     day.today.extend(desk.today);
-    // "All day" first, then by the clock.
-    day.today.sort_by_key(|it| (it.0 != ALL_DAY, it.0.clone()));
     (day.mail, day.unread) = (desk.mail, desk.unread);
-    let said = morning(&day);
+    automations(db, now, &mut day)?;
+    let said = morning(&day.without(&db.jake_settings()?.morning_without));
     db.jake_add_own(&id, MORNING, &said, utc)?;
     db.automation_notice(&id, JAKE, &morning_notice(&said))?;
     Ok(true)
@@ -152,6 +159,71 @@ fn day<Z: chrono::TimeZone>(db: &Database, now: &DateTime<Z>) -> Result<Morning,
         }
     }
     Ok(day)
+}
+
+/// How the scheduled tasks and bots of this computer went since yesterday, and which run today.
+fn automations<Z: chrono::TimeZone>(
+    db: &Database,
+    now: &DateTime<Z>,
+    day: &mut Morning,
+) -> Result<(), Error> {
+    let (zone, utc) = (now.timezone(), now.to_utc());
+    let recent = |at: DateTime<Utc>| at <= utc && utc - at < chrono::Duration::days(1);
+    let time = |at: &str| DateTime::parse_from_rfc3339(at).ok();
+    let once = |all: &mut Vec<String>, name: String| {
+        if !all.contains(&name) {
+            all.push(name);
+        }
+    };
+    // Failed runs are news only while he takes on tickets; here they are told either way.
+    let away = db.jake_brief_items(true)?.into_iter();
+    let away = away.filter(|it| it.kind == BriefKind::RunFailed && it.dismissed_at.is_some());
+    let away: Vec<String> = away.map(|it| it.event.external_id).collect();
+    day.news.retain(|it| it.kind != BriefKind::RunFailed);
+    for run in crate::automation_runs::load(db).unwrap_or_default() {
+        if run.request.jakes() {
+            continue;
+        }
+        let name = redact_chat_content(&run.request.name);
+        let waits = run.needs_you.is_some() || run.status == RunStatus::AwaitingApproval;
+        if run.status.active() && waits {
+            once(&mut day.stuck, name);
+        } else if !ended(&run).is_some_and(recent) {
+        } else if run.status == RunStatus::Completed {
+            once(&mut day.ran, name);
+        } else if run.status == RunStatus::Failed {
+            let id = format!("run:{}", run.id);
+            if !away.contains(&id) {
+                day.news.push(News {
+                    kind: BriefKind::RunFailed,
+                    id,
+                    title: name,
+                });
+            }
+        }
+    }
+    for job in crate::repo_triggers::load_jobs(db).unwrap_or_default() {
+        if job.paused || job.cancelled {
+            continue;
+        }
+        let name = redact_chat_content(&job.name);
+        if let Some(skip) = &job.last_skip
+            && matches!(skip.reason.as_str(), "could_not_start" | "missed")
+            && time(&skip.at).is_some_and(|at| recent(at.to_utc()))
+        {
+            once(&mut day.not_run, name.clone());
+        }
+        let next = time(&job.next_run_at).map(|at| at.with_timezone(&zone).naive_local());
+        if let Some(next) = next
+            && next.date() == now.naive_local().date()
+            && job.trigger_kind == TriggerKind::Interval
+            && job.repeat != Runs::Interval
+        {
+            day.runs_today
+                .push((next.format("%H:%M").to_string(), name));
+        }
+    }
+    Ok(())
 }
 
 /// Says or hands over all that is due at `now`. Answers whether anything was, and when the next is.
@@ -373,6 +445,88 @@ mod tests {
         assert!(
             db.jake_unanswered().unwrap().is_empty(),
             "no agent reads it"
+        );
+    }
+
+    /// What ran on its own overnight, what is stuck, and what runs today. His own runs are tasks.
+    #[test]
+    fn his_good_morning_tells_how_the_automations_went() {
+        let db = Database::open_in_memory().unwrap();
+        let mut settings = db.jake_settings().unwrap();
+        settings.morning_at = Some("08:30".parse().unwrap());
+        db.jake_set_settings(&settings).unwrap();
+        let run = |name: &str, source: &str, status: &str, at: &str, needs: Option<&str>| {
+            json!({
+                "id": format!("{name}-{at}"), "source": source, "source_id": "s", "event_key": name,
+                "name": name, "repo": "/r", "agent": "codex", "prompt": "p", "budget_usd": null,
+                "session_id": name, "approval_id": null, "status": status, "created_at": at,
+                "updated_at": at, "error": null, "saw_busy": false, "needs_you": needs,
+                "finished_at": needs.is_none().then_some(at),
+            })
+        };
+        let night = "2026-12-22T22:00:00Z";
+        let runs = json!([
+            run("Links", "job", "completed", "2026-12-20T22:00:00Z", None),
+            run(
+                "Dependencies",
+                "job",
+                "completed",
+                "2026-12-22T20:00:00Z",
+                None
+            ),
+            run("Dependencies", "job", "completed", night, None),
+            run("Tests", "job", "failed", night, None),
+            run(
+                "Triage",
+                "bot",
+                "running",
+                night,
+                Some("May I run npm test?")
+            ),
+            run("NOY-1", "jake", "completed", night, None),
+            run(
+                "Approve me",
+                "job",
+                "awaiting_approval",
+                night,
+                Some("Start it?")
+            ),
+        ]);
+        db.conn_execute_pref("automation_runs", &runs.to_string())
+            .unwrap();
+        let job = |name: &str, repeat: &str, next: &str, paused: bool, skip: Value| {
+            json!({
+                "id": name, "name": name, "repo": "/r", "trigger_kind": "interval",
+                "interval_minutes": 60, "timezone_offset_minutes": 0, "prompt": "p",
+                "paused": paused, "cancelled": false, "requires_approval": false,
+                "next_run_at": next, "last_run_at": null, "last_run_key": null, "repeat": repeat,
+                "time_of_day": "09:00", "last_skip": skip,
+            })
+        };
+        let today = "2026-12-23T04:00:00Z";
+        let missed = json!({"at": night, "reason": "could_not_start", "detail": "No folder"});
+        let jobs = json!([
+            job("Report", "daily", today, false, Value::Null),
+            job("Paused", "daily", today, true, Value::Null),
+            job("Hourly", "interval", today, false, Value::Null),
+            job("Backup", "daily", "2026-12-23T22:00:00Z", false, missed),
+        ]);
+        db.conn_execute_pref("automation_jobs", &jobs.to_string())
+            .unwrap();
+        assert!(greet(&db, &at("2026-12-23T08:30:10+05:00"), Desk::default()).unwrap());
+        assert_eq!(
+            db.jake_messages(DateTime::UNIX_EPOCH).unwrap()[0].text,
+            "Good morning.\n\n1 run failed:\n- Tests\n\n\
+             Automations waiting for you: Triage, Approve me.\n\nDid not start: Backup.\n\n\
+             Ran since yesterday: Dependencies.\n\n09:00: Report runs"
+        );
+
+        settings.morning_without = vec![MorningPart::Automations];
+        db.jake_set_settings(&settings).unwrap();
+        assert!(greet(&db, &at("2026-12-24T08:30:10+05:00"), Desk::default()).unwrap());
+        assert_eq!(
+            db.jake_messages(DateTime::UNIX_EPOCH).unwrap()[1].text,
+            "Good morning. Nothing is waiting for you."
         );
     }
 

@@ -11,6 +11,7 @@ import { LoadingState, SkInsights, SkLimits } from '../ui/Skeleton';
 import { EmptyState } from '../ui/Primitives';
 import { SpendingRules } from './automations/SpendingRules';
 import { useDataChanged } from '../data/changes';
+import { useKept } from '../data/kept';
 
 const RANGES: [Range, string][] = [['today', 'Today'], ['7d', '7 days'], ['30d', '30 days'], ['all', 'All time']];
 const SPANS: [Span, string][] = [['6m', '6 months'], ['1y', 'Year']];
@@ -49,7 +50,7 @@ function Limits({ limits, error, onRetry, onOpenLimitsSettings, children }: { li
         <section key={`${p.provider}:${p.account ?? ''}`} className="limit-card" aria-label={p.account ? `${p.name} ${p.account}` : p.name}>
           <div className="limit-head"><b>{p.name}</b>{p.account && <span className="faint small">{p.account}</span>}{p.plan && <span className="faint small">{p.plan}</span>}{p.authState && <span className="status warn">{p.authState === 'expired' ? 'Expired' : 'Auth required'}</span>}</div>
           {p.windows.length === 0 && <p className="faint small">{p.sourceIssue || (p.note === 'No reading yet' ? 'No reading yet. Run the agent once, or turn on its limits source in Settings > Agents.' : p.note || 'No limits reported yet.')}{p.limitsOff && (onOpenLimitsSettings ? ` Turn them on in Settings > Agents > ${p.name}.` : ` Turn them on in Noyce on your computer, in Settings > Agents > ${p.name}.`)}</p>}
-          {p.windows.length === 0 && p.limitsOff && onOpenLimitsSettings && <button type="button" className="btn sm" onClick={onOpenLimitsSettings}>Open {p.name} settings</button>}
+          {p.windows.length === 0 && p.limitsOff && onOpenLimitsSettings && <button type="button" className="btn sm outline" style={{ alignSelf: 'flex-start' }} onClick={onOpenLimitsSettings}>Open {p.name} settings</button>}
           {p.windows.map((w, i) => (
             <div key={i} className="limit-row">
               <div className="limit-line"><span className="grow">{w.label}</span><span className={`left ${usedTone(w.leftPct == null ? null : usedPct(w.leftPct))}`}>{w.leftPct == null ? 'Not reported' : `${usedPct(w.leftPct)}% used`}</span></div>
@@ -92,12 +93,12 @@ export function Insights({ source, limits, limitsError, onRetryLimits, onOpenLim
   const [range, setRange] = useState<Range>(() => {
     try { const v = localStorage.getItem('noyce-app-range'); return (RANGES.some(([r]) => r === v) ? v : '30d') as Range; } catch { return '30d'; }
   });
-  const [data, setData] = useState<Data | null>(null);
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
   /** Empty: all of them. */
   const [computer, setComputer] = useState('');
-  const [computers, setComputers] = useState<InsightsComputer[]>([]);
+  const [computers, setComputers] = useKept<InsightsComputer[]>(source, 'insights computers', []);
+  const [data, setData] = useKept<Data | null>(source, `insights ${range} ${computer}`, null);
 
   const [span, setSpan] = useState<Span>('6m');
   const used = data ? data.tokens > 0 || data.agents.length > 0 : false;
@@ -110,12 +111,11 @@ export function Insights({ source, limits, limitsError, onRetryLimits, onOpenLim
 
   useEffect(() => {
     try { localStorage.setItem('noyce-app-range', range); } catch { /* storage unavailable */ }
-    setData(null);
     setError('');
     let current = true;
     source.insights(range, computer || undefined).then((result) => { if (current) { setData(result); setComputers(result.computers ?? []); } }).catch((e: unknown) => { if (current) setError(e instanceof Error && e.message ? e.message : 'the desktop did not answer'); });
     return () => { current = false; };
-  }, [source, range, computer, reload]);
+  }, [source, range, computer, reload, setData, setComputers]);
   // A chat or project changed anywhere: refresh the numbers in place, without blanking them.
   useDataChanged(source, ['chats', 'projects'], () => {
     const asked = now.current;

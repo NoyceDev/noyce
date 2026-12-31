@@ -5,6 +5,7 @@
 
 import { BrandIcon } from '../ui/BrandIcon';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useKept } from '../data/kept';
 import type { DesktopApi } from '../data/source';
 import { desktopSpotifyBridge } from '../ui/spotify';
 import { Group, Row } from './Settings';
@@ -55,7 +56,7 @@ async function openInBrowser(url: string) {
 
 /** Loads the connection for one provider and keeps it fresh after a sign-in or sign-out. */
 export function useConnection(api: DesktopApi | null, provider: ConnectionProvider) {
-  const [item, setItem] = useState<ConnectionItem | null>(null);
+  const [item, setItem] = useKept<ConnectionItem | null>(api, `connection ${provider}`, null);
   const [loadError, setLoadError] = useState('');
   const reload = useCallback(async () => {
     if (!api) return;
@@ -66,7 +67,7 @@ export function useConnection(api: DesktopApi | null, provider: ConnectionProvid
     } catch (e) {
       setLoadError(e instanceof Error && e.message ? e.message : 'the desktop did not answer');
     }
-  }, [api, provider]);
+  }, [api, provider, setItem]);
   useEffect(() => { void reload(); }, [reload]);
   return { item, loadError, reload };
 }

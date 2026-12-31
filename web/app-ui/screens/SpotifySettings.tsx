@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useKept } from '../data/kept';
 import type { DesktopApi } from '../data/source';
 import { CopyButton } from '../ui/Copy';
 import { AskButton } from '../ui/Confirm';
@@ -10,9 +11,9 @@ import { useTransientNotice } from '../ui/live';
 import { Toast } from '../ui/Toast';
 
 export function SpotifySettings({ api }: { api: DesktopApi }) {
-  const [cfg, setCfg] = useState<SpotifyConfigPublic | null>(null);
+  const [cfg, setCfg] = useKept<SpotifyConfigPublic | null>(api, 'spotify', null);
   const [loadError, setLoadError] = useState('');
-  const [clientId, setClientId] = useState('');
+  const [clientId, setClientId] = useState(cfg?.client_id || '');
   const [busy, setBusy] = useState<'' | 'save' | 'connect' | 'test' | 'disconnect'>('');
   const toast = useTransientNotice();
   const [, setNotice] = toast;

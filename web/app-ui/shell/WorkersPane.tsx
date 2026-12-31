@@ -8,6 +8,7 @@ import { ReplyMarkdown } from '../ui/ReplyMarkdown';
 import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { Chat, Model, Source } from '../data/source';
 import { useDataChanged } from '../data/changes';
+import { useKept } from '../data/kept';
 import { Confirm } from '../ui/Confirm';
 import { Icon } from '../ui/Icon';
 import { Select, SelectOption } from '../ui/Select';
@@ -56,8 +57,9 @@ export interface WorkersData {
 
 /** This chat's one-task workers and its folder's plans, read again every few seconds while any run. */
 export function useWorkers(source: Source, chat: Chat): WorkersData {
-  const [workers, setWorkers] = useState<Worker[] | null>(null);
-  const [plans, setAllPlans] = useState<Plan[] | null>(null);
+  const conversation = conversationKey(chat);
+  const [workers, setWorkers] = useKept<Worker[] | null>(source, `workers ${conversation}`, null);
+  const [plans, setAllPlans] = useKept<Plan[] | null>(source, 'plans', null);
   const [agents, setAgents] = useState<AgentChoice[]>([]);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [autoMerge, setAutoMerge] = useState(false);
@@ -100,9 +102,8 @@ export function useWorkers(source: Source, chat: Chat): WorkersData {
     } finally {
       inFlight.current = false;
     }
-  }, [source, leadId]);
-  const conversation = conversationKey(chat);
-  useEffect(() => { loaded.current = false; seenAttention.current = null; setWorkers(null); setAllPlans(null); setFailed(''); }, [conversation]);
+  }, [source, leadId, setWorkers, setAllPlans]);
+  useEffect(() => { loaded.current = false; seenAttention.current = null; setFailed(''); }, [conversation]);
   useEffect(() => { void reload(); }, [reload]);
   const folderPlans = plans === null ? null : plansForChat(plans, chat, chat.workspace);
   useEffect(() => {
@@ -364,7 +365,7 @@ export function WorkersPane({ source, chat, position, layoutControl, onClose, on
         {layoutControl}
         <span className="grow ellipsis"><b>Workers</b> <span className="faint">{chat.project}</span></span>
         {!composing && several && <PauseButtons states={states} target={{}} name="" busy={busy} onControl={control} />}
-        {!composing && <button type="button" className="btn sm primary" onClick={() => { setComposing(true); setNote(''); }}><Icon name="plus" size={14} />New plan</button>}
+        {!composing && <button type="button" className="btn sm primary" aria-label="New plan" onClick={() => { setComposing(true); setNote(''); }}><Icon name="plus" size={14} /><span className="btn-text">New plan</span></button>}
         <button type="button" className="icon-btn" aria-label="Refresh workers" title="Read the workers again" onClick={() => void reload()}><Icon name="refresh" size={16} /></button>
         <button type="button" className="icon-btn" aria-label="Close Workers" title="Close. Workers keep running." onClick={onClose}><Icon name="close" size={16} /></button>
       </header>

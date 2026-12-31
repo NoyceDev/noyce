@@ -92,7 +92,8 @@ The server exposes the Noyce tools below, plus one typed tool for each connected
 - `noyce_worktree`: Manages worktrees: `list`, `status`, `setup_status`, `create` (`repo_path`,
   optional `branch`) and `remove`, which is refused while an agent runs in it.
 - `noyce_automation`: Manages scheduled and triggered jobs: `list_jobs`, `create_job`, `toggle_job`,
-  `run_job` and `list_runs`. Jobs follow the project's trust setting and never raise permissions.
+  `run_job`, `list_runs` (the newest 20 and how each went, or those of one job) and `read_run` (one
+  run with its whole result). Jobs follow the project's trust setting and never raise permissions.
 - `noyce_quota_status`: Reads provider quota windows with explicit trust labels
   (`exact | api | estimated | unknown`); unknown values are `null`. Optional `provider` filter.
 - `noyce_context`: Looks up what Noyce recorded about the calling chat, for an agent that

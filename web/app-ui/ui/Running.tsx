@@ -1,4 +1,5 @@
 import { useEffect, useId, useState, type ReactNode } from 'react';
+import { useKept } from '../data/kept';
 import type { Source } from '../data/source';
 import { Confirm } from './Confirm';
 import { Icon } from './Icon';
@@ -238,8 +239,8 @@ function placesOf(chats: RunningChat[], places: Places | null): { list: Place[];
 
 /** What runs now, by place: chats at work, Compose projects and pods. Attribution, job lifecycle and which containers may stop are decided in Rust. */
 export function Running({ source, onOpenChat }: { source: Source; onOpenChat?: (id: string) => void }) {
-  const [chats, setChats] = useState<RunningChat[] | null>(null);
-  const [places, setPlaces] = useState<Places | null>(null);
+  const [chats, setChats] = useKept<RunningChat[] | null>(source, 'running chats', null);
+  const [places, setPlaces] = useKept<Places | null>(source, 'running places', null);
   const [error, setError] = useState('');
   const [refresh, setRefresh] = useState(0);
   const [stopping, setStopping] = useState<{ list: Container[]; name: string } | null>(null);
@@ -273,7 +274,7 @@ export function Running({ source, onOpenChat }: { source: Source; onOpenChat?: (
     };
     void load();
     return () => { stopped = true; clearTimeout(timer); document.removeEventListener('visibilitychange', onVisible); };
-  }, [source, refresh]);
+  }, [source, refresh, setChats, setPlaces]);
 
   const stop = async ({ list, name }: { list: Container[]; name: string }) => {
     try {

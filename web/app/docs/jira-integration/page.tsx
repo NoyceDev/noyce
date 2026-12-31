@@ -80,7 +80,7 @@ export default function Page() {
   return (
     <DocPage
       path={path}
-      updated="2026-12-19"
+      updated="2026-12-31"
       published="2026-12-05"
       title={title}
       answer="To connect Jira to Claude Code, Codex or Antigravity, run the agent in Noyce and open Settings, Jira: select Sign in with Jira, or enter your Jira Cloud site URL, Atlassian email and an API token. You can then start a chat from a Jira issue with its key, summary and description as the first prompt, let the agent search, comment on and move issues with your approval, and have Noyce comment on the issue when you open a pull request or merge the work. This is a setting in Noyce, not a plugin installed into Claude Code."
@@ -142,7 +142,8 @@ export default function Page() {
         <ol>
           <li>Select Tasks in the left pane and choose Jira, or Browse issues in Settings, Jira.</li>
           <li>By default the list shows unresolved issues assigned to you, newest first. Type a key or words from the summary to filter, or turn off Assigned to me.</li>
-          <li>For a custom search, select JQL and enter a query. While a JQL query is set, the search box and Assigned to me are paused.</li>
+          <li>With Assigned to me off, the list shows everyone&apos;s unresolved issues, the ones changed last first. A search then also finds issues that are done.</li>
+          <li>For a custom search, open Browse issues in Settings, Jira, select JQL and enter a query. While a JQL query is set, the search box and Assigned to me are paused. Jira refuses a query that only sorts, so name at least a project, a person or a date.</li>
           <li>Select an issue, then choose the Project folder and the Agent: Claude Code, Codex or Antigravity.</li>
           <li>Select Start chat to work in the project folder, or Start in worktree to work on a new branch named after the key, such as <code>eng-42</code> for ENG-42.</li>
         </ol>

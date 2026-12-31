@@ -24,7 +24,7 @@ export function binaryPath(): string {
 }
 
 // Ports fetch refuses to connect to ("bad port"); the OS can hand one out as a free port.
-const FETCH_BLOCKED = new Set([4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080]);
+const FETCH_BLOCKED = new Set([1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080]);
 
 async function freePort(): Promise<number> {
   for (;;) {

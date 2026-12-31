@@ -9,6 +9,7 @@ import { LoadingState, SkSettings } from '../ui/Skeleton';
 import { Group, Row } from './Settings';
 import { LostDevice } from './LostDevice';
 import { useDataChanged } from '../data/changes';
+import { useKept } from '../data/kept';
 import type { Source } from '../data/source';
 
 // Matches the window the desktop picker uses to call a desktop online.
@@ -21,7 +22,7 @@ type Pending = { kind: 'desktop'; item: Desktop } | { kind: 'device'; item: Devi
 
 /** The account's desktops and the phones and browsers paired with them, each removable from here. */
 export function AccountDevices({ source }: { source?: Source } = {}) {
-  const [dir, setDir] = useState<Directory | null>(null);
+  const [dir, setDir] = useKept<Directory | null>(source ?? null, 'account devices', null);
   const [error, setError] = useState('');
   const [pending, setPending] = useState<Pending | null>(null);
   const [busy, setBusy] = useState(false);
@@ -44,7 +45,7 @@ export function AccountDevices({ source }: { source?: Source } = {}) {
     } catch (e) {
       setError(`Could not load your devices: ${e instanceof Error ? e.message : 'unknown error'}. Check your connection, then select Retry.`);
     }
-  }, []);
+  }, [setDir]);
   useEffect(() => { void load(); }, [load]);
   // A desktop that admits or drops a phone says so over the Remote link: the list updates at once.
   useDataChanged(source, ['devices'], () => void load(), 400);

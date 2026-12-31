@@ -1,31 +1,37 @@
 // Spending limits for every chat: warn, or stop, when a chat's estimated cost passes an amount.
 // Shown in Insights next to cost and limits. Stored as the desktop's guardrail rules.
-import { type FormEvent, useCallback, useEffect, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { Icon } from '../../ui/Icon';
 import type { DesktopApi } from '../../data/source';
+import { useKept } from '../../data/kept';
 import { type Rule, STOP_ID, WARN_ID, parseAmount, ruleText, spendingErrors } from './spending';
 import { useTransientNotice } from '../../ui/live';
 import { Toast } from '../../ui/Toast';
 
+/** The amount of one rule as it stands in its field. */
+const amountOf = (rules: Rule[] | null, id: string) => String(rules?.find((rule) => rule.id === id)?.max_spend_usd || '');
+
 export function SpendingRules({ api }: { api: DesktopApi }) {
-  const [rules, setRules] = useState<Rule[] | null>(null);
+  const [rules, setRules] = useKept<Rule[] | null>(api, 'spending rules', null);
   const [loadError, setLoadError] = useState('');
-  const [warn, setWarn] = useState('');
-  const [stop, setStop] = useState('');
+  const [warn, setWarn] = useState(() => amountOf(rules, WARN_ID));
+  const [stop, setStop] = useState(() => amountOf(rules, STOP_ID));
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
   const toast = useTransientNotice();
   const [, say] = toast;
 
+  // What is being typed is never replaced by an answer that was still on its way.
+  const typed = useRef(false);
   const load = useCallback(() => {
     setLoadError('');
     api.get<Rule[]>('rules').then((items) => {
       setRules(items);
-      const amount = (id: string) => items.find((rule) => rule.id === id)?.max_spend_usd;
-      setWarn(amount(WARN_ID) ? String(amount(WARN_ID)) : '');
-      setStop(amount(STOP_ID) ? String(amount(STOP_ID)) : '');
+      if (typed.current) return;
+      setWarn(amountOf(items, WARN_ID));
+      setStop(amountOf(items, STOP_ID));
     }).catch((e: Error) => setLoadError(e.message || 'the desktop did not answer'));
-  }, [api]);
+  }, [api, setRules]);
   useEffect(load, [load]);
 
   const errors = spendingErrors(warn, stop);
@@ -41,13 +47,13 @@ export function SpendingRules({ api }: { api: DesktopApi }) {
       ? api.del(`rules/${id}`)
       : api.post('rules', { id, project_id: null, agent: null, max_spend_usd: amount, max_turns: null, action });
     Promise.all([write(WARN_ID, parseAmount(warn), 'Warn'), write(STOP_ID, parseAmount(stop), 'HardStop')])
-      .then(() => { say('Saved.'); load(); })
+      .then(() => { typed.current = false; say('Saved.'); load(); })
       .catch((e: Error) => setProblem(`Could not save: ${e.message || 'the desktop did not answer'}. Check that Noyce is running, then try again.`))
       .finally(() => setBusy(false));
   };
 
   return (
-    <section className="spend-limits" aria-labelledby="spend-title">
+    <section className="spend-limits" aria-labelledby="spend-title" onInput={() => { typed.current = true; }}>
       <h2 id="spend-title">Spending limits</h2>
       <p className="faint small">For every chat, using the estimated cost shown in Insights. Leave a box empty to turn that limit off.</p>
       {loadError ? (

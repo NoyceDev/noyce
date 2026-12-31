@@ -186,6 +186,8 @@ pub struct BriefItemRow {
     pub created_at: DateTime<Utc>,
     /// When the person put it away.
     pub dismissed_at: Option<DateTime<Utc>>,
+    /// Known to him and not said: the person does not want to be written to about it.
+    pub quiet: bool,
 }
 
 /// Applies schema v25: Jake's events, tasks, steps and outbox.
@@ -327,6 +329,26 @@ pub(crate) fn migrate_v30(conn: &mut Connection) -> Result<(), Error> {
     }
     tx.execute(
         "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (30, datetime('now'))",
+        [],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Applies schema v36: news he keeps to himself. Not required: a row can come from a machine that
+/// does not have it.
+pub(crate) fn migrate_v36(conn: &mut Connection) -> Result<(), Error> {
+    let has: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jake_brief_item') WHERE name='quiet')",
+        [],
+        |row| row.get(0),
+    )?;
+    let tx = conn.savepoint()?;
+    if !has {
+        tx.execute_batch("ALTER TABLE jake_brief_item ADD COLUMN quiet INTEGER;")?;
+    }
+    tx.execute(
+        "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (36, datetime('now'))",
         [],
     )?;
     tx.commit()?;
@@ -516,6 +538,16 @@ impl Database {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// Keeps a brief item to himself: he knows it, and does not write to the person about it.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if persistence fails.
+    pub fn jake_hush(&self, id: i64) -> Result<(), Error> {
+        self.conn
+            .execute("UPDATE jake_brief_item SET quiet = 1 WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
     /// Puts a brief item away.
     ///
     /// # Errors
@@ -536,7 +568,7 @@ impl Database {
         let mut stmt = self.conn.prepare(
             "SELECT b.id, b.kind, b.task_id, b.created_at, b.dismissed_at,
                     e.id, e.source, e.kind, e.external_id, e.repo, e.project_key, e.title, e.url,
-                    e.labels_json, e.payload_redacted, e.updated_at, e.seen_at
+                    e.labels_json, e.payload_redacted, e.updated_at, e.seen_at, b.quiet
              FROM jake_brief_item b JOIN jake_event e ON e.id = b.event_id
              WHERE ?1 OR b.dismissed_at IS NULL
              ORDER BY b.created_at DESC, b.id DESC",
@@ -548,6 +580,7 @@ impl Database {
                 task_id: row.get(2)?,
                 created_at: row.get(3)?,
                 dismissed_at: row.get(4)?,
+                quiet: row.get::<_, Option<bool>>(17)?.unwrap_or_default(),
                 event: JakeEvent {
                     id: row.get(5)?,
                     source: word(row, 6, EventSource::parse)?,
@@ -1119,6 +1152,28 @@ mod tests {
         let db = Database::open(&path).unwrap();
         assert_eq!(db.jake_task("t1").unwrap(), Some(task("t1", "lin-1")));
         db.jake_save_task(&task("t2", "lin-2")).unwrap();
+    }
+
+    #[test]
+    fn v36_upgrades_a_v35_database_and_keeps_its_news() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("v35.sqlite");
+        drop(Database::open(&path).unwrap());
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "ALTER TABLE jake_brief_item DROP COLUMN quiet;
+                 DELETE FROM schema_migrations WHERE version=36;
+                 INSERT INTO jake_event(id, source, kind, external_id, title, labels_json, payload_redacted, updated_at, seen_at)
+                 VALUES (1, 'ci', 'checks_failed', 'a/b#1', 'Fix', '[]', '', '2026-12-30T03:00:00Z', '2026-12-30T03:00:00Z');
+                 INSERT INTO jake_brief_item(id, event_id, kind, created_at)
+                 VALUES (1, 1, 'ci_red', '2026-12-30T03:00:00Z');",
+            )
+            .unwrap();
+        let db = Database::open(&path).unwrap();
+        assert!(!db.jake_brief_items(false).unwrap()[0].quiet, "it was said");
+        db.jake_hush(1).unwrap();
+        assert!(db.jake_brief_items(false).unwrap()[0].quiet);
     }
 
     #[test]

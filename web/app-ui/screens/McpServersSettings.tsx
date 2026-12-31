@@ -5,6 +5,7 @@ import { EmptyState } from '../ui/Primitives';
 import { useCallback, useEffect, useId, useState } from 'react';
 import type { DesktopApi } from '../data/source';
 import { useDataChanged, type ChangeFeed } from '../data/changes';
+import { useKept } from '../data/kept';
 import { Confirm } from '../ui/Confirm';
 import { CopyButton } from '../ui/Copy';
 import { reason } from '../ui/format';
@@ -37,7 +38,7 @@ function TestResult({ state }: { state?: TestState }) {
 }
 
 export function McpServersSettings({ api, source }: { api: DesktopApi; source?: ChangeFeed }) {
-  const [list, setList] = useState<McpList | null>(null);
+  const [list, setList] = useKept<McpList | null>(api, 'mcp servers', null);
   const [loadError, setLoadError] = useState('');
   const [draft, setDraft] = useState<Draft | null>(null);
   const [tests, setTests] = useState<Record<string, TestState>>({});
@@ -52,7 +53,7 @@ export function McpServersSettings({ api, source }: { api: DesktopApi; source?: 
     api.get<McpList>('settings/mcp-servers')
       .then(setList)
       .catch((e: unknown) => setLoadError(reason(e, 'the desktop did not answer')));
-  }, [api]);
+  }, [api, setList]);
   useEffect(load, [load]);
   // A server added or removed in another window shows here at once.
   useDataChanged(source, ['mcp'], load);

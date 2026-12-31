@@ -65,7 +65,7 @@ impl RunRequest {
     }
 
     /// A step of Jake's, also one he sent from another computer.
-    fn jakes(&self) -> bool {
+    pub(crate) fn jakes(&self) -> bool {
         matches!(self.source.as_str(), "jake" | GUEST)
     }
 

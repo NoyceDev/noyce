@@ -4,6 +4,7 @@
 // Files reuses the diff pane for the pull request diff; Checks lists CI with failing logs.
 // `pr:new` is the create form for the chat's branch; once created it becomes `pr:<number>`.
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useKept } from '../data/kept';
 import { EmptyState, StatusBadge } from './Primitives';
 import type { Change, Chat, Source } from '../data/source';
 import { revealActiveTab } from './tabStrip';
@@ -105,7 +106,7 @@ function PrDetail({
   onToast: (message: string) => void;
 }) {
   const session = chat.id;
-  const [view, setView] = useState<PrView | null>(null);
+  const [view, setView] = useKept<PrView | null>(source, `pr ${session} ${number}`, null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [tab, setTab] = useState<Tab>('conversation');
@@ -164,7 +165,7 @@ function PrDetail({
     } finally {
       if (latest()) setLoading(false);
     }
-  }, [source, session, number]);
+  }, [source, session, number, setView]);
 
   useEffect(() => { void load(); }, [load]);
 

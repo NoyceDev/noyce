@@ -683,7 +683,7 @@ pub(super) async fn deliver(db: &Arc<Mutex<Database>>, item: &OutboxRow) -> Resu
     .await
 }
 
-pub(super) const ALL_DAY: &str = "All day";
+const ALL_DAY: &str = "All day";
 
 /// What the day has and who waits for an answer, for his good morning.
 #[derive(Debug, Default)]

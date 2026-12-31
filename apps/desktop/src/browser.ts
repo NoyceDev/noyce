@@ -8,6 +8,8 @@ export interface BrowserBounds {
   y: number;
   width: number;
   height: number;
+  /** How round the corners are, for a page that ends in a corner of its panel. */
+  radius?: number;
 }
 
 /** One note the user pinned on the page, with what the agent needs to find and change it. */
@@ -95,11 +97,13 @@ export function clampBrowserBounds(raw: unknown): BrowserBounds | null {
   const width = Number(r.width);
   const height = Number(r.height);
   if (![x, y, width, height].every(Number.isFinite)) return null;
+  const radius = Number(r.radius ?? NaN);
   return {
     x: Math.max(0, Math.round(x)),
     y: Math.max(0, Math.round(y)),
     width: Math.max(120, Math.min(4096, Math.round(width))),
     height: Math.max(120, Math.min(4096, Math.round(height))),
+    ...(Number.isFinite(radius) ? { radius: Math.max(0, Math.min(64, Math.round(radius))) } : {}),
   };
 }
 
@@ -305,7 +309,7 @@ export class EmbeddedBrowserController {
       this.host.contentView.addChildView(view);
       this.view = view;
     }
-    this.view.setBounds(bounds);
+    this.setBounds(bounds);
     const loaded = await this.load(url);
     return { url: loaded, partition: this.partition };
   }
@@ -342,8 +346,9 @@ export class EmbeddedBrowserController {
     }
   }
 
-  setBounds(bounds: BrowserBounds): void {
+  setBounds({ radius = 0, ...bounds }: BrowserBounds): void {
     this.view?.setBounds(bounds);
+    this.view?.setBorderRadius?.(radius);
   }
 
   setVisible(visible: boolean): void {

@@ -1,5 +1,6 @@
 //! Events, tasks and settings.
 
+use super::MorningPart;
 use crate::ledger::word_enum;
 use chrono::{DateTime, NaiveTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -418,6 +419,10 @@ pub struct JakeSettings {
     pub refines: bool,
     /// When he says good morning, in the person's own time. Without one he does not.
     pub morning_at: Option<NaiveTime>,
+    /// What the person does not want in it. A part added later is in it until they say so.
+    pub morning_without: Vec<MorningPart>,
+    /// Writes to them each time checks fail. Off, he still knows, and his good morning has it.
+    pub tells_checks: bool,
     /// The time zone the person is in, like `Asia/Karachi`, as the device they talk to him from
     /// says it. Until one did, the clock of the computer he runs on counts.
     pub time_zone: Option<String>,
@@ -510,6 +515,8 @@ impl Default for JakeSettings {
             nudges: true,
             refines: false,
             morning_at: None,
+            morning_without: Vec::new(),
+            tells_checks: true,
             time_zone: None,
             keep_days: None,
             cleared_at: None,
@@ -682,6 +689,7 @@ mod tests {
         use super::super::BriefKind;
         same!(
             BriefKind,
+            MorningPart,
             OutboxState,
             EventSource,
             EventKind,

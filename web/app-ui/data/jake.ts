@@ -2,6 +2,7 @@
 // from the desktop (`{"type":"jake"}`), which decides everything. Here it is only arranged.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { announceChange, useDataChanged } from './changes';
+import { useKept } from './kept';
 import type { Reply, Source } from './source';
 import { useToldByJake } from './told-by-jake';
 import { withAttachments } from '../ui/attachment-upload';
@@ -203,9 +204,9 @@ export function rowsOf(messages: JakeMessage[], now = new Date()): JakeRow[] {
 
 /** His state for places that only show how he is. Nothing is asked while the desktop has no Jake. */
 export function useJakeState(source: Source, enabled = true) {
-  const [state, setState] = useState<JakeState | null>(null);
+  const [state, setState] = useKept<JakeState | null>(source, 'jake state', null);
   const [error, setError] = useState('');
-  const load = useCallback(() => askJake(source, 'state').then((it) => { setState(it); setError(''); }, (e: Error) => setError(e.message)), [source]);
+  const load = useCallback(() => askJake(source, 'state').then((it) => { setState(it); setError(''); }, (e: Error) => setError(e.message)), [source, setState]);
   useEffect(() => { if (enabled) void load(); }, [enabled, load]);
   useDataChanged(enabled ? source : null, ['jake'], () => void load(), 250);
   return { state, error, setState, load };
@@ -233,7 +234,7 @@ export const outfitOf = (jake: JakeState | null) => (jake ? jake.outfit ?? 'plai
 
 /** The thread, and saying something in it. */
 export function useJakeThread(source: Source) {
-  const [thread, setThread] = useState<JakeThread | null>(null);
+  const [thread, setThread] = useKept<JakeThread | null>(source, 'jake thread', null);
   const [error, setError] = useState('');
   // Shown at once; dropped when the desktop has it too.
   const [sent, setSent] = useState<JakeMessage[]>([]);
@@ -247,7 +248,7 @@ export function useJakeThread(source: Source) {
     turn.current = mine;
     setThread(next); setError('');
     setSent((all) => all.filter((it) => !next.messages.some((m) => m.id === it.id)));
-  }, []);
+  }, [setThread]);
   const asked = useRef(0);
   const answered = useRef(0);
   const load = useCallback(async () => {

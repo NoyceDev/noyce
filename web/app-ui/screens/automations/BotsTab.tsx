@@ -7,6 +7,7 @@ import { Select, SelectOption } from '../../ui/Select';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { DesktopApi, Model, Source } from '../../data/source';
 import { useDataChanged } from '../../data/changes';
+import { useKept } from '../../data/kept';
 import { useBusy } from '../../ui/busy';
 import { LoadError } from '../../ui/Skeleton';
 import { EmptyState } from '../../ui/Primitives';
@@ -85,14 +86,14 @@ function agentName(agent: string, profiles: Setup['profiles'] = []): string {
 
 export function BotsTab({ source, onShowRuns }: { source: Source; onShowRuns: () => void }) {
   const api = source.desktop;
-  const [bots, setBots] = useState<Bot[] | null>(null);
-  const [requests, setRequests] = useState<Request[]>([]);
-  const [status, setStatus] = useState<Record<string, BotStatus>>({});
-  const [setup, setSetup] = useState<Setup | null>(null);
+  const [bots, setBots] = useKept<Bot[] | null>(source, 'bots', null);
+  const [requests, setRequests] = useKept<Request[]>(source, 'bot requests', []);
+  const [status, setStatus] = useKept<Record<string, BotStatus>>(source, 'bot status', {});
+  const [setup, setSetup] = useKept<Setup | null>(source, 'bot setup', null);
   const [failed, setFailed] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const [error, setError] = useState('');
-  const [defaults, setDefaults] = useState<Defaults>(NO_DEFAULTS);
+  const [defaults, setDefaults] = useKept<Defaults>(source, 'bot defaults', NO_DEFAULTS);
   // Turning a bot on or off runs once at a time per bot.
   const busy = useBusy();
 
@@ -105,7 +106,7 @@ export function BotsTab({ source, onShowRuns }: { source: Source; onShowRuns: ()
       setDefaults({ all: { ...NO_DEFAULTS.all, ...(reply.defaults as Partial<AllBots> | undefined) }, economical: (reply.economical as Economical) ?? {} });
     }).catch(() => setFailed(true));
     api?.get<Setup>('bots/setup').then(setSetup).catch(() => undefined);
-  }, [api, source]);
+  }, [api, source, setBots, setRequests, setStatus, setDefaults, setSetup]);
   useEffect(() => {
     load();
     const timer = window.setInterval(() => { if (!document.hidden) load(); }, 5000);

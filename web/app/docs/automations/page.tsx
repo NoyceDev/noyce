@@ -19,10 +19,10 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/automations"
-      updated="2026-12-20"
+      updated="2026-12-31"
       published="2026-12-05"
       title="Automations: Scheduled Tasks, Bots and Runs"
-      answer="Automations lets agents work without you starting each chat. A scheduled task runs a prompt you wrote on a schedule, on its own, in its own worktree. A bot takes requests from other people on Slack, GitHub or Linear, and you approve each one. Runs shows every result, so you can open the chat and merge or discard the changes."
+      answer="Automations lets agents work without you starting each chat. A scheduled task runs a prompt you wrote on a schedule, on its own, in its own worktree when the folder is a Git project. A bot takes requests from other people on Slack, GitHub or Linear, and you approve each one. Runs shows every result, so you can open the chat and merge or discard the changes."
     >
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(howto).replace(/</g, "\\u003c") }} />
       <section>
@@ -31,7 +31,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Scheduled tasks"}</h2>
-        <p>{"A scheduled task is a prompt you write once. At each due time Noyce starts the agent in a new worktree, sends the prompt and watches the run. You wrote it, so it runs without asking you first. Select New scheduled task, fill in the form, then select Save task. Save task says what is still missing while it cannot save. Edit opens the same form."}</p>
+        <p>{"A scheduled task is a prompt you write once. At each due time Noyce starts the agent in a new worktree (or in the folder itself when it is no Git project), sends the prompt and watches the run. You wrote it, so it runs without asking you first. Select New scheduled task, fill in the form, then select Save task. Save task says what is still missing while it cannot save. Edit opens the same form."}</p>
         <h3>{"What"}</h3>
         <ul>
           <li>{"Name: how the task shows in the list, in Runs and in notifications."}</li>
@@ -40,10 +40,10 @@ export default function Page() {
         </ul>
         <h3>{"Where"}</h3>
         <ul>
-          <li>{"Runs on: This computer, or one of your SSH machines. It shows once a machine is saved in Settings, Machines, and it is the same picker Tasks uses. A machine runs the task in the project folder set for it there, in its own worktree on that machine, and offers the agents its last Test found plus saved CLI profiles."}</li>
-          <li>{"Project folder: the Git project the agent works on, on this computer or in WSL. Each run gets its own worktree, a separate copy of the project, so your checkout is not touched. Your projects lists the projects Noyce knows, and Browse opens a folder picker."}</li>
+          <li>{"Runs on: This computer, or one of your SSH machines. It shows once a machine is saved in Settings, Machines, and it is the same picker Tasks uses. A machine runs the task in the project folder set for it there, in its own worktree on that machine when that folder is a Git project, and offers the agents its last Test found plus saved CLI profiles."}</li>
+          <li>{"Project folder: the folder the agent works in, on this computer or in WSL. In a Git project each run gets its own worktree, a separate copy, so your checkout is not touched. In any other folder, such as the Desktop, the agent works in the folder itself: its changes are there at once, with no copy to check first, and the form says so. Your projects lists the projects Noyce knows, and Browse opens a folder picker."}</li>
         </ul>
-        <p>{"At each run on an SSH machine Noyce makes the same checks as a chat started there: the machine answers, the folder exists, the agent is installed and tmux is there. For agents with a command-line sign-in check (Claude Code and Codex), a clearly signed-out agent stops the run up front with the fix; for OpenCode, terminal agents and saved CLI profiles, Noyce starts the run and reports a sign-in failure from the agent's output. Every run is asked to write a short summary to .noyce/automation/REPORT.md in its worktree; the run finishes when that summary appears, and Runs shows it. For agents whose screen Noyce cannot read (OpenCode, terminal agents and saved CLI profiles), Noyce falls back to the agent exiting (exit code 0 completes, non-zero fails with the agent's last output) and the run's time limit. If the connection drops on an SSH machine, the agent keeps working in tmux and the run waits for it, within the time limit. A run there follows the trust Noyce keeps for that folder where supported, and never skips all permissions."}</p>
+        <p>{"At each run on an SSH machine Noyce makes the same checks as a chat started there: the machine answers, the folder exists, the agent is installed and tmux is there. For agents with a command-line sign-in check (Claude Code and Codex), a clearly signed-out agent stops the run up front with the fix; for OpenCode, terminal agents and saved CLI profiles, Noyce starts the run and reports a sign-in failure from the agent's output. Every run is asked to write a short summary to .noyce/automation/REPORT.md where it works; the run finishes when that summary appears, and Runs shows it. For agents whose screen Noyce cannot read (OpenCode, terminal agents and saved CLI profiles), Noyce falls back to the agent exiting (exit code 0 completes, non-zero fails with the agent's last output) and the run's time limit. If the connection drops on an SSH machine, the agent keeps working in tmux and the run waits for it, within the time limit. A run there follows the trust Noyce keeps for that folder where supported, and never skips all permissions."}</p>
         <h3>{"When"}</h3>
         <ul>
           <li>{"Every: a number of minutes or hours, from 5 minutes to 7 days. The first run is one gap after you save."}</li>
@@ -79,6 +79,7 @@ export default function Page() {
           <li>{"Stop run: ends a run that is going."}</li>
           <li>{"Review changes: lists the files the run changed in its worktree. Merge into project brings them into your project folder, and Discard deletes them. Both ask you to confirm."}</li>
         </ul>
+        <p>{"You can also ask "}<a href="/docs/jake">{"Jake"}</a>{": how did the nightly checks go? He reads the runs and their results. His good morning says which ran, failed, did not start or wait for you."}</p>
       </section>
       <section>
         <h2>{"Bots"}</h2>

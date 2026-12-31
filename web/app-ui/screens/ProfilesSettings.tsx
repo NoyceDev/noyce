@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Icon } from '../ui/Icon';
 import { announceChange, useDataChanged } from '../data/changes';
+import { useKept } from '../data/kept';
 import {
   PROFILE_AGENTS,
   PROFILE_COLORS,
@@ -58,8 +59,8 @@ function modeLabel(mode?: AccountMode): string {
 }
 
 export function ProfilesSettings({ source }: { source: Source }) {
-  const [profiles, setProfiles] = useState<UnifiedProfile[] | null>(null);
-  const [activeId, setActiveId] = useState('default');
+  const [profiles, setProfiles] = useKept<UnifiedProfile[] | null>(source, 'profiles', null);
+  const [activeId, setActiveId] = useKept(source, 'active profile', 'default');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const toast = useTransientNotice();
@@ -95,7 +96,7 @@ export function ProfilesSettings({ source }: { source: Source }) {
     } finally {
       setLoading(false);
     }
-  }, [source]);
+  }, [source, setProfiles, setActiveId]);
 
   useEffect(() => {
     void load();

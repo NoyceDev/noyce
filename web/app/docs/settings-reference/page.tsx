@@ -11,10 +11,10 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/settings-reference"
-      updated="2026-12-26"
+      updated="2026-12-31"
       published="2026-12-05"
       title="Noyce Settings Reference"
-      answer="Settings opens from the sidebar. Its pages sit in six groups: General (General, Profiles, Appearance, Notifications), Agents (Agents, Machines, Agent habits, Quick actions, MCP servers, Plugins), Integrations (GitHub, GitLab, Bitbucket, Jira, Linear, Slack, Discord, Spotify), Phone and account (Devices and phone, Account, Security), Advanced (Advanced, Diagnostics) and Help (Report a problem, About). The search box at the top of the list finds a page by its name or by a setting on it, such as theme or token; Enter opens the first match and Escape clears the search. The website and phone show only Appearance, Notifications, Quick actions, Devices and phone, Account and Security, in the same groups; the rest is changed on the desktop."
+      answer="Settings opens from the sidebar. Its pages sit in six groups: General (General, Jake, Profiles, Appearance, Keyboard, Notifications), Agents (Agents, Machines, Agent habits, Quick actions, MCP servers, Plugins), Integrations (GitHub, GitLab, Bitbucket, Jira, Linear, Slack, Discord, Spotify), Phone and account (Devices and phone, Account, Security), Advanced (Advanced, Diagnostics) and Help (Report a problem, About). The search box at the top of the list finds a page by its name or by a setting on it, such as theme or token; Enter opens the first match and Escape clears the search. The website and phone show Account, Jake, Profiles, Devices and phone, Appearance, Keyboard, Notifications, Quick actions, Security, the integrations without Spotify, and About; the rest is changed on the desktop."
     >
       <section>
         <h2>{"General"}</h2>
@@ -30,7 +30,7 @@ export default function Page() {
         <ul>
           <li>{"Take on tickets turns his work on tickets on. Off, he still answers and reminds you. On my phone lets your phone text him; it is changed at the computer."}</li>
           <li>{"Thinks with: the agent he thinks with, or Whoever has room, and its Model."}</li>
-          <li>{"Speaks up: Good morning at a time you choose, and Things you may have forgotten."}</li>
+          <li>{"Speaks up: whether he writes each time checks fail, Things you may have forgotten, and whether he offers to refine new work. Good morning: a message at a time you choose, with a switch for each thing in it."}</li>
           <li>{"Text him from Slack or Discord, Calendar and mail, and Computers and phones: where he lives, in which order your computers take over, who can read him, and the recovery code."}</li>
           <li>{"Watches: the sources he looks at. Tickets and projects: which project a team's tickets are for, and whether he does them, does them and has another agent check, or only looks into them."}</li>
           <li>{"Starts without asking: your rules, and the most in a day. Sends without asking: one switch per kind of action. Mail and invitations always wait for your yes."}</li>
@@ -116,6 +116,10 @@ export default function Page() {
         <p>{"Theme: System, Light or Dark. The app opens in Dark, a true black theme, until you choose; System follows your computer. Contrast: High uses pure black or white, stronger borders and brighter text. Font size: Small, Default, Large or Extra large. Light theme and Dark theme each have a preset (Noyce's own or one from a plugin), a background, a foreground and an accent, picked or typed as a hex value, with a code preview and a reset. Noyce adjusts the colors you pick so text stays readable. Badges show an icon, with the words in a tooltip when you point at it, and integrations show their own brand marks. Sidebar: Show scratch, temp and agent folders, and Show archived projects. Status bar: Show what is playing."}</p>
       </section>
       <section>
+        <h2>{"Keyboard"}</h2>
+        <p>{"Every shortcut, in groups. Choose Change, then press the keys. Escape leaves a shortcut as it was and Backspace takes its key away. A shortcut that shares its keys with another one, or that your browser keeps for itself, says so. Changes stay on this device."}</p>
+      </section>
+      <section>
         <h2>{"Plugins"}</h2>
         <p>{"Add a plugin takes a plugin from a folder, a zip file or a git address and shows what it adds and may access before you turn it on. Each installed plugin has an on switch, Update and Remove. Themes from plugins are presets in Appearance. See the plugins guide."}</p>
       </section>
@@ -133,7 +137,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Diagnostics and About"}</h2>
-        <p>{"Diagnostics runs the same checks as noyce doctor, problems first, each marked OK, Needs attention or Problem with its To fix line, plus Check again and Handoff evals. About shows the version and where updates stand: Check now, Restart to update on Windows, Open downloads page on macOS and Linux, or the update command to copy for an npm or Homebrew install. The switch below is Update automatically on Windows and Check for updates automatically elsewhere."}</p>
+        <p>{"Diagnostics runs the same checks as noyce doctor, problems first, each marked OK, Needs attention or Problem with its To fix line, plus Check again and Handoff evals. About shows the version and where updates stand: Check now, Restart to update once a version is downloaded, or Update now for a command line installed with npm or Homebrew. Go back returns to the version you had before. The switch below is Update automatically in the desktop app, and Check for updates automatically for a command line install."}</p>
       </section>
       <section>
         <h2>{"Report a problem"}</h2>

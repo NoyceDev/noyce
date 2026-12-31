@@ -1,7 +1,30 @@
 //! The message Jake starts the person's day with. Written from what he knows, without a model.
 
 use super::BriefKind;
+use crate::ledger::word_enum;
 use std::fmt::Write as _;
+
+word_enum! {
+    /// A part of his good morning, which the person can leave out.
+    MorningPart {
+        /// Reminders and the calendar.
+        Day => "day",
+        /// Finished work that waits for their yes.
+        Finished => "finished",
+        /// Failing checks.
+        Checks => "checks",
+        /// How the scheduled tasks and bots went, and what runs today.
+        Automations => "automations",
+        /// Branches with a merge conflict.
+        Conflicts => "conflicts",
+        /// Reviews, questions and promises that wait for them.
+        Reviews => "reviews",
+        /// Mail that is not answered.
+        Mail => "mail",
+        /// Tickets he can take.
+        Tickets => "tickets",
+    }
+}
 
 /// Something that happened, as the good morning tells it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +52,55 @@ pub struct Morning {
     pub mail: Vec<String>,
     /// Calendars and mailboxes that could not be looked at.
     pub unread: Vec<String>,
+    /// Automations that finished since yesterday.
+    pub ran: Vec<String>,
+    /// Automations that were due and did not start.
+    pub not_run: Vec<String>,
+    /// Automations that wait for an answer of theirs.
+    pub stuck: Vec<String>,
+    /// Automations that run today: when, and which.
+    pub runs_today: Vec<(String, String)>,
+}
+
+impl Morning {
+    /// The same without what the person does not want in it.
+    #[must_use]
+    pub fn without(mut self, parts: &[MorningPart]) -> Self {
+        let out = |part| parts.contains(&part);
+        self.news.retain(|it| !match it.kind {
+            BriefKind::CiRed => out(MorningPart::Checks),
+            BriefKind::RunFailed => out(MorningPart::Automations),
+            BriefKind::MergeConflict => out(MorningPart::Conflicts),
+            BriefKind::ReviewRequested
+            | BriefKind::ReviewWaiting
+            | BriefKind::Unanswered
+            | BriefKind::Promised => out(MorningPart::Reviews),
+            _ => false,
+        });
+        if out(MorningPart::Day) {
+            self.today.clear();
+        }
+        if out(MorningPart::Finished) {
+            self.finished.clear();
+        }
+        if out(MorningPart::Tickets) {
+            self.offered.clear();
+        }
+        if out(MorningPart::Mail) {
+            self.mail.clear();
+        }
+        // It could not look at either for him.
+        if out(MorningPart::Day) && out(MorningPart::Mail) {
+            self.unread.clear();
+        }
+        if out(MorningPart::Automations) {
+            self.ran.clear();
+            self.not_run.clear();
+            self.stuck.clear();
+            self.runs_today.clear();
+        }
+        self
+    }
 }
 
 /// Named one by one up to here.
@@ -122,6 +194,9 @@ pub fn morning(it: &Morning) -> String {
         "1 run failed",
         "{} runs failed",
     );
+    say(&mut out, "Automations waiting for you", &it.stuck);
+    say(&mut out, "Did not start", &it.not_run);
+    say(&mut out, "Ran since yesterday", &it.ran);
     list(
         &mut out,
         BriefKind::MergeConflict,
@@ -146,8 +221,13 @@ pub fn morning(it: &Morning) -> String {
     );
     say(&mut out, "I can take", &it.offered);
     say(&mut out, "I could not look at", &it.unread);
-    if out.contains('\n') || !it.today.is_empty() {
-        for (at, what) in &it.today {
+    let runs = it.runs_today.iter();
+    let runs = runs.map(|(at, name)| (at.clone(), format!("{name} runs")));
+    let mut today: Vec<(String, String)> = it.today.iter().cloned().chain(runs).collect();
+    // "All day" first, then by the clock.
+    today.sort_by_key(|it| (it.0.starts_with(|c: char| c.is_ascii_digit()), it.0.clone()));
+    if out.contains('\n') || !today.is_empty() {
+        for (at, what) in &today {
             let what = what.lines().next().unwrap_or_default();
             let _ = write!(out, "\n\n{at}: {what}");
         }
@@ -204,12 +284,18 @@ mod tests {
             today: vec![(name("15:00"), name("Call the bank"))],
             mail: vec![name("Sam")],
             unread: vec![name("kim@acme.dev")],
+            ran: vec![name("Dependencies")],
+            not_run: vec![name("Release notes")],
+            stuck: vec![name("Triage")],
+            ..Morning::default()
         });
         assert_eq!(
             said,
             "Good morning.\n\nFinished, waiting for your yes: NOY-88.\n\n\
              Checks are failing on 2 pull requests:\n- keep the cart (#12)\n- Faster checkout (!7)\n\n\
-             1 run failed:\n- Nightly tests\n\n1 branch has a merge conflict:\n- jake/noy-4\n\n\
+             1 run failed:\n- Nightly tests\n\nAutomations waiting for you: Triage.\n\n\
+             Did not start: Release notes.\n\nRan since yesterday: Dependencies.\n\n\
+             1 branch has a merge conflict:\n- jake/noy-4\n\n\
              Waiting for your review: Fix cart (#30).\n\nMail from: Sam.\n\n\
              I can take: NOY-1, NOY-2, NOY-3 and 2 more.\n\n\
              I could not look at: kim@acme.dev.\n\n15:00: Call the bank"
@@ -217,7 +303,7 @@ mod tests {
         assert!(!said.contains("Broken"));
         let notice = morning_notice(&said);
         assert!(!notice.contains("\n\n"), "{notice}");
-        assert_eq!(notice.lines().count(), 14);
+        assert_eq!(notice.lines().count(), 17);
     }
 
     #[test]
@@ -238,6 +324,62 @@ mod tests {
             ..Morning::default()
         };
         assert_eq!(morning(&calm), "Good morning.\n\nMail from: Sam.");
+    }
+
+    #[test]
+    fn it_leaves_out_what_the_person_does_not_want_in_it() {
+        let name = |it: &str| vec![it.to_owned()];
+        let at = |it: &str| vec![("09:00".to_owned(), it.to_owned())];
+        let all = Morning {
+            finished: name("done"),
+            offered: name("ticket"),
+            news: vec![
+                news(BriefKind::CiRed, "a/b#1", "red"),
+                news(BriefKind::RunFailed, "run:1", "broke"),
+                news(BriefKind::MergeConflict, "conflict:x", "clash"),
+                news(BriefKind::ReviewRequested, "a/b#2", "peek"),
+                news(BriefKind::Unanswered, "a/b#3", "asked"),
+            ],
+            today: at("dentist"),
+            mail: name("Sam"),
+            unread: name("kim@acme.dev"),
+            ran: name("ran"),
+            not_run: name("missed"),
+            stuck: name("stuck"),
+            runs_today: at("nightly"),
+        };
+        for (part, gone) in [
+            (MorningPart::Day, &["dentist"][..]),
+            (MorningPart::Finished, &["done"]),
+            (MorningPart::Checks, &["red"]),
+            (
+                MorningPart::Automations,
+                &["broke", "ran", "missed", "stuck", "nightly"],
+            ),
+            (MorningPart::Conflicts, &["clash"]),
+            (MorningPart::Reviews, &["peek", "asked"]),
+            (MorningPart::Mail, &["Sam"]),
+            (MorningPart::Tickets, &["ticket"]),
+        ] {
+            let said = morning(&all.clone().without(&[part]));
+            for word in [
+                "dentist", "done", "red", "broke", "ran", "missed", "stuck", "nightly", "clash",
+                "peek", "asked", "Sam", "ticket",
+            ] {
+                let there = said
+                    .split(|it: char| !it.is_alphanumeric())
+                    .any(|it| it == word);
+                assert_eq!(there, !gone.contains(&word), "{part:?} {word}: {said}");
+            }
+        }
+        // What could not be looked at matters only for what he would have told.
+        let blind = |parts: &[MorningPart]| morning(&all.clone().without(parts)).contains("kim@");
+        assert!(blind(&[MorningPart::Day]) && blind(&[MorningPart::Mail]));
+        assert!(!blind(&[MorningPart::Day, MorningPart::Mail]));
+        assert_eq!(
+            morning(&all.without(MorningPart::ALL)),
+            "Good morning. Nothing is waiting for you."
+        );
     }
 
     #[test]

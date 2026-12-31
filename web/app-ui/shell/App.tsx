@@ -42,7 +42,7 @@ import { Home } from '../screens/Home';
 import { shouldHoldNotFound, type InitialLaunch } from '../screens/new-chat-seed';
 import { Chat } from '../screens/Chat';
 import { carrySwitchedChat } from '../screens/switchSession';
-import { Settings, type SettingsSection } from '../screens/Settings';
+import { Settings, sectionOf, type SettingsSection } from '../screens/Settings';
 import { desktopAccountState, onDesktopAccountChanged, type DesktopAccountSession, type DesktopAccountState } from '../ui/account-status';
 import { Compare } from '../screens/Compare';
 import { Insights } from '../screens/Insights';
@@ -706,7 +706,7 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
     if (embedded) return;
     const apply = () => {
       const old = legacy();
-      if (old.settings) setSettingsOpen(true);
+      if (old.settings) openSettings(sectionOf(old.section));
       if (old.folder) setStartIn({ id: old.folder, name: old.folder.split(/[\\/]/).filter(Boolean).pop() || old.folder, folder: old.folder, archived: false });
       if (old.route) window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}${old.route}`);
       if (old.route) setRoute(readRoute());

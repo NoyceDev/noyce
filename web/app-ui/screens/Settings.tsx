@@ -11,6 +11,7 @@ import type { DesktopApi, RemoteToggleState, Source } from '../data/source';
 import { PHONE_CHATS, phoneChatsText, REMOTE_ON_LOCK, REMOTE_SWITCH } from '../ui/remote-toggle';
 import { ProjectTrustList } from '../ui/ProjectTrust';
 import { openSetup } from '../ui/Onboarding';
+import { settingsSlug } from '../ui/deep-link';
 import { Icon } from '../ui/Icon';
 import { PasswordInput } from '../ui/PasswordInput';
 import { LoadingState, SkInline, SkRows, SkSettings } from '../ui/Skeleton';
@@ -60,6 +61,7 @@ import { ProfilesSettings } from './ProfilesSettings';
 import { McpServersSettings } from './McpServersSettings';
 import { ClaudeTokenSettings } from './ClaudeTokenSettings';
 import { useDataChanged, type ChangeFeed } from '../data/changes';
+import { useKept } from '../data/kept';
 import { deleteAccount, exportAccountData } from '../data/account-privacy';
 import { saveToDevice } from '../ui/save';
 
@@ -84,6 +86,8 @@ const GROUPS = [
 export type SettingsSection = (typeof GROUPS)[number]['sections'][number];
 type Section = SettingsSection;
 const SECTIONS: readonly Section[] = GROUPS.flatMap((g) => g.sections);
+/** The settings page a link names (`#/settings/mcp-servers`), when there is one. */
+export const sectionOf = (slug?: string) => SECTIONS.find((s) => settingsSlug(s) === slug);
 /** What the website and phone can change; the rest is set on the desktop itself. */
 const ACCOUNT_SECTIONS: Section[] = ['Account', 'Jake', 'Profiles', 'Devices and phone', 'Appearance', 'Keyboard', 'Notifications', 'Quick actions', 'Security', 'GitHub', 'GitLab', 'Bitbucket', 'Jira', 'Linear', 'Slack', 'Discord', 'About'];
 /** Integrations the phone shows read-only (whether connected, and Agent tools); they are connected on the desktop. */
@@ -275,7 +279,7 @@ function useIntegrationStatus(api: DesktopApi | null, section: Section | null, s
 
 /** Loads a desktop setting and offers a save that reloads it; errors show inline. */
 function useSetting<T>(api: DesktopApi | null, path: string) {
-  const [value, setValue] = useState<T | null>(null);
+  const [value, setValue] = useKept<T | null>(api, `setting ${path}`, null);
   const [error, setError] = useState('');
   const [loadReason, setLoadReason] = useState('');
   const [saved, setSaved] = useState(false);
@@ -288,7 +292,7 @@ function useSetting<T>(api: DesktopApi | null, path: string) {
     const ticket = ++latest.current;
     const next = await api.get<T>(path);
     if (ticket === latest.current) setValue(next);
-  }, [api, path]);
+  }, [api, path, setValue]);
   const load = useCallback(() => {
     if (!api) return;
     setError(''); setLoadReason('');
@@ -326,6 +330,8 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
   const dialog = useRef<HTMLDivElement>(null);
   const api = source.desktop;
   const shown = matchSections(query, sections);
+  // Opened from a link or another page, the list shows where it is.
+  useEffect(() => { dialog.current?.querySelector('.set-nav .nav-row[aria-current]')?.scrollIntoView({ block: 'nearest' }); }, [section]);
   const firstShown = sections.find((s) => shown.has(s));
   // On the phone the sign-in cannot come back to this computer's local address.
   const remote = source.kind === 'account';
@@ -1069,12 +1075,12 @@ type NotifySettings = Record<string, boolean | number | [string, string] | null>
 
 /** What the desktop notifies about. Same command on every platform, so the phone can change it. */
 function Notifications({ source }: { source: Source }) {
-  const [value, setValue] = useState<NotifySettings | null>(null);
+  const [value, setValue] = useKept<NotifySettings | null>(source, 'notification settings', null);
   const [error, setError] = useState('');
   const load = useCallback(() => {
     setError('');
     source.command({ type: 'notification_settings' }, 'notification_settings').then((r) => setValue((r.settings as NotifySettings) || {})).catch((e: Error) => setError(e.message || 'the desktop did not answer'));
-  }, [source]);
+  }, [source, setValue]);
   useEffect(load, [load]);
   // Opened before the desktop answered: it fills in when the link is there.
   useDataChanged(source, [], load);
@@ -1137,7 +1143,7 @@ type QuickAction = { id: string; label: string; prompt: string };
 
 /** Saved prompts you insert by typing "/" in the message box. */
 function QuickActions({ source }: { source: Source }) {
-  const [list, setList] = useState<QuickAction[] | null>(null);
+  const [list, setList] = useKept<QuickAction[] | null>(source, 'quick actions', null);
   const [label, setLabel] = useState('');
   const [prompt, setPrompt] = useState('');
   const [error, setError] = useState('');
@@ -1145,7 +1151,7 @@ function QuickActions({ source }: { source: Source }) {
   const [saving, setSaving] = useState(false);
   // What the desktop holds, and the saves still on their way. Each save starts from the list the
   // one before it left, so two quick changes both stick instead of the second undoing the first.
-  const saved = useRef<QuickAction[] | null>(null);
+  const saved = useRef<QuickAction[] | null>(list);
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const inFlight = useRef(0);
   const load = useCallback(() => {
@@ -1153,7 +1159,7 @@ function QuickActions({ source }: { source: Source }) {
     source.command({ type: 'quick_actions', action: 'get' }, 'quick_actions')
       .then((r) => { if (inFlight.current) return; saved.current = (r.actions as QuickAction[]) || []; setList(saved.current); })
       .catch((e: Error) => { if (saved.current === null) setLoadFailed(reason(e, 'the desktop did not answer')); });
-  }, [source]);
+  }, [source, setList]);
   useEffect(load, [load]);
   // Saved on another window or device: show it, unless a save from here is still on its way.
   useDataChanged(source, ['settings'], load, 300);

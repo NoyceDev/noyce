@@ -400,7 +400,7 @@ a.btn { text-decoration: none; cursor: pointer; }
 .btn.outline { border: 1px solid var(--line-strong); }
 .btn.lg { padding: 0 var(--s4); }
 .btn:disabled, .btn[aria-disabled='true'] { opacity: 0.45; cursor: default; }
-.btn.primary:disabled, .btn.primary[aria-disabled='true'] { background: var(--selected); color: var(--muted); opacity: 1; box-shadow: inset 0 0 0 1px var(--line-strong); }
+.btn.primary:disabled, .btn.primary[aria-disabled='true'] { background: transparent; color: var(--muted); opacity: 0.7; box-shadow: inset 0 0 0 1px var(--line-strong); }
 
 /* Sidebar */
 /* In a low window, or under a stack of approvals, the chats keep a few rows and the whole bar scrolls. */
@@ -970,6 +970,8 @@ a.btn { text-decoration: none; cursor: pointer; }
 .set-nav-group + .set-nav-group { margin-top: var(--s3); }
 .set-nav-group h2 { margin: 0; padding: 4px 14px; color: var(--faint); font-size: var(--t-small); font-weight: 600; }
 .set-nav .nav-row .grow { flex: 1; min-width: 0; }
+/* Wide, the sidebar has it. */
+@media (min-width: 761px) { .set-mobile-insights { display: none; } }
 .set-nav .nav-row .nav-status { color: var(--faint); font-size: var(--t-small); white-space: nowrap; }
 .set-nav .nav-row .nav-status[data-on] { color: var(--text-2); }
 .set-body { flex: 1; min-width: 0; overflow-y: auto; padding: 28px 40px 40px; display: flex; flex-direction: column; gap: var(--s5); }
@@ -1008,6 +1010,7 @@ a.btn { text-decoration: none; cursor: pointer; }
 .status.fail { color: var(--danger); }
 .check-status { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .desc-line, .check-fix, .setup-cmd { display: block; }
+.desc-line + input { margin-top: var(--s2); }
 .check-fix { margin-top: 4px; color: var(--text-2); }
 .setup-cmd { margin-top: 6px; }
 .setup-cmd > span:not(.setup-cmd-line) { display: block; }
@@ -1101,8 +1104,10 @@ a.btn { text-decoration: none; cursor: pointer; }
 .add-pane-menu { box-sizing: border-box; position: absolute; left: 0; top: 100%; z-index: 20; width: max-content; min-width: min(250px, calc(100vw - 2 * var(--s3))); max-width: min(360px, calc(100vw - 2 * var(--s3))); background: var(--panel); border: 1px solid var(--line-strong); border-radius: var(--r-sm); padding: var(--s3); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); }
 .instance-pane { min-width: 0; min-height: 0; }
 .instance-pane > :is(.term-pane, .diff-pane) { display: flex; flex-direction: column; width: 100% !important; height: 100%; min-width: 0; margin: 0; border: 0; }
+.browser-pane-standalone { overflow: hidden; }
 .browser-standalone-wrap { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.instance-pane > .browser-pane, .browser-pane-standalone { display: flex; flex-direction: column; position: relative; width: 100%; height: 100%; min-width: 0; min-height: 0; margin: 0; border: 0; }
+.instance-pane > .browser-pane, .browser-pane-standalone { display: flex; flex-direction: column; position: relative; width: 100%; height: 100%; min-width: 0; min-height: 0; margin: 0; }
+.instance-pane > .browser-pane { border: 0; }
 .browser-pane { position: relative; background: var(--canvas); }
 .browser-pane-head { min-height: 40px; padding: 4px var(--s2) 4px var(--s3); border-bottom: 1px solid var(--hairline); background: var(--panel); }
 .browser-profile-chip { display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: 999px; background: var(--raised); border: 1px solid var(--hairline); color: var(--text-2); font-size: calc(11.5px * var(--text-scale, 1)); font-weight: 500; white-space: nowrap; }
@@ -3787,6 +3792,13 @@ span.git-hunk-pick { display: inline-block; width: 14px; }
 .wk-pane > .diff-head { flex: none; min-width: 0; }
 .wk-pane-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--s3); padding: var(--s3); }
 .wk-pane .btn, .wk-pane .switch { cursor: pointer; }
+/* In a narrow pane its buttons stay in reach, and the words fit. */
+@container (max-width: 300px) {
+  .wk-pane .diff-head .btn-text { display: none; }
+  .wk-pane .wk-spec { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .wk-pane .empty-state { padding: var(--s4) var(--s3); }
+  .wk-pane .empty-state > .empty-title { font-size: var(--t-body, 14px); }
+}
 .wk-pane .btn:disabled { cursor: default; }
 .wk-pane .wk-auto { margin-top: 0; padding-top: var(--s3); border-top: 1px solid var(--line); }
 .wk-group { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); min-width: 0; }
@@ -4734,6 +4746,7 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
 .heat-frame > .heat { grid-column: 2; grid-row: 2; }
 .report-field > span[id$='-type'] { font-weight: 500; }
 .about-links { flex-wrap: wrap; justify-content: flex-end; }
+@media (max-width: 760px) { .about-links { justify-content: flex-start; } }
 /* Narrow Settings: the fallback name stays readable; the model picker and arrows stay together. */
 .order li { flex-wrap: wrap; }
 .order li > .grow { flex: 1 1 90px; min-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -4802,6 +4815,8 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
 .profile-copy-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; }
 .profile-copy-panel .check-item { display: flex; align-items: center; gap: 8px; font-size: var(--t-small); cursor: pointer; }
 .profile-agent-row { padding-left: 34px; }
+/* The switch stays beside its agent. */
+.profile-agent-row > .grow { flex-basis: 0; min-width: 0; }
 
 /* Remote indicator on exposed local chat rows */
 .remote-chat-badge {
@@ -5303,7 +5318,7 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
 .jake-memory { width: 100%; min-height: 110px; margin-top: var(--s1); padding: 10px 12px; field-sizing: content; max-height: 320px; resize: vertical; border: 1px solid var(--line-strong); border-radius: var(--r-md); background: var(--raised); color: var(--text); font: inherit; font-size: calc(14px * var(--text-scale, 1)); line-height: 1.5; }
 .jake-memory-foot { display: flex; align-items: center; justify-content: flex-end; gap: var(--s3); min-height: 40px; font-size: var(--t-small); color: var(--muted); }
 .jake-add .input { flex: 1 1 150px; min-width: 0; }
-.set-row > .auto-time { flex: none; width: auto; }
+.set-row > input.auto-time[type='time'] { flex: none; width: auto; }
 .jake-desk { display: grid; gap: var(--s4); }
 .jake-desk > *, .jake-desk details { max-width: 460px; }
 .jake-field { display: grid; gap: 6px; font-size: var(--t-small); }
@@ -5547,7 +5562,7 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
    ============================================================================ */
 .page:has(> .op-page) { padding: 0; overflow: hidden; display: flex; flex-direction: column; }
 .op-page {
-  flex: 1 1 auto; min-height: 0; min-width: 0; width: 100%; max-width: none; margin: 0; padding: 0;
+  flex: 1 1 auto; min-height: 0; min-width: 0; width: 100%; max-width: none; margin: 0; padding: 0; gap: 0;
   display: flex; flex-direction: column; overflow: hidden;
 }
 .op-toolbar {
@@ -5640,7 +5655,7 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
 
 /* Amber primary action for Needs You / Approve */
 .btn.warn-solid {
-  background: var(--warn); color: #160e00; border-color: transparent; font-weight: 600;
+  background: var(--warn); color: var(--on-warn, #160e00); border-color: transparent; font-weight: 600;
 }
 .btn.warn-solid:hover:not(:disabled) { filter: brightness(1.06); }
 
@@ -5661,7 +5676,7 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
 }
 .op-tbl-row:hover { background: var(--hover); }
 .op-tbl-row[data-selected='true'] { background: var(--selected); }
-.op-tbl-row[data-muted='true'] { opacity: 0.64; }
+.op-tbl-row[data-muted='true'] :is(.op-row-title, .op-pr-title-link) { color: var(--muted); }
 .op-row-title { font-size: 13.5px; font-weight: 500; color: var(--text); min-width: 0; }
 .op-row-open { display: block; max-width: 100%; padding: 0; border: 0; background: transparent; font-family: inherit; line-height: inherit; text-align: left; cursor: pointer; }
 .op-scroll > :is(.auto-tab, .bots-tab) { flex: 1 0 auto; padding: 20px; }
@@ -5678,7 +5693,7 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
 /* Automations split + fixed-track CONTROL sub-grid (razor-sharp vertical alignment) */
 .op-auto-split { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 360px; overflow: hidden; }
 .op-auto-left { min-width: 0; min-height: 0; overflow-y: auto; border-right: 1px solid var(--line); display: flex; flex-direction: column; }
-.op-auto-grid { grid-template-columns: minmax(200px, 1.8fr) 128px 168px 148px 174px; gap: 12px; }
+.op-auto-grid { grid-template-columns: minmax(150px, 1.8fr) minmax(92px, 0.9fr) minmax(108px, 1.1fr) minmax(98px, 1fr) 174px; gap: 12px; }
 .op-ctrl-grid {
   display: grid; grid-template-columns: 90px 36px var(--control-height); gap: 8px;
   align-items: center; justify-items: center;
@@ -5700,6 +5715,7 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
 .op-kv dd { margin: 0; color: var(--text-2); text-align: right; overflow-wrap: anywhere; }
 
 /* Pull Requests triage table */
+.pulls-page .op-toolbar { column-gap: 8px; }
 .op-pr-grid { grid-template-columns: minmax(280px, 2.7fr) 118px 136px 108px 94px 142px; gap: 12px; }
 .op-pr-actions { display: grid; grid-template-columns: 96px 28px; gap: 8px; align-items: center; justify-content: end; }
 .op-pr-actions > .btn:first-child { width: 96px; justify-content: center; }
@@ -5743,7 +5759,11 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
 .op-task-key { color: var(--muted); }
 .op-task-row[aria-pressed='true'] .op-task-key { color: var(--accent); }
 /* They only say something: no height of a thing to tap. */
-.tasks-page span.chip { height: 24px; min-height: 0; padding: 0 8px; }
+.tasks-page span.chip { height: 20px; min-height: 0; padding: 0 7px; border: 1px solid var(--line-strong); border-radius: 999px; color: var(--text-2); }
+/* Nothing to choose from: what is said about it has the page. */
+.op-tasks-split[data-empty] { grid-template-columns: minmax(0, 1fr); }
+.op-tasks-split[data-empty] > .op-tasks-list-col { border-right: 0; }
+.op-tasks-split[data-empty] > .op-task-detail-col { display: none; }
 .op-back { display: none; }
 .op-task-row-top { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; max-width: 100%; min-width: 0; font-size: var(--t-small); }
 .op-task-detail-col { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
@@ -5787,7 +5807,11 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
   }
 }
 /* The tab below says Tasks already. */
-@container tasks (max-width: 360px) { .tasks-page .op-toolbar > h1 { position: absolute; clip-path: inset(50%); } }
+@container tasks (max-width: 360px) {
+  .tasks-page .op-toolbar > h1 { position: absolute; clip-path: inset(50%); }
+  /* No title to stand beside: it ends the last row. */
+  .tasks-page .op-toolbar > .btn.icon-only { order: 0; }
+}
 
 /* Insights: 1:1 square heatmap cells + aligned 360px Limits column + framed provider cards */
 .insights-page .heat-cells { grid-auto-rows: 1fr; }
@@ -5826,6 +5850,11 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
   .op-auto-split:not(.op-list-detail) > *, .op-cmp-col > .op-scroll { overflow: visible; }
   .op-auto-split:not(.op-list-detail) > .op-inspector { border-top: 1px solid var(--line); }
   .op-cmp-col { border-right: 0; border-bottom: 1px solid var(--line); }
+}
+
+/* Beside its details the list of tasks needs more: below this its last buttons were cut off. */
+@media (max-width: 1300px) {
+  .op-auto-split.op-list-detail > .op-auto-left { border-right: 0; }
   /* A list, or what is opened in it (ui/list-detail.ts). */
   .op-list-detail { grid-template-columns: minmax(0, 1fr); }
   .op-list-detail > .op-inspector .btn { justify-content: center; }
@@ -5833,6 +5862,18 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
   .op-list-detail > .op-inspector > .op-back { display: inline-flex; align-self: flex-start; margin: -10px 0 0 -10px; }
   .op-list-detail > .op-auto-left .op-tbl-row[data-selected] { background: transparent; box-shadow: none; }
   .op-page:has(.op-list-detail[data-open]) > :is(.op-toolbar, .op-attention-bar, .op-spec) { display: none; }
+}
+
+/* Refresh keeps its place beside the title: last in a row that wraps, it had a row of its own.
+   Pull requests has the most in that row, so it takes two sooner. */
+@media (max-width: 1400px) {
+  .pulls-page .op-toolbar > h1 { order: -2; flex: 1 1 calc(100% - 60px); }
+  .pulls-page .op-toolbar > .btn.icon-only { order: -1; }
+}
+@media (max-width: 899px), (pointer: coarse) {
+  .op-toolbar:has(> .btn.icon-only) > h1 { order: -2; flex: 1 1 calc(100% - 60px); }
+  .op-toolbar > .btn.icon-only { order: -1; }
+  .op-toolbar:has(> .btn.icon-only) > .op-toolbar-spacer { display: none; }
 }
 
 @media (max-width: 899px), (pointer: coarse) {
@@ -5848,6 +5889,11 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
     grid-template-columns: auto auto auto; justify-content: flex-start; justify-items: start;
   }
   .op-ctrl-grid > .btn:first-child, .op-pr-actions > .btn:first-child { width: auto; min-height: 44px; }
+  .op-auto-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .op-auto-grid > :first-child { grid-column: 1 / -1; }
+  .op-auto-grid > .op-ctrl-grid { justify-content: end; align-items: center; }
+  .op-pr-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .op-pr-grid > :first-child, .op-pr-grid > .op-pr-actions { grid-column: 1 / -1; }
   .op-run-sub-row { grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 10px 16px; }
   .op-run-sub-name { padding-left: 12px; }
   .op-task-detail-scroll { padding: 16px; }
@@ -5863,15 +5909,10 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
   .op-toolbar-spacer:has(+ .input) { display: none; }
   .op-toolbar > .input { flex: 1 1 100%; }
   .op-toolbar-meta { white-space: normal; }
-  .op-auto-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .op-auto-grid > :first-child { grid-column: 1 / -1; }
-  .op-auto-grid > .op-ctrl-grid { justify-content: end; align-items: center; }
   .op-scroll > :is(.auto-tab, .bots-tab) { padding: 16px; }
   .op-scroll > .bots-form { margin: 16px; }
   /* A form has the page: under the header rows it began below the screen. */
   .op-page:has(.op-form) > :is(.op-toolbar, .op-attention-bar, .op-spec) { display: none; }
-  .op-pr-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .op-pr-grid > :first-child, .op-pr-grid > .op-pr-actions { grid-column: 1 / -1; }
   .pulls-page .op-toolbar-meta { flex: 1 1 40px; min-width: 0; }
   .device-toolbar { flex-wrap: wrap; }
   .device-toolbar-target { flex: 1 1 100%; }

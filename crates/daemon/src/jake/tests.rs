@@ -593,6 +593,39 @@ async fn failed_checks_go_away_when_they_pass_or_the_pull_request_is_closed() {
     assert_eq!(look(&[], same).await, others, "merged or closed");
 }
 
+/// The person does not want a message each time checks fail. He still knows, for when they ask.
+#[tokio::test]
+async fn failed_checks_are_told_only_to_a_person_who_wants_them() {
+    let db = database(&settings(&[EventSource::Ci]));
+    let failed = |id: &str| {
+        let kind = EventKind::ChecksFailed;
+        super::watch::event(EventSource::Ci, kind, id, id, chrono::Utc::now())
+    };
+    let take = async |id: &str, tells_checks| {
+        let settings = JakeSettings {
+            tells_checks,
+            ..settings(&[EventSource::Ci])
+        };
+        let news = vec![failed(id)];
+        let db = db.lock().await;
+        super::intake::apply(&db, &settings, news, chrono::Utc::now()).unwrap();
+    };
+    take("acme/shop#1", true).await;
+    take("acme/shop#2", false).await;
+    take("acme/shop#3", true).await;
+    let guard = db.lock().await;
+    let (thread, _) = super::chat::read_from(&guard, false, chrono::DateTime::UNIX_EPOCH).unwrap();
+    let said: Vec<_> = thread.iter().map(|it| it.text.as_str()).collect();
+    assert_eq!(
+        said,
+        ["Checks failed: acme/shop#1.", "Checks failed: acme/shop#3."],
+        "what he said before stays"
+    );
+    drop(guard);
+    let known = ["acme/shop#1", "acme/shop#2", "acme/shop#3"];
+    assert_eq!(red(&db).await, known);
+}
+
 /// Branches whose merge conflicts still are in the brief.
 async fn conflicts(db: &Mutex<Database>) -> Vec<String> {
     let items = db.lock().await.jake_brief_items(false).unwrap();

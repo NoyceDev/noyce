@@ -3,7 +3,7 @@
 
 use super::watch::{Polled, WatchError, event, save};
 use crate::automation::store;
-use crate::automation_runs::{GUEST, RunStatus, load};
+use crate::automation_runs::{AutomationRun, RunStatus, load};
 use crate::commit_writer;
 use noyce_core::jake::{EventKind, EventSource, JakeSettings, StateNow};
 use noyce_core::{QuotaSnapshot, TrustLevel};
@@ -60,6 +60,12 @@ fn quota(reading: &QuotaSnapshot, agent: &str) -> Option<StateNow> {
     })
 }
 
+/// When a run was over.
+pub(super) fn ended(run: &AutomationRun) -> Option<chrono::DateTime<chrono::Utc>> {
+    let at = chrono::DateTime::parse_from_rfc3339(run.finished_at.as_deref()?);
+    Some(at.ok()?.to_utc())
+}
+
 pub(super) async fn poll(db: &Arc<Mutex<Database>>) -> Result<Polled, WatchError> {
     let now = chrono::Utc::now();
     let mut states = Vec::new();
@@ -74,15 +80,10 @@ pub(super) async fn poll(db: &Arc<Mutex<Database>>) -> Result<Polled, WatchError
         .await
         .map_err(|_| WatchError::Failed(None))?;
     for run in runs {
-        let ended = run
-            .finished_at
-            .as_deref()
-            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-            .map(|at| at.to_utc());
         // His own runs report through their task.
         if run.status == RunStatus::Failed
-            && !matches!(run.request.source.as_str(), "jake" | GUEST)
-            && let Some(ended) = ended
+            && !run.request.jakes()
+            && let Some(ended) = ended(&run)
             && now - ended < chrono::Duration::days(1)
         {
             let key = format!("run:{}", run.id);

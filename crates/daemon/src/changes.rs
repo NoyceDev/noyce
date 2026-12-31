@@ -30,7 +30,7 @@ pub(crate) const APPROVALS: &[&str] = &["approvals", "activity", "chats"];
 const ACTIVITY: &[&str] = &["activity"];
 const SETTINGS: &[&str] = &["settings"];
 const MCP: &[&str] = &["settings", "mcp"];
-pub(crate) const DEVICES: &[&str] = &["settings", "devices"];
+pub(crate) const DEVICES: &[&str] = &["devices"];
 const BOTS: &[&str] = &["bots", "automations"];
 const AUTOMATIONS: &[&str] = &["automations"];
 const PLUGINS: &[&str] = &["plugins", "settings"];
@@ -347,6 +347,8 @@ pub(crate) fn reload_all_notice() -> Value {
 pub(crate) fn request_topics(kind: &str, request: &Value) -> &'static [&'static str] {
     match kind {
         "quick_actions" if request.get("action").and_then(Value::as_str) == Some("set") => SETTINGS,
+        // Home's setup list reads them.
+        "notification_settings" if request.get("settings").is_none() => NOTHING,
         "jake"
             if !matches!(
                 request.get("op").and_then(Value::as_str),
@@ -746,6 +748,16 @@ pub(crate) mod tests {
         assert!(request_topics("quick_actions", &read).is_empty());
         let saved = json!({"type":"quick_actions","action":"set","actions":[]});
         assert_eq!(request_topics("quick_actions", &saved), SETTINGS);
+        let read = json!({"type":"notification_settings"});
+        assert!(request_topics("notification_settings", &read).is_empty());
+        let saved = json!({"type":"notification_settings","settings":{}});
+        assert_eq!(request_topics("notification_settings", &saved), SETTINGS);
+    }
+
+    /// Phones come and go by themselves: with `settings` named, every view would read again.
+    #[test]
+    fn a_device_that_connects_is_no_changed_setting() {
+        assert_eq!(DEVICES, ["devices"]);
     }
 
     #[test]

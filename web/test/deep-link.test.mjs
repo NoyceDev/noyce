@@ -4,7 +4,8 @@ import { legacyLink } from '../app-ui/ui/deep-link.ts';
 
 test('#/settings opens Settings over Home, like the old #settings links', () => {
   assert.deepEqual(legacyLink('#/settings'), { route: '#/home', settings: true });
-  assert.deepEqual(legacyLink('#/settings/agents'), { route: '#/home', settings: true });
+  assert.deepEqual(legacyLink('#/settings/agents'), { route: '#/home', settings: true, section: 'agents' });
+  assert.deepEqual(legacyLink('#/settings/MCP%20servers?from=docs'.replace('%20', ' ')), { route: '#/home', settings: true, section: 'mcp-servers' });
   assert.deepEqual(legacyLink('#settings'), { route: '#/home', settings: true });
 });
 
