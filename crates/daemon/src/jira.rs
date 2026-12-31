@@ -1630,6 +1630,24 @@ pub(crate) async fn search_issues_handler(
     }
 }
 
+/// The issues with `q` in their summary or as their key, only the person's open ones when `mine`.
+fn issues_jql(q: &str, mine: bool) -> String {
+    let mut clauses = Vec::new();
+    if mine {
+        clauses.push("assignee = currentUser() AND resolution = Unresolved".to_owned());
+    }
+    let q = q.trim();
+    if !q.is_empty() {
+        let escaped = q.replace('\\', "\\\\").replace('"', "\\\"");
+        clauses.push(format!("(summary ~ \"{escaped}\" OR key = \"{escaped}\")"));
+    }
+    if clauses.is_empty() {
+        // Jira refuses a query without any filter.
+        clauses.push("resolution = Unresolved".to_owned());
+    }
+    format!("{} ORDER BY updated DESC", clauses.join(" AND "))
+}
+
 /// Searches issues for the Tasks page and the issue picker: custom JQL, or the person's open
 /// issues and a summary or key search.
 async fn search(
@@ -1651,19 +1669,7 @@ async fn search(
     {
         custom.to_owned()
     } else {
-        let mut clauses = Vec::new();
-        if query.mine.unwrap_or(true) {
-            clauses.push("assignee = currentUser() AND resolution = Unresolved".to_owned());
-        }
-        if let Some(q) = query.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            let escaped = q.replace('\\', "\\\\").replace('"', "\\\"");
-            clauses.push(format!("(summary ~ \"{escaped}\" OR key = \"{escaped}\")"));
-        }
-        if clauses.is_empty() {
-            "ORDER BY updated DESC".to_owned()
-        } else {
-            format!("{} ORDER BY updated DESC", clauses.join(" AND "))
-        }
+        issues_jql(query.q.as_deref().unwrap_or(""), query.mine.unwrap_or(true))
     };
 
     let issues = client
@@ -1964,6 +1970,22 @@ mod tests {
             let _ = axum::serve(listener, router).await;
         });
         format!("http://{addr}")
+    }
+
+    /// Jira refuses a query that only sorts: "Unbounded JQL queries are not allowed here."
+    #[test]
+    fn every_search_of_the_tasks_page_has_a_filter() {
+        let open = "resolution = Unresolved ORDER BY updated DESC";
+        assert_eq!(issues_jql(" ", false), open);
+        assert_eq!(
+            issues_jql("", true),
+            format!("assignee = currentUser() AND {open}")
+        );
+        // Who types something also finds what is done.
+        assert_eq!(
+            issues_jql("say \"hi\"", false),
+            r#"(summary ~ "say \"hi\"" OR key = "say \"hi\"") ORDER BY updated DESC"#
+        );
     }
 
     #[tokio::test]
