@@ -1,6 +1,7 @@
 //! Noyce on a Linux server runs as a service, without the variables of the SSH terminal where the
 //! person signed their agents in. Every agent still finds its sign-in, and is given nothing else.
 #![cfg(target_os = "linux")]
+#![allow(clippy::expect_used)]
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
