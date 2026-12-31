@@ -14,6 +14,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { POSTGRES, SIGN_INS } from './images.mjs';
+import { setup } from './stack.mjs';
 
 const DB = `noyce-jake-test-${randomBytes(4).toString('hex')}`;
 const PASSWORD = randomBytes(12).toString('hex');
@@ -145,7 +146,7 @@ function tidy() {
   try { docker(['rm', '-f', '-v', DB]); } catch { /* never started, or gone already */ }
 }
 if (!missing) {
-  before(async () => {
+  before(setup(async () => {
     // Removed by Docker itself when it stops, and not more than a gigabyte of memory.
     docker(['run', '-d', '--rm', '--memory', '1g', '--name', DB, '-p', '127.0.0.1::5432', '-e', `POSTGRES_PASSWORD=${PASSWORD}`, POSTGRES]);
     // It restarts once while it sets itself up; only the final server listens on TCP.
@@ -157,7 +158,7 @@ if (!missing) {
       docker(['exec', '-i', '-e', `PGPASSWORD=${PASSWORD}`, DB, 'psql', '-Xq', '-v', 'ON_ERROR_STOP=1', '-h', '127.0.0.1', '-U', 'postgres', 'postgres'],
         readFileSync(new URL(file, folder)));
     }
-  }, { timeout: 180_000 });
+  }), { timeout: 180_000 });
   after(tidy);
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, () => { tidy(); process.exit(1); });
   process.once('exit', tidy);

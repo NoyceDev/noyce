@@ -16,18 +16,13 @@ import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { idOf, seal, open } from '../../web/test/jake-standin.mjs';
 import { POSTGRES, POSTGREST, SIGN_INS } from './images.mjs';
+import { setup, until } from './stack.mjs';
 
 const NAME = `noyce-jake-phone-${randomBytes(4).toString('hex')}`, REST = `${NAME}-rest`;
 const PASSWORD = randomBytes(12).toString('hex'), SECRET = randomBytes(32).toString('hex');
 const docker = (args, input) => execFileSync('docker', args, { input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
 const psql = (sql, user = 'postgres') => docker(['exec', '-i', '-e', `PGPASSWORD=${PASSWORD}`, NAME, 'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1', '-h', '127.0.0.1', '-U', user, 'postgres'], sql).trim();
 const hex = (bytes) => randomBytes(bytes).toString('hex');
-async function until(what, ready) {
-  for (const end = Date.now() + 60_000; Date.now() < end; await new Promise((done) => setTimeout(done, 200))) {
-    try { if (await ready()) return; } catch { /* not yet */ }
-  }
-  throw new Error(`waited too long for ${what}`);
-}
 
 /** Who the site's client is signed in as, and what it asked. */
 const site = { user: null, asked: [] };
@@ -56,7 +51,7 @@ function tidy() {
   door.close();
   for (const args of [['rm', '-f', '-v', REST], ['rm', '-f', '-v', NAME], ['network', 'rm', NAME]]) try { docker(args); } catch { /* never started */ }
 }
-before(async () => {
+before(setup(async () => {
   docker(['network', 'create', NAME]);
   docker(['run', '-d', '--name', NAME, '--network', NAME, '-e', `POSTGRES_PASSWORD=${PASSWORD}`, POSTGRES]);
   await until('Postgres', () => docker(['exec', NAME, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres']));
@@ -78,7 +73,7 @@ before(async () => {
   delete globalThis.BroadcastChannel;
   ({ JakeAccount, cloudOf } = await import('../../web/app-ui/data/jake-account.ts'));
   ({ itemName, proof, sealMessage } = await import('../../web/lib/jake-vault.mjs'));
-}, { timeout: 180_000 });
+}), { timeout: 180_000 });
 after(tidy);
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => { tidy(); process.exit(1); });
 

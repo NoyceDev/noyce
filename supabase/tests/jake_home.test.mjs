@@ -11,6 +11,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { POSTGRES, SIGN_INS } from './images.mjs';
+import { setup } from './stack.mjs';
 
 const DB = `noyce-jake-home-${randomBytes(4).toString('hex')}`;
 const PASSWORD = randomBytes(12).toString('hex');
@@ -105,14 +106,14 @@ function tidy() {
   for (const it of open.splice(0)) it.close();
   try { docker(['rm', '-f', '-v', DB]); } catch { /* never started */ }
 }
-before(async () => {
+before(setup(async () => {
   docker(['run', '-d', '--rm', '--memory', '1g', '--name', DB, '-e', `POSTGRES_PASSWORD=${PASSWORD}`, POSTGRES]);
   // It restarts once while it sets itself up; only the final server listens on TCP.
   await until('Postgres', () => docker(['exec', DB, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres']));
   docker(['exec', '-i', '-e', `PGPASSWORD=${PASSWORD}`, DB, 'psql', '-Xq', '-v', 'ON_ERROR_STOP=1', '-h', '127.0.0.1', '-U', 'supabase_admin', 'postgres'], SIGN_INS);
   for (const file of readdirSync(FOLDER).filter((it) => it.endsWith('.sql')).sort()) psql(readFileSync(new URL(file, FOLDER)));
   admin = session();
-}, { timeout: 180_000 });
+}), { timeout: 180_000 });
 after(tidy);
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => { tidy(); process.exit(1); });
 

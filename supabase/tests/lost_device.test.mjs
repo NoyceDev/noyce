@@ -9,13 +9,13 @@
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes, createHash } from 'node:crypto';
-import { missing, startStack } from './stack.mjs';
+import { missing, setup, startStack } from './stack.mjs';
 
 if (missing && process.env.CI) throw new Error(`${missing}. In CI they have to run.`);
 const it = (name, run) => test(name, { skip: missing || false }, run);
 let on;
 if (!missing) {
-  before(async () => { on = await startStack(); }, { timeout: 240_000 });
+  before(setup(async () => { on = await startStack(); }), { timeout: 240_000 });
   after(() => on?.stop());
 }
 

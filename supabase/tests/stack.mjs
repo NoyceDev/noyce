@@ -21,6 +21,17 @@ export const missing = (() => {
   const needs = 'these tests need an account service of their own';
   try { return docker(['version', '--format', '{{.Server.Os}}']).trim() === 'linux' ? '' : `Docker here does not run Linux containers, and ${needs}`; } catch { return `Docker does not answer here, and ${needs}`; }
 })();
+/**
+ * A `before` that says why it failed: the test runner itself reports only `failed running before
+ * hook`, also when the error came from something that was still going on. What a command wrote to
+ * stderr is in the message; the throwaway password is not.
+ */
+export const setup = (work) => async () => {
+  const tell = (error) => console.error(`The setup failed: ${error?.stack ?? error}`.replace(/PASSWORD=\S+/g, 'PASSWORD=...'));
+  const strays = ['unhandledRejection', 'uncaughtException'];
+  for (const name of strays) process.prependListener(name, tell);
+  try { await work(); } catch (error) { tell(error); throw error; } finally { for (const name of strays) process.removeListener(name, tell); }
+};
 const quiet = (args) => { try { docker(args); } catch { /* never started */ } };
 export const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 export async function until(what, ready, ms = 60_000) {
