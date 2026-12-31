@@ -1,7 +1,7 @@
 import path from 'node:path';
-import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import { componentFixture } from './component-fixture';
+import { AxeBuilder } from './fixtures';
 
 // Two of him met: the person says which one goes on, after reading what happens to the other.
 let fixture: Awaited<ReturnType<typeof componentFixture>>;

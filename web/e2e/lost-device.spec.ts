@@ -1,7 +1,7 @@
 import path from 'node:path';
-import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 import { componentFixture } from './component-fixture';
+import { AxeBuilder } from './fixtures';
 
 // "Lost a device?": nothing is removed before the person has seen what happens and what to end
 // first, what could not be done is said, and at the end it says what stays on the device.

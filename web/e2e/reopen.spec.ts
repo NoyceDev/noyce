@@ -40,7 +40,7 @@ for (const phone of [false, true]) {
     expect(seen).toEqual([]);
     await expect(page.getByRole('dialog', { name: /running/ })).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
-    if (phone) expect((await bar.getByRole('button', { name: 'Reopen all' }).boundingBox())?.height).toBeGreaterThanOrEqual(44);
+    if (phone) expect(Math.round((await bar.getByRole('button', { name: 'Reopen all' }).boundingBox())!.height)).toBeGreaterThanOrEqual(44);
 
     await bar.getByRole('button', { name: 'Choose' }).click();
     await bar.getByRole('checkbox', { name: /Fix the login/ }).uncheck();

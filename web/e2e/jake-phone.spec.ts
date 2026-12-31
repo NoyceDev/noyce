@@ -1,7 +1,7 @@
 import path from 'node:path';
-import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 import { componentFixture } from './component-fixture';
+import { AxeBuilder } from './fixtures';
 
 // Jake on a phone while every computer is off: read from the account, kept on the phone, and
 // written to there.
