@@ -155,7 +155,7 @@ export default function Page() {
       <section>
         <h2>Uninstall the bot</h2>
         <ol>
-          <li><strong>Remove the token from Noyce.</strong> Open Settings, Discord, select Remove, then Remove again. Noyce deletes the token from your credential store and the bot stops listening. Remove the Discord bot in Automations, Bots too if you no longer need it.</li>
+          <li><strong>Remove the token from Noyce.</strong> Open Settings, Discord, select the trash icon (Remove), then Remove. Noyce deletes the token from your credential store and the bot stops listening. Remove the Discord bot in Automations, Bots too if you no longer need it.</li>
           <li><strong>Remove the bot from your server.</strong> In Discord, open Server Settings, Integrations, select the bot and choose Remove (or right-click the bot in the member list and choose Kick).</li>
           <li><strong>Revoke it in the developer portal.</strong> Open your application in the <a href="https://discord.com/developers/applications">developer portal</a>. Select Reset Token on the Bot page so the old token stops working, or delete the application under General Information to remove it entirely.</li>
         </ol>
