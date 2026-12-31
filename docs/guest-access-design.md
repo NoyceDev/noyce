@@ -1,6 +1,6 @@
 # Guest access to a running Noyce host
 
-Status: being built in steps, not security certified. Research date: 2026-12-30, revised 2026-12-31.
+Status: View and Suggest are built; the levels that let a guest prompt an agent are not. Not security certified. Research date: 2026-12-30, revised 2026-12-31.
 Owner request: invite another person to actually use the app and its agents through a browser, with owner-controlled access.
 
 ## Access levels (decided 2026-12-31)

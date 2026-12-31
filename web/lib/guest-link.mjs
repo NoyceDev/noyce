@@ -158,8 +158,11 @@ function store(mode, run) {
 export const keptRoom = (room) => store('readonly', (rooms) => rooms.get(room)).catch(() => undefined);
 export const forgetRoom = (room) => store('readwrite', (rooms) => rooms.delete(room)).catch(() => undefined);
 /** Makes and keeps a key for a room, before its link is used: a used link with no key is lost. */
-export async function keepRoom(room, key, name) {
-  const kept = { room, key, name, keys: await generateKeyPair() };
+export async function keepRoom(room, key, name, secret) {
+  const kept = { room, key, name, secret, keys: await generateKeyPair() };
   await store('readwrite', (rooms) => rooms.put(kept));
   return kept;
 }
+/** The link did its work: from here on the key alone opens the room.
+ * @param {{ room: string, secret?: string }} kept */
+export const secretUsed = ({ secret: _secret, ...kept }) => store('readwrite', (rooms) => rooms.put(kept)).catch(() => undefined);

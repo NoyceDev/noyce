@@ -32,7 +32,7 @@ function contentSecurityPolicy(secure: boolean): string {
 }
 
 /** The signed-in app and its helpers are not for search results or caches. */
-const PRIVATE = /^\/(console|auth|demo|api)(\/|$)/;
+const PRIVATE = /^\/(console|auth|demo|api|join)(\/|$)/;
 
 
 export function middleware(request: NextRequest) {
@@ -56,6 +56,8 @@ export function middleware(request: NextRequest) {
   response.headers.set("X-DNS-Prefetch-Control", "off");
   response.headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()");
   if (secure && !isDev) response.headers.set("Strict-Transport-Security", "max-age=63072000; includeSubDomains; preload");
+  // An invitation's address goes to no other site.
+  if (pathname === "/join") response.headers.set("Referrer-Policy", "no-referrer");
   if (PRIVATE.test(pathname)) {
     response.headers.set("X-Robots-Tag", "noindex, nofollow, noarchive");
     response.headers.set("Cache-Control", "no-store");

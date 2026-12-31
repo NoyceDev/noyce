@@ -39,6 +39,7 @@ import { Confirm } from '../ui/Confirm';
 import { MessageBoundary } from '../ui/ErrorBoundary';
 import { CopyButton, copyText } from '../ui/Copy';
 import { ExportChatMenu } from '../ui/ExportChat';
+import { GuestBar, ShareChat } from '../ui/ShareChat';
 import { revealActiveTab } from '../ui/tabStrip';
 import { useRefreshOnReturn, useTransientNotice } from '../ui/live';
 import { Toast, toastIsProblem } from '../ui/Toast';
@@ -1240,6 +1241,7 @@ function Conversation({ conv, source, chat, limits, onChanged, onOpenPreview, on
         {error && !(toast && noteNewer) ? <p className="chat-toast notice" role="alert"><span className="grow">{error}</span><button type="button" className="icon-btn chat-toast-close" aria-label="Dismiss" onClick={() => setError('')}><Icon name="close" size={14} /></button></p>
           : <Toast of={notice} />}
         <LiveActivityPill source={source} chat={chat} onOpenChat={onOpenChat} onError={setError} />
+        {source.desktop && <GuestBar source={source} chat={chat} />}
         {setup && setupShown && <div id={isOffline ? undefined : blockedId} className="composer-notice"><SetupNotice source={source} chat={chat} setup={setup} onDone={() => { reloadSetup(); load(); }} onTerminal={() => openTerminal()} /></div>}
         {chat.hibernated && (
           <div className="hibernated-banner" role="status">
@@ -1475,6 +1477,7 @@ function ChatPane({ paneId, source, chat, limits, position, onChanged, onSwitche
           <span className="faint ellipsis">{agent} · {chatStateLabel(chat)}{chat.managed === false ? ` · runs in ${chat.surface || 'another app'}` : ''}</span>
         </span>
         <button type="button" className="icon-btn" aria-label={`Find in chat: ${title}`} title={`Find in chat${inBrackets(keysOf('find'))}`} onClick={() => openFind(chat.id)}><Icon name="search" size={15} /></button>
+        <ShareChat source={source} chat={chat} />
         <ExportChatMenu source={source} chat={chat} onToast={conv.setToast} />
         <button type="button" className="btn sm chat-pane-open" aria-label="Open as main chat" title="Open as main chat" onClick={onOpenMain}><Icon name="open" size={15} /><span className="chat-pane-open-label">Open as main chat</span></button>
         <button type="button" className="icon-btn" aria-label={`Close chat pane: ${title}`} title="Close pane. The agent keeps running." onClick={onClose}><Icon name="close" size={16} /></button>

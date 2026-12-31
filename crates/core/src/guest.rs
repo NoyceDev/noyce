@@ -184,6 +184,25 @@ pub fn check_suggestion(raw: &str) -> Result<String, &'static str> {
     Ok(text.to_owned())
 }
 
+/// A message without the folders of its attached files: they name the owner's account on the
+/// computer. Noyce lists the files as `- <path>` under a line of their own.
+#[must_use]
+pub fn without_folders(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut listed = false;
+    for line in text.split_inclusive('\n') {
+        let path = line.strip_prefix("- ").filter(|_| listed);
+        listed = path.is_some() || line.trim_end() == "Attached files:";
+        if let Some(path) = path {
+            out.push_str("- ");
+            out.push_str(path.rfind(['/', '\\']).map_or(path, |at| &path[at + 1..]));
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
 /// When access ends, in seconds since 1970, or `None` for a length that is not offered.
 #[must_use]
 pub fn ends_at(now: i64, hours: i64) -> Option<i64> {
@@ -316,6 +335,20 @@ mod tests {
         assert!(check_suggestion(" \n ").is_err());
         assert!(check_suggestion(&"x".repeat(MAX_SUGGESTION)).is_ok());
         assert!(check_suggestion(&"x".repeat(MAX_SUGGESTION + 1)).is_err());
+    }
+
+    #[test]
+    fn a_guest_sees_the_names_of_attached_files_and_not_their_folders() {
+        let text = "Look at C:\\work\\a.txt\n- one/two\n\nAttached files:\n- C:\\Users\\Ann\\plan b.pdf\r\n- /home/ann/x.png\n- bare.md\n\n- a/b stays";
+        assert_eq!(
+            without_folders(text),
+            "Look at C:\\work\\a.txt\n- one/two\n\nAttached files:\n- plan b.pdf\r\n- x.png\n- bare.md\n\n- a/b stays"
+        );
+        assert_eq!(
+            without_folders("Attached files:\n- C:\\Users\\Ann\\"),
+            "Attached files:\n- "
+        );
+        assert_eq!(without_folders(""), "");
     }
 
     #[test]

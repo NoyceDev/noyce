@@ -16,7 +16,7 @@ export default function Page() {
   return (
     <DocPage
       path="/privacy"
-      updated="2026-12-26"
+      updated="2026-12-31"
       title="Privacy"
       answer="Noyce runs on your computer and keeps your chats, code and history there. Nothing leaves it unless you sign in, use Remote from a phone or browser, turn on notifications, connect an integration or send a problem report. Each of those is described below, with what is sent and where."
     >
@@ -82,6 +82,15 @@ export default function Page() {
       </section>
 
       <section>
+        <h2>Showing a chat to a guest</h2>
+        <p>
+          When you share a chat, the person you invite reads it from your computer through the same relay, encrypted
+          the same way, for as long as you allow. They need no account. The link they get works once, and what opens
+          the chat stands behind the &ldquo;#&rdquo; in it, which their browser does not send to noyce.dev. Your
+          computer keeps the name they typed and the messages they suggested. Their browser keeps a key, not the chat.
+          What they have read you cannot take back.
+        </p>
+
         <h2>Remote from your phone or browser</h2>
         <p>
           Remote shows your desktop&apos;s chats, terminals, files and diffs on another device. That content is

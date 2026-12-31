@@ -475,7 +475,7 @@ fn message(event: &Value) -> Option<Value> {
         "id": event["event_id"],
         "role": role,
         "at": event["created_at"],
-        "text": if said { event["content"].clone() } else { Value::Null },
+        "text": event["content"].as_str().filter(|_| said).map(guest::without_folders),
         "tool": event["tool_name"],
     }))
 }
