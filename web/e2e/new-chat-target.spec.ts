@@ -347,6 +347,29 @@ test('the agent menu works from the keyboard and gives focus back', async ({ pag
   await expect(button).toBeFocused();
 });
 
+for (const moved of [false, true]) test(`the agent menu opened before the agents are known ${moved ? 'leaves the focus where the person put it' : 'moves the focus to the chosen one when it comes'}`, async ({ page, openApp }) => {
+  await world(page, { projects: [site(1)] });
+  let answer = () => {};
+  const asked = new Promise<void>((done) => { answer = done; });
+  await page.route(/\/api\/v1\/(?!changes)/, async (route) => { await asked; await route.fallback(); });
+  await openApp('#/home');
+  const button = page.locator('.home .composer .bar .model-btn').first();
+  await button.focus();
+  await page.keyboard.press('Enter');
+  const menu = page.getByRole('menu', { name: 'Agent' });
+  const chosen = menu.locator('[role^="menuitem"][aria-checked="true"]').first();
+  const focused = menu.locator('[role^="menuitem"]:focus');
+  await expect(focused).toHaveCount(1);
+  await expect(chosen).toHaveCount(0);
+  const message = page.locator('.home .composer textarea');
+  if (moved) await message.focus();
+  answer();
+  await expect(chosen).toBeVisible();
+  // The agents are all there before it is looked at.
+  await expect(menu.getByRole('menuitemradio')).not.toHaveCount(1);
+  await expect(moved ? message : chosen).toBeFocused();
+});
+
 test('switching the target clears a folder that lives elsewhere, and a project-list change never refills it', async ({ page, openApp, daemon }) => {
   const seen = await world(page, {
     projects: [site(1), shop(2), billing(3)],

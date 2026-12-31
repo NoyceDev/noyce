@@ -14,6 +14,9 @@
 - On a Linux server where Noyce runs as a service, Antigravity signed in over SSH was missing from the models and asked for a sign-in again. Noyce now starts it so that it finds that sign-in. When Antigravity is signed out, the model menu says so.
 - A switch in Jake's settings no longer jumps back and forth when Jake runs on another of your computers.
 - Two switches pressed quickly one after the other both stay. The second used to put the first one back.
+- A chat with the blue dot stays in Active chats at the top until its dot goes out. It used to drop to its project as soon as the agent finished.
+- The Agent menu opened from the keyboard right after the start puts the focus on the chosen agent once the agents are read, not on the last row.
+- On Windows, Noyce no longer leaves an empty folder in the temp folder now and then when it reads the Antigravity limits.
 - Jake's face no longer covers the heading of his empty page.
 - A chat shown to a guest has the whole page. The menu of the website covered its title.
 

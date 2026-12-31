@@ -112,3 +112,33 @@ test('the sidebar remains readable in a narrow window', async ({ page, openApp }
   expect(await sidebar.evaluate((el) => el.scrollWidth > el.clientWidth + 1)).toBe(false);
   await sidebar.screenshot({ path: process.env.NOYCE_SIDEBAR_NARROW_SHOT || info.outputPath('sidebar-narrow.png') });
 });
+
+test('a chat stays in Active chats for as long as it has its dot', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  const rows = [
+    { id: 'dot-works', title: 'Works now', state: 'thinking', status: 'working', last_event_at: ago(0) },
+    { id: 'dot-done', title: 'Finished a moment ago', state: 'idle', status: 'idle', last_event_at: ago(2), agent: 'codex' },
+    { id: 'dot-old', title: 'Finished before', state: 'idle', status: 'idle', last_event_at: ago(16) },
+  ];
+  await page.route(/\/api\/v1\/sessions\?/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.sessions = rows.map((row) => ({ ...body.sessions[0], project_name: 'noyce', project_id: 'noyce', ...row }));
+    return route.fulfill({ response, json: body });
+  });
+  await page.clock.install();
+  await openApp();
+  const sidebar = page.getByRole('navigation', { name: 'Projects and chats' });
+  const active = sidebar.getByRole('region', { name: 'Active chats' });
+  const tree = sidebar.locator('.tree');
+  await expect(active.locator('.title')).toHaveText(['Works now', 'Finished a moment ago']);
+  await expect(active.locator('small')).toHaveText('2');
+  await expect(tree.getByText('Finished before')).toBeVisible();
+  await expect(tree.locator('.dot:not(.none)')).toHaveCount(0);
+  // Its dot goes out with no news from Noyce, and it goes back to its project with that.
+  await page.clock.fastForward('14:00');
+  await expect(active.locator('.title')).toHaveText(['Works now']);
+  await expect(tree.getByText('Finished a moment ago')).toBeVisible();
+  await expect(tree.locator('.dot:not(.none)')).toHaveCount(0);
+});

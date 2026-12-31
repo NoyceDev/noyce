@@ -3100,12 +3100,8 @@ mod tests {
             "-qm",
             "init",
         ]);
-        let bin = tempfile::tempdir().expect("bin");
-        let fixture = bin
-            .path()
-            .join(format!("profile-fixture{}", std::env::consts::EXE_SUFFIX));
-        std::fs::copy(std::env::current_exe().expect("exe"), &fixture)
-            .expect("copy test-owned executable");
+        // Started where it is: a copy is over 1 GB, and outside cargo's folder it is no test program.
+        let fixture = std::env::current_exe().expect("exe");
         let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
         for mode in ["report", "exit", "auth"] {
             db.lock().await.save_generic_cli_profiles(&[json!({"id":"check", "name":"Check", "command":fixture,
@@ -3122,7 +3118,7 @@ mod tests {
             save_one(&*db.lock().await, &run).expect("save");
             let folder = run_folder(&run).expect("worktree");
             assert_ne!(folder, repo.path());
-            // A fresh copy of the test program is slow to start while many other tests run.
+            // The test program is slow to start while many other tests run.
             tokio::time::timeout(std::time::Duration::from_secs(120), async {
                 loop {
                     tick(&db).await.expect("tick");
@@ -3175,12 +3171,8 @@ mod tests {
             return;
         }
         let folder = tempfile::tempdir().expect("folder");
-        let bin = tempfile::tempdir().expect("bin");
-        let fixture = bin
-            .path()
-            .join(format!("profile-fixture{}", std::env::consts::EXE_SUFFIX));
-        std::fs::copy(std::env::current_exe().expect("exe"), &fixture)
-            .expect("copy test-owned executable");
+        // Started where it is: a copy is over 1 GB, and outside cargo's folder it is no test program.
+        let fixture = std::env::current_exe().expect("exe");
         let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
         for mode in ["exit", "report"] {
             db.lock()
@@ -3197,7 +3189,7 @@ mod tests {
             crate::bot_inbound::start_command(&db, &mut run).await;
             assert_eq!(run.status, RunStatus::Running, "{:?}", run.error);
             save_one(&*db.lock().await, &run).expect("save");
-            // A fresh copy of the test program is slow to start while many other tests run.
+            // The test program is slow to start while many other tests run.
             tokio::time::timeout(std::time::Duration::from_secs(120), async {
                 while run.status.active() {
                     tokio::time::sleep(std::time::Duration::from_millis(30)).await;

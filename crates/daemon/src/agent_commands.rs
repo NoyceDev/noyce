@@ -749,8 +749,10 @@ async fn reported(
     {
         return Some(items.clone());
     }
-    let temp = tempfile::tempdir().ok()?;
-    let local = folder.map_or_else(|| temp.path().to_path_buf(), Path::to_path_buf);
+    let local = match folder {
+        Some(folder) => folder.to_path_buf(),
+        None => crate::commit_writer::quiet_folder().ok()?,
+    };
     // A WSL chat's agent runs inside its distro (already checked to be running), so ask it there.
     let wsl = distro.map(|d| {
         let cwd = folder
