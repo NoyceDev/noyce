@@ -8,7 +8,7 @@ import { Elapsed } from './Elapsed';
 import { agentName } from './format';
 import { useTransientNotice } from './live';
 import { Toast } from './Toast';
-import { chatWords, containersWords, podFinished, podsWords, type Words } from './running-words';
+import { chatWords, containersWords, podFinished, podsWords, taskWord, type Words } from './running-words';
 import { TaskOutputWindow } from './TaskOutput';
 
 type Task = { id: string; label: string; state: string; elapsed_seconds: number | null; trust: string; output?: boolean };
@@ -49,7 +49,8 @@ function hostPort(address: string) {
 function plural(n: number, one: string, many = `${one}s`) { return `${n} ${n === 1 ? one : many}`; }
 
 function taskTime(task: Task) {
-  if (task.elapsed_seconds === null) return `${task.state}, duration unknown`;
+  if (task.state === 'waiting') return taskWord(task.state);
+  if (task.elapsed_seconds === null) return `${taskWord(task.state)}, duration unknown`;
   return <>{task.state}, {task.trust === 'exact' ? '' : 'about '}<Elapsed seconds={task.elapsed_seconds} live={task.state === 'running'} /></>;
 }
 
@@ -112,7 +113,8 @@ function ChatRow({ chat, source, onOpenChat }: { chat: RunningChat; source: Sour
   const name = chat.title || agentName(chat.agent);
   const running = chat.tasks.filter(t => t.state === 'running');
   const ports = [...new Set(chat.ports.map(p => hostPort(p.address)).filter((p): p is string => !!p))];
-  const doing = running.length === 1 ? running[0].label : running.length > 1 ? `${running.length} jobs running` : chat.busy ? 'Working' : '';
+  const waiting = chat.tasks.find(t => t.state === 'waiting');
+  const doing = waiting ? waiting.label : running.length === 1 ? running[0].label : running.length > 1 ? `${running.length} jobs running` : chat.busy ? 'Working' : '';
   const firstElapsed = running[0]?.elapsed_seconds;
   return <Row
     name={name}

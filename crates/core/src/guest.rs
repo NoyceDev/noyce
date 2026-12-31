@@ -247,6 +247,8 @@ mod tests {
             "sessions",
             "repo_file",
             "terminal_input",
+            "task_output",
+            "running",
             "jake",
             "devices",
             "push_key",

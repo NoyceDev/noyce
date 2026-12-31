@@ -41,7 +41,11 @@ export function podsWords(list: Pod[]): Words {
   return open.length > 0 ? { text: 'All ready', tone: 'ok' } : { text: 'Finished', tone: 'muted' };
 }
 
+/** A background task's state inside a sentence. */
+export const taskWord = (state: string) => (state === 'waiting' ? 'waiting for your permission' : state);
+
 export function chatWords(chat: { busy?: boolean; ports: unknown[]; tasks: { state: string }[] }): Words {
+  if (chat.tasks.some((task) => task.state === 'waiting')) return { text: 'Waiting for you', tone: 'lime' };
   const failed = chat.tasks.filter((task) => task.state === 'failed').length;
   if (failed > 0) return { text: `${failed} failed`, tone: 'danger' };
   if (chat.busy || chat.tasks.some((task) => task.state === 'running')) return { text: 'Working', tone: 'lime' };

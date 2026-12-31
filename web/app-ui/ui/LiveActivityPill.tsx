@@ -12,6 +12,7 @@ import {
   liveActivityPillLabel,
   type LiveTask,
 } from './live-activity';
+import { taskWord } from './running-words';
 
 type RunningChatReply = {
   session_id?: string;
@@ -184,8 +185,9 @@ export function LiveActivityPill({
                   <div className="live-activity-list">
                     {tasks.map((task) => {
                       const row = <>
-                        <span className="dot running" aria-hidden="true" />
+                        <span className={`dot ${task.state === 'waiting' ? 'waiting' : 'running'}`} aria-hidden="true" />
                         <span className="live-activity-name ellipsis">{task.label}</span>
+                        {task.state === 'waiting' && <span className="live-activity-time">{taskWord(task.state)}</span>}
                         {task.elapsed_seconds !== null && <span className="live-activity-time"><Elapsed seconds={task.elapsed_seconds} live /></span>}
                       </>;
                       return task.output && onOpenTask

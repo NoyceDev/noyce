@@ -13,7 +13,7 @@ import { FileSelection } from './SendToAgent';
 import { ToLatest } from './ToLatest';
 import { takeWaitingSlot } from './waiting-slot';
 
-const STATES: Record<string, string> = { running: 'Running', completed: 'Finished', failed: 'Failed', stopped: 'Stopped' };
+const STATES: Record<string, string> = { running: 'Running', waiting: 'Waiting for your permission', completed: 'Finished', failed: 'Failed', stopped: 'Stopped' };
 
 function useTaskOutput(source: Source, chatId: string, taskId: string, busy: () => boolean) {
   const [output, setOutput] = useState<Output>(NOTHING);
@@ -95,7 +95,7 @@ function TaskOutput({ source, chatId, taskId, label }: { source: Source; chatId:
   return (
     <>
       <div className="task-output-bar">
-        <span className={`dot ${task?.state === 'running' ? 'running' : task?.state === 'failed' ? 'failed' : ''}`} aria-hidden="true" />
+        <span className={`dot ${task?.state === 'running' ? 'running' : task?.state === 'waiting' ? 'waiting' : task?.state === 'failed' ? 'failed' : ''}`} aria-hidden="true" />
         <span className="grow faint small" role="status">{held ? 'Paused while text is selected' : task ? STATES[task.state] ?? 'No longer reported' : answered ? '' : 'Loading...'}</span>
         {task && task.elapsed_seconds !== null && <span className="faint small"><Elapsed seconds={task.elapsed_seconds} live={task.state === 'running'} /></span>}
         {shown && <CopyButton text={shown} label="Copy the output" />}
