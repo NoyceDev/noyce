@@ -2814,7 +2814,7 @@ mod tests {
         .await;
         assert_eq!(r2["plan"]["workers"][0]["session_id"], w1[0]["session_id"]);
 
-        // Partial failure: api fails -> e2e skipped; ui completes with sanitized output -> plan partial_failed
+        // Partial failure: api fails -> e2e skipped; ui completes with output -> plan partial_failed
         let _ = remote_command(
             &db,
             &json!({"type": "orchestration_worker_update", "plan_id": plan_id, "worker_id": "api", "status": "failed", "error": "timeout"}),
@@ -2826,7 +2826,11 @@ mod tests {
         )
         .await;
         assert_eq!(done["plan"]["state"], "partial_failed");
-        assert_eq!(done["plan"]["workers"][1]["output_summary"], "xDone");
+        // A report keeps what it says about code; the console shows a tag as text.
+        assert_eq!(
+            done["plan"]["workers"][1]["output_summary"],
+            "<script>x</script>Done"
+        );
         assert_eq!(done["plan"]["workers"][2]["status"], "skipped");
     }
 

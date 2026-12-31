@@ -52,12 +52,19 @@ pub(crate) struct TaskItem {
     pub updated_at: String,
 }
 
-/// Strips ANSI escapes, control characters, and unsafe HTML tags from untrusted issue text.
+/// The most of a description that is shown and given to an agent.
+const DESCRIPTION_CHARS: usize = 10_000;
+/// Stands at the end of a longer one.
+const CUT_SHORT: &str =
+    "[This is only the first part of the description. The task's own page has all of it.]";
+
+/// Strips ANSI escapes and control characters from untrusted text. A `<` is text like any other:
+/// the console escapes HTML itself.
 #[must_use]
 pub(crate) fn sanitize_task_text(raw: &str, max_len: usize) -> String {
     let mut out = String::with_capacity(raw.len().min(max_len));
+    let mut left = max_len;
     let mut chars = raw.chars().peekable();
-    let mut in_tag = false;
     while let Some(c) = chars.next() {
         if c == '\x1b' {
             if chars.peek() == Some(&'[') {
@@ -70,26 +77,190 @@ pub(crate) fn sanitize_task_text(raw: &str, max_len: usize) -> String {
             }
             continue;
         }
-        if c == '<' {
-            in_tag = true;
-            continue;
-        }
-        if c == '>' && in_tag {
-            in_tag = false;
-            continue;
-        }
-        if in_tag {
-            continue;
-        }
         if c.is_control() && c != '\n' && c != '\t' {
             continue;
         }
-        if out.chars().count() >= max_len {
+        if left == 0 {
             break;
         }
+        left -= 1;
         out.push(c);
     }
     out.trim().to_owned()
+}
+
+/// A description as it is shown and given to an agent: its Markdown without the HTML that GitHub
+/// does not show as text either, and with a word at the end when it is cut.
+fn task_description(raw: &str) -> String {
+    let text = without_html(&sanitize_task_text(raw, usize::MAX));
+    let text = text.trim();
+    let Some((end, _)) = text.char_indices().nth(DESCRIPTION_CHARS) else {
+        return text.to_owned();
+    };
+    let shown = &text[..end];
+    // Whole lines, unless the last one is very long.
+    let shown = match shown.rfind('\n') {
+        Some(line) if end - line < DESCRIPTION_CHARS / 5 => &shown[..line],
+        _ => shown,
+    };
+    let mut fence = None;
+    for line in shown.lines() {
+        fence = fence_after(fence, line);
+    }
+    let close = fence.map_or_else(String::new, |(mark, count)| {
+        format!("\n{}", String::from(mark).repeat(count))
+    });
+    format!("{}{close}\n\n{CUT_SHORT}", shown.trim_end())
+}
+
+/// The code block that is open after `line`: its mark and how many of them.
+fn fence_after(open: Option<(char, usize)>, line: &str) -> Option<(char, usize)> {
+    let line = line.trim();
+    let Some(mark) = line.chars().next().filter(|it| matches!(it, '`' | '~')) else {
+        return open;
+    };
+    let count = line.chars().take_while(|it| *it == mark).count();
+    match open {
+        Some((by, least)) => {
+            (by != mark || count < least || count < line.len()).then_some((by, least))
+        }
+        None => (count >= 3 && !line[count..].contains('`')).then_some((mark, count)),
+    }
+}
+
+/// `text` without HTML tags and comments. What stands in code stays, and so does every `<` that
+/// begins no tag GitHub knows: a type, a comparison, a link.
+fn without_html(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let (mut fence, mut comment) = (None, false);
+    for line in text.split_inclusive('\n') {
+        let was = fence;
+        if !comment {
+            fence = fence_after(fence, line);
+        }
+        if was.is_some() || fence.is_some() {
+            out.push_str(line);
+            continue;
+        }
+        let mut rest = line;
+        loop {
+            if comment {
+                let Some(end) = rest.find("-->") else {
+                    rest = "";
+                    break;
+                };
+                (comment, rest) = (false, &rest[end + 3..]);
+            }
+            let Some(at) = rest.find(['`', '<']) else {
+                break;
+            };
+            out.push_str(&rest[..at]);
+            rest = &rest[at..];
+            if rest.starts_with('`') {
+                let count = rest.len() - rest.trim_start_matches('`').len();
+                let len = code_len(rest, count).unwrap_or(count);
+                out.push_str(&rest[..len]);
+                rest = &rest[len..];
+            } else if let Some(after) = rest.strip_prefix("<!--") {
+                (comment, rest) = (true, after);
+            } else if let Some((len, name)) = tag(rest) {
+                if name == "br" {
+                    out.push('\n');
+                }
+                rest = &rest[len..];
+            } else {
+                out.push('<');
+                rest = &rest[1..];
+            }
+        }
+        out.push_str(rest);
+    }
+    out
+}
+
+/// How long the code is that `count` backticks open: it ends at just as many.
+fn code_len(text: &str, count: usize) -> Option<usize> {
+    let mut at = count;
+    loop {
+        at += text[at..].find('`')?;
+        let run = text[at..].len() - text[at..].trim_start_matches('`').len();
+        at += run;
+        if run == count {
+            return Some(at);
+        }
+    }
+}
+
+/// The HTML tag `text` begins with: its length and its name.
+fn tag(text: &str) -> Option<(usize, String)> {
+    const NAMES: &[&str] = &[
+        "a",
+        "b",
+        "blockquote",
+        "br",
+        "center",
+        "code",
+        "dd",
+        "del",
+        "details",
+        "div",
+        "dl",
+        "dt",
+        "em",
+        "font",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "hr",
+        "i",
+        "img",
+        "ins",
+        "kbd",
+        "li",
+        "ol",
+        "p",
+        "picture",
+        "pre",
+        "q",
+        "s",
+        "samp",
+        "small",
+        "source",
+        "span",
+        "strike",
+        "strong",
+        "sub",
+        "summary",
+        "sup",
+        "table",
+        "tbody",
+        "td",
+        "tfoot",
+        "th",
+        "thead",
+        "tr",
+        "u",
+        "ul",
+        "var",
+        "video",
+    ];
+    let end = text.find('>')?;
+    let inside = text[1..end].trim_end_matches('/');
+    let inside = inside.strip_prefix('/').unwrap_or(inside);
+    let (name, attributes) = inside
+        .split_once(char::is_whitespace)
+        .unwrap_or((inside, ""));
+    let name = name.to_ascii_lowercase();
+    let attributes = attributes.trim();
+    // `a <b && c> d` is no tag: attributes have a name and mostly a value.
+    let named = attributes.starts_with(|it: char| it.is_ascii_alphabetic());
+    let tag = attributes.is_empty()
+        || attributes == "open"
+        || (named && attributes.contains('=') && !attributes.contains('<'));
+    (tag && NAMES.contains(&name.as_str())).then_some((end + 1, name))
 }
 
 /// Validates that a task URL is HTTPS and belongs to the expected provider host.
@@ -262,8 +433,7 @@ pub(crate) fn parse_github_issues_json(raw: &str) -> Result<Vec<TaskItem>, Strin
             continue;
         }
         let title = sanitize_task_text(row.get("title").and_then(Value::as_str).unwrap_or(""), 200);
-        let summary =
-            sanitize_task_text(row.get("body").and_then(Value::as_str).unwrap_or(""), 500);
+        let summary = task_description(row.get("body").and_then(Value::as_str).unwrap_or(""));
         let state = row
             .get("state")
             .and_then(Value::as_str)
@@ -354,11 +524,10 @@ pub(crate) fn parse_linear_issues_json(
         );
         let title =
             sanitize_task_text(node.get("title").and_then(Value::as_str).unwrap_or(""), 200);
-        let summary = sanitize_task_text(
+        let summary = task_description(
             node.get("description")
                 .and_then(Value::as_str)
                 .unwrap_or(""),
-            500,
         );
         let state = sanitize_task_text(
             node.pointer("/state/name")
@@ -794,10 +963,8 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                 request.get("title").and_then(Value::as_str).unwrap_or(""),
                 200,
             );
-            let summary = sanitize_task_text(
-                request.get("summary").and_then(Value::as_str).unwrap_or(""),
-                500,
-            );
+            let summary =
+                task_description(request.get("summary").and_then(Value::as_str).unwrap_or(""));
             let branch = task_branch_name(provider, &key, &title);
             let context = if summary.is_empty() {
                 format!("[Task {key}] {title}")
@@ -869,10 +1036,86 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
 mod tests {
     use super::*;
 
+    /// The description of an issue, as both services give it.
+    fn described(body: &str) -> [String; 2] {
+        let github = json!([{"number": 7, "title": "T", "body": body}]).to_string();
+        let linear = json!({"data":{"issues":{"nodes":[{"id":"x","identifier":"ENG-7","title":"T","description":body}]}}});
+        [
+            parse_github_issues_json(&github).unwrap().remove(0).summary,
+            parse_linear_issues_json(&linear.to_string())
+                .unwrap()
+                .0
+                .remove(0)
+                .summary,
+        ]
+    }
+
+    /// Issue #989: everything from a `<` to the next `>` was dropped.
+    #[test]
+    fn a_description_keeps_code_comparisons_and_links() {
+        for kept in [
+            "Return `Vec<u8>` or Vec<u8> when a < b and c > d",
+            "See <https://example.com/a?b=c> and <me@example.com>",
+            "if (a <b && c> d) and x <a == b> y",
+            "Write `<br>` or ``<b>`x`</b>`` in it",
+            "```html\n<details open>\n<!-- kept -->\n```\nafter",
+            "~~~\n<b>x</b>\n~~~",
+            "one <!- two",
+        ] {
+            assert_eq!(described(kept), [kept, kept]);
+        }
+        // What GitHub does not show as text either.
+        for (raw, shown) in [
+            ("a<br>b<br/>c", "a\nb\nc"),
+            (
+                "<details open>\n<summary><b>Log</b></summary>\n\nx\n</details>",
+                "Log\n\nx",
+            ),
+            ("<!-- Tell us\nwhat `happened` -->\nIt broke", "It broke"),
+            (
+                "see <img width=\"9\" src=\"https://x/y.png\" /> it",
+                "see  it",
+            ),
+            ("open <!-- never closed", "open"),
+        ] {
+            assert_eq!(described(raw), [shown, shown], "{raw}");
+        }
+    }
+
+    /// Issue #989: a description ended after 500 characters without a word about it.
+    #[tokio::test]
+    async fn a_long_description_is_whole_or_says_that_it_was_cut() {
+        let whole = "A line of the report.\n".repeat(400);
+        assert_eq!(described(&whole), [whole.trim(), whole.trim()]);
+        let long = format!("Start\n\n```rust\n{}```\nend", "let a = b;\n".repeat(2_000));
+        let [cut, _] = described(&long);
+        assert!(cut.chars().count() <= DESCRIPTION_CHARS + 200);
+        let (shown, note) = cut.rsplit_once("\n\n").unwrap();
+        assert_eq!(note, CUT_SHORT);
+        // Whole lines, and the code block is closed: the note is no code.
+        assert!(
+            shown.ends_with("let a = b;\n```"),
+            "{}",
+            &shown[shown.len() - 40..]
+        );
+        // The agent starts from the same text, cut once.
+        let db = Arc::new(Mutex::new(Database::open_in_memory().unwrap()));
+        let request =
+            json!({"type":"task_preview","provider":"github","key":"#7","title":"T","summary":cut});
+        let reply = remote_command(&db, &request).await;
+        assert_eq!(reply["context"], format!("[Task #7] T\n\n{cut}"));
+        // A line without an end is cut too.
+        let [cut, _] = described(&"x".repeat(50_000));
+        assert!(cut.ends_with(CUT_SHORT) && cut.chars().count() <= DESCRIPTION_CHARS + 200);
+    }
+
     #[test]
     fn sanitizes_untrusted_text_and_rejects_forged_links() {
         let dirty = "\x1b[31mFix\x1b[0m <script>alert(1)</script>bug\x07";
-        assert_eq!(sanitize_task_text(dirty, 100), "Fix alert(1)bug");
+        assert_eq!(
+            sanitize_task_text(dirty, 100),
+            "Fix <script>alert(1)</script>bug"
+        );
 
         assert!(
             validate_task_url(
@@ -938,7 +1181,7 @@ mod tests {
     fn parses_github_and_linear_and_detects_revocation() {
         let gh = r#"[{"number":7,"title":"<b>Auth</b>","body":"Body","url":"https://evil.com/x","state":"OPEN","labels":[{"name":"bug"}],"assignees":[{"login":"dev"}],"updatedAt":"2026-12-01T00:00:00Z"}]"#;
         let parsed = parse_github_issues_json(gh).expect("gh");
-        assert_eq!(parsed[0].title, "Auth");
+        assert_eq!(parsed[0].title, "<b>Auth</b>", "as GitHub shows it");
         assert!(parsed[0].url.is_none()); // forged link stripped
 
         let lin = r#"{"data":{"issues":{"pageInfo":{"hasNextPage":true,"endCursor":"c1"},"nodes":[{"id":"1","identifier":"ENG-9","title":"Fix","description":"Desc","url":"https://linear.app/t/issue/ENG-9","updatedAt":"2026-12-01T00:00:00Z","state":{"name":"Todo"},"assignee":{"name":"Ada"},"project":{"name":"Shop"},"labels":{"nodes":[{"name":"bug"}]}}]}}}"#;
