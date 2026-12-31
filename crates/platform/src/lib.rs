@@ -15,6 +15,7 @@ pub mod ocr;
 pub mod pictures;
 pub mod power;
 pub mod priority;
+pub mod process_tree;
 pub mod sandbox;
 pub mod secrets;
 pub mod shells;

@@ -27,6 +27,32 @@ fn file_url(path: &Path) -> String {
     format!("file:///{}", raw.trim_start_matches('/'))
 }
 
+/// Issue #1014: only `git` itself ended. What it had started kept writing in the folder, which on
+/// Windows cannot be removed then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_git_takes_everything_it_started_with_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let half = dir.path().join("half");
+    std::fs::create_dir_all(&half).expect("folder");
+    let ticks = half.join("ticks");
+    let written = || std::fs::metadata(&ticks).map_or(0, |it| it.len());
+    let alias = "alias.busy=!for i in $(seq 1 100); do echo $i >> ticks; sleep 0.1; done";
+    let args = ["-c", alias, "busy"];
+    let ended = tokio::select! {
+        _ = git_run(&half, &args, None, CLONE_TIMEOUT, None) => true,
+        () = async {
+            while written() == 0 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        } => false,
+    };
+    assert!(!ended, "it is stopped while it works");
+    let before = written();
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    assert_eq!(written(), before, "it still writes");
+    std::fs::remove_dir_all(&half).expect("nothing uses the folder");
+}
+
 /// A bare "remote" with `main` and `feature`, and a working copy that pushes to it.
 struct Fixture {
     dir: tempfile::TempDir,

@@ -703,8 +703,9 @@ async fn git_run(
     use tokio::io::AsyncReadExt as _;
     let argv = git_argv(args, cred);
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-    let native = noyce_platform::executables::workspace_command("git", dir, &argv)
+    let mut native = noyce_platform::executables::workspace_command("git", dir, &argv)
         .map_err(|e| RunError::Io(e.to_string()))?;
+    noyce_platform::process_tree::ProcessTree::apart(&mut native);
     let mut command = tokio::process::Command::from(native);
     command
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -739,6 +740,10 @@ async fn git_run(
             RunError::Io(e.to_string())
         }
     })?;
+    // Dropped before `child`: once `git` is gone, nothing says what it had started.
+    let tree = child
+        .id()
+        .map(noyce_platform::process_tree::ProcessTree::new);
     if quiet && let Some(pid) = child.id() {
         // Only slower for the person when it does not work.
         let _ = noyce_platform::priority::lower_priority(pid);
@@ -786,6 +791,9 @@ async fn git_run(
         .await
         .map_err(|_| RunError::TimedOut)?;
     let status = status.map_err(|e| RunError::Io(e.to_string()))?;
+    if let Some(tree) = tree {
+        tree.finished();
+    }
     Ok(GitOut {
         ok: status.success(),
         stdout: out.trim().to_owned(),
@@ -1239,6 +1247,7 @@ async fn remove_partial(path: &Path) {
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
+    tracing::warn!("a half made copy of a project could not be removed; the next look tries again");
 }
 
 async fn run_step(prep: &Arc<Prep>, step: StepId, ctx: &mut Ctx) -> Result<String, Fail> {
