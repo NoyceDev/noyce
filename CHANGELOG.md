@@ -9,6 +9,10 @@
 - A scheduled task can work in a folder that is no Git project, such as the Desktop. It works in the folder itself, and the form says so.
 - Tasks shows the description of an issue formatted, whole up to 10,000 characters, and says where a longer one was cut.
 
+- Choose whether Jake writes to you each time checks fail. Off, he tells you in his good morning, and still answers when you ask.
+- Choose what is in Jake's good morning: finished work, failing checks, automations, merge conflicts, reviews and questions, mail, tickets and your day.
+- Jake's good morning says how your scheduled tasks and bots went, which did not start or wait for you, and which run today. Ask him about any run and he reads its whole result.
+
 ### Improvements
 
 - Coming back to a page shows what it showed last at once, and reads it again behind that. This holds for Insights, Running, Automations, Pull requests, Tasks, the Git, pull request and Workers panes, and every page of Settings. Tasks asks GitHub, Linear and Jira again only after five minutes, when you select Refresh or when a setting changed.

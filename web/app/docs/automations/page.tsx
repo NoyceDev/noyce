@@ -79,6 +79,7 @@ export default function Page() {
           <li>{"Stop run: ends a run that is going."}</li>
           <li>{"Review changes: lists the files the run changed in its worktree. Merge into project brings them into your project folder, and Discard deletes them. Both ask you to confirm."}</li>
         </ul>
+        <p>{"You can also ask "}<a href="/docs/jake">{"Jake"}</a>{": how did the nightly checks go? He reads the runs and their results. His good morning says which ran, failed, did not start or wait for you."}</p>
       </section>
       <section>
         <h2>{"Bots"}</h2>

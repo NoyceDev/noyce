@@ -1001,7 +1001,9 @@ fn all_from(
     from: DateTime<Utc>,
 ) -> Result<(Vec<ThreadMessage>, Option<String>), Error> {
     let news = db.jake_brief_items(true)?;
-    let news = news.into_iter().filter(|it| it.created_at >= from);
+    let news = news
+        .into_iter()
+        .filter(|it| it.created_at >= from && !it.quiet);
     let mut kept = db.jake_messages(from)?;
     // What he was asked to do now is no message to the person, unless nobody could do it.
     kept.retain(|it| {

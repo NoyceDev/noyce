@@ -155,17 +155,17 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "noyce_automation",
-            "description": "Have an agent do something later, regularly (every weekday at 9) or after an event. Prefer it to a scheduler of your own: the user sees and stops these jobs in Noyce. list_jobs lists configured jobs, create_job creates a job, toggle_job pauses or resumes a job by id, run_job queues a single immediate run (requires the Noyce app running), and list_runs lists recent automation runs. Jobs follow the repository's project trust setting and never bypass or escalate permissions.",
+            "description": "Have an agent do something later, regularly (every weekday at 9) or after an event. Prefer it to a scheduler of your own: the user sees and stops these jobs in Noyce. list_jobs lists configured jobs, create_job creates a job, toggle_job pauses or resumes a job by id, run_job queues a single immediate run (requires the Noyce app running), list_runs lists the newest runs of scheduled tasks and bots and how each went, and read_run reads one of them with its whole result. Jobs follow the repository's project trust setting and never bypass or escalate permissions.",
             "inputSchema": {
                 "type": "object",
                 "required": ["action"],
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["list_jobs", "create_job", "run_job", "toggle_job", "list_runs"],
+                        "enum": ["list_jobs", "create_job", "run_job", "toggle_job", "list_runs", "read_run"],
                         "description": "Automation action to run."
                     },
-                    "id": { "type": "string", "description": "For run_job and toggle_job: job ID from list_jobs." },
+                    "id": { "type": "string", "description": "For run_job and toggle_job: job ID from list_jobs. For list_runs: only the runs of this job. For read_run: run ID from list_runs." },
                     "paused": { "type": "boolean", "description": "For toggle_job: true to pause, false to resume." },
                     "name": { "type": "string", "description": "For create_job: short task name." },
                     "repo": { "type": "string", "description": "For create_job: project folder path (optional when machine_id supplies a default folder)." },
@@ -1447,6 +1447,10 @@ fn automation_payload(args: &Value) -> Result<(String, Value), String> {
     let payload = match action.as_str() {
         "list_jobs" => json!({ "type": "automation_jobs_list" }),
         "list_runs" => json!({ "type": "automation_runs_list" }),
+        "read_run" if args["id"].as_str().is_none_or(|id| id.trim().is_empty()) => {
+            return Err("Missing id. Pass a run ID from noyce_automation list_runs.".to_owned());
+        }
+        "read_run" => json!({ "type": "automation_runs_list" }),
         "create_job" => {
             let mut obj = serde_json::Map::new();
             obj.insert("type".to_owned(), json!("automation_job_create"));
@@ -1497,7 +1501,7 @@ fn automation_payload(args: &Value) -> Result<(String, Value), String> {
         }
         _ => {
             return Err(format!(
-                "Unknown action '{action}'. Use list_jobs, create_job, run_job, toggle_job or list_runs."
+                "Unknown action '{action}'. Use list_jobs, create_job, run_job, toggle_job, list_runs or read_run."
             ));
         }
     };
@@ -1522,7 +1526,7 @@ async fn automation_call(
         call_daemon_command(&endpoint, &payload, "automation").await
     } else if action == "run_job" {
         return tool_err(AUTOMATION_RUN_OFFLINE);
-    } else if action == "list_runs" {
+    } else if matches!(action.as_str(), "list_runs" | "read_run") {
         crate::automation_runs::command(db, &payload).await
     } else {
         crate::repo_triggers::remote_command(db, &payload).await
@@ -1533,9 +1537,74 @@ async fn automation_call(
                 .as_str()
                 .unwrap_or("Automation action failed."),
         )
+    } else if let Some(runs) = reply["runs"].as_array() {
+        let id = args["id"].as_str().map(str::trim);
+        if action == "list_runs" {
+            return tool_ok(runs_in_short(runs, id.filter(|id| !id.is_empty())));
+        }
+        let run = runs.iter().find(|run| run["id"].as_str() == id);
+        run.map_or_else(
+            || tool_err("There is no such run. Pass a run ID from noyce_automation list_runs."),
+            |run| {
+                tool_ok(run_with(
+                    run,
+                    &["repo", "model", "prompt", "started_at"],
+                    None,
+                ))
+            },
+        )
     } else {
         tool_ok(reply)
     }
+}
+
+/// Runs in one answer, and how much of each result: enough to see how they went.
+const RUNS_LISTED: usize = 20;
+const RUN_SHOWN: usize = 300;
+
+/// The newest runs, of the job `job` when one is named.
+fn runs_in_short(runs: &[Value], job: Option<&str>) -> Value {
+    let mut runs: Vec<&Value> = runs
+        .iter()
+        .filter(|run| job.is_none() || run["source_id"].as_str() == job)
+        .collect();
+    runs.sort_by_key(|run| std::cmp::Reverse(run["created_at"].as_str().unwrap_or_default()));
+    let shown = runs.iter().take(RUNS_LISTED);
+    json!({
+        "runs": shown.map(|run| run_with(run, &[], Some(RUN_SHOWN))).collect::<Vec<_>>(),
+        "older": runs.len().saturating_sub(RUNS_LISTED),
+    })
+}
+
+/// What an agent needs of a run, `more` with it, and its result up to `most` characters.
+fn run_with(run: &Value, more: &[&str], most: Option<usize>) -> Value {
+    let mut out = serde_json::Map::new();
+    let usual = [
+        "id",
+        "name",
+        "source",
+        "source_id",
+        "agent",
+        "session_id",
+        "status",
+        "created_at",
+        "finished_at",
+        "needs_you",
+        "error",
+        "output",
+    ];
+    for key in usual.iter().chain(more) {
+        if !run[*key].is_null() {
+            out.insert((*key).to_owned(), run[*key].clone());
+        }
+    }
+    if let (Some(most), Some(Value::String(text))) = (most, out.get_mut("output"))
+        && let Some((at, _)) = text.char_indices().nth(most)
+    {
+        text.truncate(at);
+        text.push_str("\u{2026} (read_run has the rest)");
+    }
+    Value::Object(out)
 }
 
 async fn ask_question(
@@ -3501,6 +3570,50 @@ mod tests {
             }),
         )
         .await;
+    }
+
+    /// An agent sees at a glance how the automations went, and reads one result whole.
+    #[tokio::test]
+    async fn noyce_automation_lists_runs_shortly_and_reads_one_whole() {
+        let db = Arc::new(AsyncMutex::new(Database::open_in_memory().unwrap()));
+        let run = |n: usize, job: &str| {
+            json!({
+                "id": format!("run-{n}"), "source": "job", "source_id": job, "event_key": "k",
+                "name": "Nightly checks", "repo": "/r", "agent": "codex",
+                "prompt": "secret plan ".repeat(200), "budget_usd": null, "session_id": "s",
+                "approval_id": null, "status": "completed", "saw_busy": false, "error": null,
+                "created_at": format!("2026-12-{:02}T01:00:00Z", n + 1),
+                "updated_at": "2026-12-30T01:00:00Z",
+                "output": format!("Result {n}. {} The end.", "x".repeat(900)),
+            })
+        };
+        let mut runs: Vec<Value> = (0..25).map(|n| run(n, "auto-1")).collect();
+        runs.push(run(25, "auto-2"));
+        db.lock()
+            .await
+            .conn_execute_pref("automation_runs", &json!(runs).to_string())
+            .unwrap();
+        let ask = async |args: Value| {
+            let said = call(&db, None, None, "noyce_automation", args).await;
+            let text = said["content"][0]["text"].as_str().unwrap().to_owned();
+            (said["isError"] == true, text)
+        };
+        let (_, all) = ask(json!({"action": "list_runs"})).await;
+        let listed: Value = serde_json::from_str(&all).unwrap();
+        assert_eq!(listed["runs"].as_array().unwrap().len(), 20);
+        assert_eq!(listed["runs"][0]["id"], "run-25", "newest first");
+        assert_eq!(listed["older"], 6);
+        assert!(all.contains("Result 25") && !all.contains("The end") && !all.contains("secret"));
+        let (_, one) = ask(json!({"action": "list_runs", "id": "auto-2"})).await;
+        let listed: Value = serde_json::from_str(&one).unwrap();
+        assert_eq!(listed["runs"].as_array().unwrap().len(), 1);
+        let (_, whole) = ask(json!({"action": "read_run", "id": "run-3"})).await;
+        assert!(
+            whole.contains("Result 3.") && whole.contains("The end"),
+            "{whole}"
+        );
+        assert!(ask(json!({"action": "read_run", "id": "nope"})).await.0);
+        assert!(ask(json!({"action": "read_run"})).await.0);
     }
 
     #[test]

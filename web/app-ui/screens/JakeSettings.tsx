@@ -26,13 +26,24 @@ export type JakeSettings = {
   enabled: boolean; on_phone: boolean; sources: string[]; mappings: Mapping[]; auto_start: Rule[]; templates: Record<string, string>;
   chat_agent: string | null; chat_model: string | null; agent_order: string[]; claude_for: Use[]; daily_auto_start_cap: number; min_left_pct: number; concurrency: number; step_timeout_minutes: number;
   task_cap_input_tokens: number | null; day_cap_input_tokens: number | null; alerts: { scope: string; input_tokens: number | null; cost_usd: number | null }[];
-  trusted: Record<string, string>; nudges: boolean; refines?: boolean; /** HH:MM:SS. */ morning_at: string | null; keep_days?: number | null; talks_in: { place: string }[]; stay: boolean;
+  trusted: Record<string, string>; nudges: boolean; refines?: boolean; /** Absent from a computer with an older Noyce, which always tells. */ tells_checks?: boolean; /** HH:MM:SS. */ morning_at: string | null; /** Parts of the good morning they do not want. */ morning_without?: string[]; keep_days?: number | null; talks_in: { place: string }[]; stay: boolean;
   /** Chats with full access he may write in. */ writes_in?: { chat: string; title: string; since: string }[];
 };
 type Place = { id: string; name: string };
 
 const TICKETS: [id: string, name: string, key: string][] = [['linear', 'Linear', 'Team, such as NOY'], ['github', 'GitHub', 'owner/repo'], ['gitlab', 'GitLab', 'gitlab.com/group/app'], ['jira', 'Jira', 'Project, such as SHOP']];
 export const SOURCES: [string, string, string][] = [['linear', 'Linear', 'Tickets assigned to you'], ['github', 'GitHub', 'Issues and reviews waiting for you'], ['gitlab', 'GitLab', 'Issues and reviews waiting for you'], ['bitbucket', 'Bitbucket', 'Reviews waiting for you'], ['jira', 'Jira', 'Tickets assigned to you'], ['ci', 'Checks', 'When checks on your branches fail or pass']];
+/** What a good morning can have in it (MorningPart in crates/core/src/jake/morning.rs), in the order he says it. */
+const MORNING: [id: string, name: string, desc: string][] = [
+  ['finished', 'Finished work', 'What waits for your yes.'],
+  ['checks', 'Failing checks', 'Pull requests and branches whose checks failed.'],
+  ['automations', 'Automations', 'Which ran, failed, did not start or wait for you, and which run today.'],
+  ['conflicts', 'Merge conflicts', 'His branches that no longer merge.'],
+  ['reviews', 'Reviews and questions', 'What others wait for from you.'],
+  ['mail', 'Mail', 'Who waits for an answer.'],
+  ['tickets', 'Tickets', 'What he can take on.'],
+  ['day', 'Your day', 'Calendar and reminders.'],
+];
 const HOW: [string, string][] = [['implement_only', 'Do it'], ['fix', 'Do it, then have another agent check it'], ['investigate_only', 'Look into it']];
 const SENDS: [id: string, name: string][] = [
   ['draft_pr_early', 'Open draft pull requests'], ['pr_ready', 'Open pull requests for review'], ['pr_comment', 'Comment on pull requests'], ['issue_comment', 'Comment on tickets'], ['event', 'Put things in my calendar'],
@@ -86,6 +97,9 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
   const all = SENDS.every(([id]) => value.trusted[id]);
   const trust = (action: string, on: boolean) => ask('trust', { action, on, confirmed: on });
   const claude = value.claude_for.length > 0;
+  const watched = value.sources.includes('ci');
+  const tells = value.tells_checks ?? true;
+  const without = value.morning_without ?? [];
   const his = models.filter((it) => it.agent === value.chat_agent);
   const daily = value.alerts.find((it) => it.scope === 'day')?.input_tokens ?? null;
   return (
@@ -113,12 +127,21 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
       </Group>
 
       <Group title="Speaks up">
-        <Row title="Good morning" desc="What the day has and what waits for you.">
-          <Switch label="Good morning" on={value.morning_at !== null} onChange={(on) => void set({ morning_at: on ? '08:30:00' : null })} />
-        </Row>
-        {value.morning_at && <Row title="At"><Clock label="Good morning at" value={value.morning_at.slice(0, 5)} onSave={(it) => void set({ morning_at: `${it}:00` })} /></Row>}
+        <Row title="Failing checks" desc={watched ? 'A message each time checks on your branches fail.' : 'He does not look at checks. Turn on Checks under Watches first.'}><Switch label="Tell me about failing checks" on={watched && tells} disabled={!watched} onChange={(tells_checks) => void set({ tells_checks })} /></Row>
         <Row title="Things you may have forgotten" desc="Reviews and questions waiting for you, and what you said you’d do."><Switch label="Things you may have forgotten" on={value.nudges} onChange={(nudges) => void set({ nudges })} /></Row>
         <Row title="Offer to refine new work" desc="He asks before new work starts. Only on your yes does he read the project and put the work more clearly, and you approve that before it starts. Uses extra tokens."><Switch label="Offer to refine new work" on={value.refines ?? false} onChange={(refines) => void set({ refines })} /></Row>
+      </Group>
+
+      <Group title="Good morning">
+        <Row title="Say good morning" desc="A message with what the day has and what waits for you.">
+          <Switch label="Good morning" on={value.morning_at !== null} onChange={(on) => void set({ morning_at: on ? '08:30:00' : null })} />
+        </Row>
+        {value.morning_at && <>
+          <Row title="At"><Clock label="Good morning at" value={value.morning_at.slice(0, 5)} onSave={(it) => void set({ morning_at: `${it}:00` })} /></Row>
+          {MORNING.map(([id, name, desc]) => (
+            <Row key={id} title={name} desc={desc}><Switch label={`${name} in the good morning`} on={!without.includes(id)} onChange={(on) => void set({ morning_without: on ? without.filter((it) => it !== id) : [...without, id] })} /></Row>
+          ))}
+        </>}
       </Group>
 
       <Group title="Chat">

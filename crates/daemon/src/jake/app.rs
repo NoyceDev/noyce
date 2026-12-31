@@ -4,7 +4,7 @@
 use super::across::{Asking, Wants};
 use super::tools::word;
 use crate::remote::dispatch;
-use noyce_core::jake::AutoStartRule;
+use noyce_core::jake::{AutoStartRule, MorningPart};
 use noyce_core::redact::redact_chat_content;
 use noyce_store::Database;
 use serde_json::{Map, Value, json};
@@ -462,7 +462,13 @@ const STARTS_ALONE: &str = "tickets_start_alone";
 const SETTINGS: &str = "jake_settings";
 const NOTICES: &str = "notification_settings";
 /// Of his settings, what he may change on their word alone. The rest asks.
-const FREE: [&str; 3] = ["paused", "nudges", "morning_at"];
+const FREE: [&str; 5] = [
+    "paused",
+    "nudges",
+    "morning_at",
+    "morning_without",
+    "tells_checks",
+];
 
 pub(super) const TOOL: &str = "noyce_app";
 const NO_YES: &str = "There was no yes, so nothing was done. If they wrote something meanwhile, answer that; ask again only if they still want this.";
@@ -756,7 +762,11 @@ async fn settings(
             json!({"type": NOTICES, "settings": all})
         }
     };
-    let reply = dispatch(db, request).await;
+    let mut reply = dispatch(db, request).await;
+    if his {
+        // What `morning_without` can name.
+        reply["settings"]["morning_parts"] = json!(MorningPart::ALL);
+    }
     if reply["type"] == "error" {
         return Err(reply["message"]
             .as_str()

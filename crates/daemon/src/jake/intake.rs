@@ -96,7 +96,10 @@ fn act(
                 kind: BriefKind::Promised,
             } => db.jake_add_own(&format!("{LOOK}{}", event.id), DUE, &look(event), now)?,
             JakeAction::BriefItem { kind } => {
-                db.jake_add_brief_item(event.id, kind, task_id.as_deref(), now)?;
+                let id = db.jake_add_brief_item(event.id, kind, task_id.as_deref(), now)?;
+                if kind == BriefKind::CiRed && !settings.tells_checks {
+                    db.jake_hush(id)?;
+                }
             }
             JakeAction::Ignore => {}
         }

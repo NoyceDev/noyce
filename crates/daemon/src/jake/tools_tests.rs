@@ -6,7 +6,9 @@ use super::{call, memory};
 use crate::connections::{Endpoints, Provider, connect_for_test};
 use crate::integration_tools::Apis;
 use chrono::Utc;
-use noyce_core::jake::{EventKind, EventSource, OutboxState, TaskStatus, TrustedAction};
+use noyce_core::jake::{
+    EventKind, EventSource, MorningPart, OutboxState, TaskStatus, TrustedAction,
+};
 use noyce_core::profiles::DEFAULT_PROFILE_ID;
 use noyce_store::{Database, OutboxRow};
 use serde_json::{Value, json};
@@ -449,7 +451,7 @@ async fn he_does_in_noyce_what_the_person_can_and_asks_before_it_counts() {
         |command: &str, change: Value| app(json!({"command":command,"with":{"change":change}}));
     set(
         "jake_settings",
-        json!({"morning_at":"08:00:00","nudges":false}),
+        json!({"morning_at":"08:00:00","nudges":false,"tells_checks":false,"morning_without":["mail"]}),
     )
     .await
     .unwrap();
@@ -466,6 +468,13 @@ async fn he_does_in_noyce_what_the_person_can_and_asks_before_it_counts() {
     }
     let now = db.lock().await.jake_settings().unwrap();
     assert!(!now.nudges && now.morning_at.is_some() && now.concurrency == 1);
+    assert!(!now.tells_checks && now.morning_without == [MorningPart::Mail]);
+    // Reading them tells his agent what can be left out.
+    let settings = app(json!({"command":"jake_settings"})).await.unwrap();
+    assert!(
+        settings.contains("morning_parts") && settings.contains("automations"),
+        "{settings}"
+    );
     let all = app(json!({"command":"notification_settings"}))
         .await
         .unwrap();

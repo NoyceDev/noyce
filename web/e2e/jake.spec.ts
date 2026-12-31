@@ -316,6 +316,18 @@ test.describe('after a day with him', () => {
     await settings.getByRole('switch', { name: 'Good morning' }).click();
     await settings.getByLabel('Good morning at').fill('07:45');
     await settings.getByLabel('Good morning at').press('Enter');
+    expect((await settings.getByLabel('Good morning at').boundingBox())!.width, 'as wide as a time').toBeLessThan(200);
+    // What is in it, and whether each failed check is a message too.
+    const mail = settings.getByRole('switch', { name: 'Mail in the good morning' });
+    await expect(settings.getByRole('switch', { name: / in the good morning$/ })).toHaveCount(8);
+    await expect(mail).toHaveAttribute('aria-checked', 'true');
+    await mail.click();
+    const failing = settings.getByRole('switch', { name: 'Tell me about failing checks' });
+    await expect(failing).toBeDisabled();
+    await settings.getByRole('switch', { name: 'Watch Checks' }).click();
+    await expect(failing).toHaveAttribute('aria-checked', 'true');
+    await failing.click();
+    await expect(failing).toHaveAttribute('aria-checked', 'false');
     await expect(settings.getByRole('switch', { name: 'Things you may have forgotten' })).toHaveAttribute('aria-checked', 'true');
     await page.route('**/api/v1/command', async (route) => {
       const asked = route.request().postDataJSON() as { op?: string };
@@ -362,6 +374,9 @@ test.describe('after a day with him', () => {
     await expect(ready).toHaveAttribute('aria-checked', 'true');
     await expect(settings.getByText('All tickets')).toBeVisible();
     await expect(settings.getByLabel('Good morning at')).toHaveValue('07:45');
+    await expect(mail).toHaveAttribute('aria-checked', 'false');
+    await expect(settings.getByRole('switch', { name: 'Automations in the good morning' })).toHaveAttribute('aria-checked', 'true');
+    await expect(failing).toHaveAttribute('aria-checked', 'false');
     await page.setViewportSize({ width: 390, height: 844 });
     if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/settings-390.png` });
     const found = await new AxeBuilder({ page }).include('.settings').analyze();
