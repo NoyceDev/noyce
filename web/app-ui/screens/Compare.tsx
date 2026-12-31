@@ -109,7 +109,7 @@ export function Compare({ source, ids, chats, onOpenChat, onChanged, onDone }: {
                     </div>
                   </div>
                 </div>
-                <div className="op-spec" style={{ gridTemplateColumns: 'repeat(2, 1fr)' }}>
+                <div className="op-spec op-cmp-spec">
                   <div className="op-spec-cell"><span className="op-spec-label">Changed files</span><span className="op-spec-val" style={{ fontSize: 15 }}>{side.changes.length}</span></div>
                   <div className="op-spec-cell"><span className="op-spec-label">Diff</span><span className="op-spec-val" style={{ fontSize: 15 }}><span style={{ color: 'var(--ok)' }}>+{added}</span><span style={{ color: 'var(--danger)' }}>−{removed}</span></span></div>
                 </div>

@@ -425,6 +425,8 @@ function ProjectStep({ source, state, onChange, heading }: {
   const [error, setError] = useState('');
   const [trust, setTrust] = useState<{ level: TrustLevel | null; folder: string } | null>(null);
   const [trustError, setTrustError] = useState('');
+  /** Skip all permissions is picked and not confirmed yet: nothing is saved until it is. */
+  const [asksSkipAll, setAsksSkipAll] = useState(false);
   const [choosing, setChoosing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [running, setRunning] = useState(0);
@@ -438,6 +440,7 @@ function ProjectStep({ source, state, onChange, heading }: {
   }, [source]);
 
   const readTrust = useCallback(() => {
+    setAsksSkipAll(false);
     if (!project) { setTrust(null); return; }
     setTrustError('');
     loadTrust(source, { folder: project.folder })
@@ -450,9 +453,15 @@ function ProjectStep({ source, state, onChange, heading }: {
     return () => window.removeEventListener(TRUST_CHANGED_EVENT, readTrust);
   }, [readTrust]);
 
-  /** Saves a level the moment it is picked, with the same command the Project trust dialog uses. */
-  const pickTrust = async (level: TrustLevel) => {
+  /**
+   * Saves a level the moment it is picked, with the same command the Project trust dialog uses.
+   * Skip all permissions waits for "I understand the risk", as it does in that dialog.
+   */
+  const pickTrust = async (level: TrustLevel, understood = false) => {
     if (!project) return;
+    const asks = level === 'skip_all' && !understood;
+    setAsksSkipAll(asks);
+    if (asks) return;
     setSaving(true);
     setTrustError('');
     try {
@@ -469,7 +478,8 @@ function ProjectStep({ source, state, onChange, heading }: {
       setSaving(false);
     }
   };
-  const warning = TRUST_OPTIONS.find((option) => option.level === trust?.level)?.warning;
+  const picked = asksSkipAll ? 'skip_all' : trust?.level;
+  const warning = TRUST_OPTIONS.find((option) => option.level === picked)?.warning;
 
   const use = (folder: string, name?: string) => { setError(''); onChange({ ...state, project: { folder, name: name || folderLabel(folder) } }); };
   const browse = () => {
@@ -504,7 +514,7 @@ function ProjectStep({ source, state, onChange, heading }: {
           <div className="trust-options" role="radiogroup" aria-labelledby="setup-trust-title">
             {TRUST_OPTIONS.map((option) => (
               <label key={option.level} className="auto-choice">
-                <input type="radio" name="setup-trust" value={option.level} checked={trust?.level === option.level} disabled={saving || (trust === null && !trustError)} onChange={() => void pickTrust(option.level)} />
+                <input type="radio" name="setup-trust" value={option.level} checked={picked === option.level} disabled={saving || (trust === null && !trustError)} onChange={() => void pickTrust(option.level)} />
                 <span>
                   <span className="auto-choice-title"><b>{option.title}</b>{option.recommended && <span className="auto-tag">Recommended</span>}</span>
                   <span className="auto-choice-desc">{option.description}</span>
@@ -514,6 +524,12 @@ function ProjectStep({ source, state, onChange, heading }: {
             ))}
           </div>
           {warning && <p className="notice trust-warning" role="note"><Icon name="info" size={15} /><span className="grow">{warning}</span></p>}
+          {asksSkipAll && (
+            <label className="auto-choice">
+              <input className="control-check" type="checkbox" checked={false} onChange={() => void pickTrust('skip_all', true)} />
+              <span><b>I understand the risk</b><span className="auto-choice-desc">Skip all permission prompts and sandboxing for this repository.</span></span>
+            </label>
+          )}
           <p className="faint small setup-trust-note">{TRUST_AGENTS_NOTE}</p>
           <p className="set-desc" role="status">{saving ? 'Saving...' : trust === null ? '' : trust.level ? `Saved: ${trustTitle(trust.level)}.` : 'Not chosen yet. Agents ask until you choose.'}</p>
           {running > 0 && (

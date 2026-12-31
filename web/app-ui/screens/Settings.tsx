@@ -647,7 +647,7 @@ function General({ api }: { api: DesktopApi }) {
         </Row>
         <Row title="Warn 30 minutes before" desc="Once per limit window, on desktop and phone.">
           {notify.value ? (
-            <Switch label="Warn 30 minutes before a limit runs out" on={Boolean(notify.value.limit_low)} onChange={(on) => notify.save(() => api.post('settings/notifications', { ...notify.value, limit_low: on }))} />
+            <Switch label="Warn 30 minutes before a limit runs out" on={Boolean(notify.value.limit_running_out)} onChange={(on) => notify.save(() => api.post('settings/notifications', { ...notify.value, limit_running_out: on }))} />
           ) : notify.error ? (
             <button type="button" className="btn outline" onClick={notify.reload}>Retry</button>
           ) : <SkInline w={44} />}

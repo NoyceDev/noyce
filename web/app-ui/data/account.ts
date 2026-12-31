@@ -51,7 +51,7 @@ type Snapshot = {
   roi_by_timeline?: Record<string, { roi_by_provider?: { provider: string; plan_usd: number; monthly_plan_usd?: number; multiplier: number }[] }>;
 };
 
-const NAMES: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' };
+const NAMES: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', opencode: 'OpenCode', 'generic-cli': 'Command line agent' };
 /** Said instead of zero when neither the desktop nor its published snapshot has usage totals. */
 const USAGE_UNAVAILABLE = 'Usage is not available here. Connect to your desktop, or turn on Settings > Account > Publish usage to your account in Noyce on it.';
 const LAST_LINK_KEY = 'noyce-last-link';

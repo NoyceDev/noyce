@@ -1,4 +1,4 @@
-import { expect, test } from './fixtures';
+import { AxeBuilder, expect, test } from './fixtures';
 
 // The Tasks page: GitHub, Linear and Jira issues in one place, with the filters going to each
 // source and a switch of source never showing the previous source's list.
@@ -56,6 +56,73 @@ test('Tasks fits a phone without side scrolling', async ({ page, openApp }) => {
   expect(overflow).toBeLessThanOrEqual(0);
   const list = await page.locator('.op-tasks-scroll').evaluate((el) => el.scrollWidth - el.clientWidth);
   expect(list).toBeLessThanOrEqual(0);
+});
+
+for (const [width, height] of [[390, 844], [320, 568]]) test(`on a phone an issue opens on the whole page, and Back is where the list was (${width}px)`, async ({ page, openApp }, info) => {
+  await page.setViewportSize({ width, height });
+  const long = '## Steps\n\n' + Array.from({ length: 20 }, (_, i) => `Step ${i + 1}: open **Settings** and come back.`).join('\n\n');
+  let asked = 0;
+  await page.route(/\/api\/v1\/command/, async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown> | null;
+    if (body?.type === 'tasks') { asked++; return route.fulfill({ json: { type: 'tasks', provider: body.provider, tasks: Array.from({ length: 15 }, (_, i) => ({ ...task('linear', i + 1), summary: long })), has_more: false } }); }
+    if (body?.type === 'task_preview') return route.fulfill({ json: { type: 'task_preview', branch: `task/${String(body.key).toLowerCase()}`, context: 'context' } });
+    return route.continue();
+  });
+  // Two projects, so that one can be chosen for the chat.
+  await page.route(/\/api\/v1\/projects/, async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    const all = Array.isArray(json) ? json : json.projects;
+    all.push({ ...all[0], id: 'second', canonical_key: 'second', name: 'second-project', repo_root: '/tmp/second-project' });
+    return route.fulfill({ response, json });
+  });
+  await openApp();
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Tasks' }).click();
+  await page.getByRole('tab', { name: 'Linear' }).click();
+  const rows = page.locator('.op-task-row');
+  await expect(rows).toHaveCount(15);
+  const preview = page.getByRole('complementary', { name: 'Task preview' });
+  await expect(preview).toBeHidden();
+  const list = page.locator('.op-tasks-scroll');
+  expect((await list.boundingBox())!.height, 'the list has the page').toBeGreaterThan(height * 0.4);
+  await page.screenshot({ path: info.outputPath('list.png') });
+
+  await rows.nth(9).scrollIntoViewIfNeeded();
+  const at = await list.evaluate((el) => el.scrollTop);
+  expect(at).toBeGreaterThan(0);
+  await rows.nth(9).click();
+  await expect(preview.getByRole('heading', { name: /Linear task 10 / })).toBeInViewport();
+  await expect(preview.getByText('Step 1:')).toBeInViewport();
+  // In reach at once, or after the text where the screen is too short for both.
+  const start = preview.getByRole('button', { name: 'Start in worktree' });
+  if (height <= 640) await start.scrollIntoViewIfNeeded();
+  await expect(start).toBeInViewport({ ratio: 1 });
+  await expect(list).toBeHidden();
+  expect((await preview.locator('.op-task-detail-scroll').boundingBox())!.height, 'the text has room').toBeGreaterThan(height * 0.3);
+  await preview.getByText('Step 20:').scrollIntoViewIfNeeded();
+  await expect(preview.getByText('Step 20:')).toBeInViewport();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+  await page.screenshot({ path: info.outputPath('issue.png') });
+
+  // The project is where the chat starts. It neither reads the list again nor leaves the issue.
+  const before = asked;
+  await preview.getByRole('combobox', { name: 'Project folder' }).click();
+  await page.getByRole('option', { name: 'second-project' }).click();
+  await expect(preview.getByRole('combobox', { name: 'Project folder' })).toContainText('second-project');
+  await expect(preview.getByRole('heading', { name: /Linear task 10 / })).toBeVisible();
+  expect(asked).toBe(before);
+  const { violations } = await new AxeBuilder({ page }).include('.tasks-page').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(violations).toEqual([]);
+
+  // The button, and the way back of the phone itself.
+  await preview.getByRole('button', { name: 'Back to the list' }).click();
+  await expect(preview).toBeHidden();
+  await expect(rows.nth(9)).toBeInViewport();
+  await expect(rows.nth(9)).toBeFocused();
+  expect(Math.abs(await list.evaluate((el) => el.scrollTop) - at)).toBeLessThan(80);
+  await rows.nth(9).click();
+  await expect(preview).toBeVisible();
+  expect(await page.locator('[data-back]').evaluateAll((all) => all.filter((it) => it.checkVisibility()).at(-1)?.getAttribute('aria-label'))).toBe('Back to the list');
 });
 
 test('a task can start on an SSH machine, with that machine\'s agents', async ({ page, openApp }) => {

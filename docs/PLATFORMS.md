@@ -94,6 +94,7 @@ What this does not cover:
 - Claude Code and Codex take the first message as a command argument. tmux takes at most about 16 KB of command. When Noyce runs on Windows, the ssh command is also held to about 32,000 characters; on macOS and Linux that limit is 128 KiB or more and seldom matters. Both are counted after quoting and with the attached files listed, so a first message that does not fit is refused before anything starts on the machine (no worktree is made): shorten it and send the rest in the agent terminal. An apostrophe, or a backslash before another backslash, an apostrophe or the end, counts several times over.
 - A reply does not show while it is written for a chat on a machine: such a chat shows its replies in its terminal.
 - The message Claude Code suggests next is not shown for a chat on a machine: Noyce hears it from a hook that runs beside the agent, and the machine has no Noyce. The chat's own terminal shows it as usual.
+- A scheduled task runs in its own worktree on the machine, or in the folder itself when it is not in a Git project, as on this computer.
 - Scheduled tasks need tmux on the machine. Nobody watches a scheduled run, so without tmux the run is refused and shows Failed with the reason.
 - A new chat runs where its folder lives. When the most recent project is on a machine, the new chat screen picks that machine and folder under Runs on, and the folder list shows the folders on that machine where you already had a chat. A machine that was removed, or whose last Test did not pass or found no agent, falls back to This computer with no folder chosen. A machine you chose yourself, or a project on it you started a new chat in, stays picked: the new chat screen says why it cannot take a chat now, and Send waits until you choose another place.
 
@@ -234,6 +235,7 @@ Stop is offered for a container only while it runs and only when its Compose, De
 ## Browser pane and headless Playwright fallback
 
 - **Desktop & headless parity (Windows, macOS, Linux):** Noyce Desktop isolates browser cookies and site storage per unified profile via Electron `persist:noyce-profile-<id>` partitions. When no Noyce Desktop window takes an agent `browser_agent` action (within 5 seconds while one is open, else 1.5; for example on Remote/Phone, CLI `noyce browser`, or background bots), the daemon runs the request via Node + Playwright headless Chromium (`<NOYCE_HOME>/profiles/<id>/browser-data/`), supporting all 12 actions plus console error and failed fetch/XHR logging. Sets `NOYCE_HEADLESS_BROWSER=0` to require a visible Desktop pane, or `NOYCE_HEADLESS=1` to skip waiting for Desktop. Requires Node plus Playwright/Chromium (falls back to system Chrome or Edge when `playwright-core` is present).
+- **Remote (phone or browser):** The Browser page and pane are not offered: they need Noyce Desktop, and the computer does not give its bookmarks, history or local ports to a Remote client. Web links in a chat open in the device's own browser.
 
 ## Headless Linux / BYOVM
 

@@ -1,6 +1,8 @@
 // Automations > Scheduled tasks: tasks the owner writes once and an agent runs on a schedule.
 import { EmptyState } from '../../ui/Primitives';
-import { type FormEvent, useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { Icon } from '../../ui/Icon';
+import { useListDetail } from '../../ui/list-detail';
+import { type FormEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { Model, Source } from '../../data/source';
 import { useDataChanged } from '../../data/changes';
 import { Select, SelectOption } from '../../ui/Select';
@@ -11,9 +13,9 @@ import { isRemoteProject } from '../../data/new-chat-place';
 import { originOfWorkspace } from '../../data/limits-origin';
 import { RunsOnSelect, useSshMachines } from '../../ui/RunsOn';
 import {
-  type CliProfile, type FieldErrors, type FormState, type Job, type Run, type TerminalCli, TIMEOUTS, type Trust, type When,
+  type CliProfile, type FieldErrors, type FormState, type Job, type Run, type TerminalCli, type Trust, type When,
   agentLabel, automationAgentOptions, defaultForm, describeSchedule, formFromJob, formatWhen, isPullRequestWhen, lastRunByTask,
-  missingSummary, previewNextRun, runActive, runView, skipText, toRequest, trustLine, usesAgentDefaults, validate,
+  missingSummary, previewNextRun, readTrust, runActive, runView, skipText, timeoutOptions, toRequest, trustLine, usesAgentDefaults, validate,
 } from './scheduleForm';
 import { useTransientNotice } from '../../ui/live';
 import { Toast } from '../../ui/Toast';
@@ -46,6 +48,7 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
   const [trust, setTrust] = useState<Trust | null>(null);
   // Plain words when Antigravity has no command sandbox where the project is (empty otherwise).
   const [agySandbox, setAgySandbox] = useState('');
+  const [plainFolder, setPlainFolder] = useState(false);
   const [models, setModels] = useState<Model[]>([]);
   const [installedClis, setInstalledClis] = useState<TerminalCli[]>([]);
   const [now, setNow] = useState(() => new Date());
@@ -95,19 +98,21 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
     // The project's trust setting, so the form can say what a run may do on its own.
     const repo = form.repo.trim();
     // A folder on an SSH machine has no trust setting here to read.
-    if (!editing || !repo || form.machine) { setTrust(null); setAgySandbox(''); return undefined; }
+    if (!editing || !repo || form.machine) { setTrust(null); setAgySandbox(''); setPlainFolder(false); return undefined; }
     const timer = window.setTimeout(() => {
       source.command({ type: 'project_trust_get', repo }, 'project_trust', 5000)
         .then((reply) => {
-          setTrust(['ask', 'edits', 'full'].includes(String(reply.trust)) ? (reply.trust as Trust) : null);
+          setTrust(readTrust(reply.trust));
           setAgySandbox(typeof reply.agy_sandbox === 'string' ? reply.agy_sandbox : '');
+          setPlainFolder(reply.plain_folder === true);
         })
-        .catch(() => { setTrust(null); setAgySandbox(''); });
+        .catch(() => { setTrust(null); setAgySandbox(''); setPlainFolder(false); });
     }, 400);
     // The trust dialog says when a level changes, so the line follows at once.
     const changed = (event: Event) => {
       const detail = (event as CustomEvent<{ folder?: string; level?: string }>).detail;
-      if (detail?.folder === repo && ['ask', 'edits', 'full'].includes(String(detail.level))) setTrust(detail.level as Trust);
+      const level = readTrust(detail?.level);
+      if (detail?.folder === repo && level) setTrust(level);
     };
     window.addEventListener('noyce:project-trust-changed', changed);
     return () => { window.clearTimeout(timer); window.removeEventListener('noyce:project-trust-changed', changed); };
@@ -175,9 +180,12 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
 
   const preview = previewNextRun(form, now);
   const formOpen = editing !== null;
+  const formRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (formOpen) formRef.current?.scrollIntoView({ block: 'start' }); }, [formOpen]);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selectedJob = live.find((j) => j.id === selectedId) ?? live[0] ?? null;
+  const detail = useListDetail(selectedJob?.id ?? null);
   const activeCount = live.filter((j) => !j.paused).length;
   const nextJob = live.filter((j) => !j.paused && j.trigger_kind === 'interval' && j.next_run_at).sort((a, b) => Date.parse(a.next_run_at) - Date.parse(b.next_run_at))[0];
   const needsApprovalCount = runs.filter((r) => r.status === 'awaiting_approval').length;
@@ -191,7 +199,7 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
         <div className="op-spec-cell"><span className="op-spec-label">Active tasks</span><span className="op-spec-val">{activeCount} <span className="op-spec-sub">of {live.length} enabled</span></span></div>
         <div className="op-spec-cell"><span className="op-spec-label">Next scheduled run</span><span className="op-spec-val">{nextJob ? formatWhen(new Date(nextJob.next_run_at), now) : '-'} <span className="op-spec-sub">{nextJob ? nextJob.name : 'no upcoming run'}</span></span></div>
         <div className="op-spec-cell"><span className="op-spec-label">Needs approval</span><span className={`op-spec-val${needsApprovalCount > 0 ? ' warn' : ''}`}>{needsApprovalCount} <span className="op-spec-sub">{needsApprovalCount === 1 ? 'run waiting' : 'runs waiting'}</span></span></div>
-        <div className="op-spec-cell" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+        <div className="op-spec-cell" style={{ flexFlow: 'row wrap', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
             <span className="op-spec-label">Last 24 hours</span>
             <span className="op-spec-val">{passed24h} <span className="op-spec-sub">passed{failed24h > 0 ? ` · ${failed24h} failed` : ''}</span></span>
@@ -204,7 +212,7 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
       <Toast of={toast} />
 
       {formOpen && (
-        <div style={{ padding: '20px', overflowY: 'auto' }}>
+        <div ref={formRef} className="op-form">
         <form className="auto-form" aria-labelledby="sched-form-title" onSubmit={save} noValidate>
           <h3 id="sched-form-title">{editing === 'new' ? 'New scheduled task' : 'Edit scheduled task'}</h3>
 
@@ -237,15 +245,15 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
           <fieldset className="auto-form-section">
             <legend>Where</legend>
             {(machines.length > 0 || form.machine) && (
-              <Field label="Runs on" hint={machine ? `Starts in ${form.repo.trim() || 'the project folder below'} on ${machine.name}, in its own worktree there. The machine must be on and reachable at run time.` : undefined}>
+              <Field label="Runs on" hint={machine ? `Starts in ${form.repo.trim() || 'the project folder below'} on ${machine.name}, in its own worktree there, or in the folder itself when it is not a Git project. The machine must be on and reachable at run time.` : undefined}>
                 {(id) => <RunsOnSelect id={id} machines={machines} value={form.machine} onChange={pickMachine} />}
               </Field>
             )}
             {/* A machine's runs start in its saved folder; a machine saved without one asks for it here. */}
-            {(!form.machine || !machine?.folder) && <Field label={machine ? `Project folder on ${machine.name}` : 'Project folder'} hint={machine ? undefined : 'Each run works in its own copy of this folder (a Git worktree), so your checkout is not touched.'} error={show('repo')}>
+            {(!form.machine || !machine?.folder) && <Field label={machine ? `Project folder on ${machine.name}` : 'Project folder'} hint={machine ? undefined : plainFolder ? 'This folder is not a Git project, so each run works right in it.' : 'Each run works in its own copy of this folder (a Git worktree), so your checkout is not touched.'} error={show('repo')}>
               {(id, described) => (
                 <div className="auto-inline">
-                  <input id={id} aria-describedby={described} aria-invalid={Boolean(show('repo'))} type="text" placeholder="Full path to a Git project" value={form.repo} onChange={(e) => set('repo', e.target.value)} onBlur={() => setTouched((t) => ({ ...t, repo: true }))} />
+                  <input id={id} aria-describedby={described} aria-invalid={Boolean(show('repo'))} type="text" placeholder="Full path to a folder" value={form.repo} onChange={(e) => set('repo', e.target.value)} onBlur={() => setTouched((t) => ({ ...t, repo: true }))} />
                   {folders.length > 0 && !form.machine && <Select aria-label="Pick one of your projects" value="" onValueChange={(v) => { if (v) { set('repo', v); setTouched((t) => ({ ...t, repo: true })); } }}><SelectOption value="">Your projects</SelectOption>{folders.map((f) => <SelectOption key={f} value={f}>{f.split(/[\\/]/).filter(Boolean).pop() ?? f}</SelectOption>)}</Select>}
                   {source.kind === 'local' && !form.machine && <button type="button" className="btn outline" onClick={browse}>Browse</button>}
                 </div>
@@ -278,12 +286,12 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
 
           <fieldset className="auto-form-section">
             <legend>What it may do without asking</legend>
-            <p className="auto-hint">Changes stay in their own worktree until you merge them, so your project is safe either way.</p>
+            <p className="auto-hint">{plainFolder ? 'Changes are made in the folder itself, with no copy to check first.' : form.machine ? 'In a Git project, changes stay in their own worktree until you merge them. In any other folder they are made right there.' : 'Changes stay in their own worktree until you merge them, so your project is safe either way.'}</p>
             <p className={`auto-trust${line.warn ? ' warn' : ''}`} role="status">
               {line.text}{' '}
               {!customDefaults && source.kind === 'local' && form.repo.trim() && !form.machine && <button type="button" className="link-btn" onClick={() => openProjectTrust(form.repo.trim())}>Change</button>}
             </p>
-            {trust === 'full' && form.agent === 'antigravity' && agySandbox && <p className="auto-trust warn" role="note">{agySandbox}</p>}
+            {(trust === 'full' || trust === 'skip_all') && form.agent === 'antigravity' && agySandbox && <p className="auto-trust warn" role="note">{agySandbox}</p>}
             <div className="auto-switch-row">
               <div className="grow"><div id="sched-ask-label">Ask me before each run</div><div className="auto-hint">Off: each run starts on its own at its time. On: each run waits in Runs until you approve it.</div></div>
               <Switch on={form.askFirst} label="Ask me before each run" onChange={(on) => set('askFirst', on)} />
@@ -294,7 +302,7 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
             <summary>More options</summary>
             <div className="auto-form-section">
               <Field label="Time limit" hint="A run still going after this long is stopped, including time spent waiting for you.">
-                {(id) => <Select id={id} aria-label="Time limit" value={form.timeout} onValueChange={(v) => set('timeout', v)}>{TIMEOUTS.map(([value, label]) => <SelectOption key={value} value={value}>{label}</SelectOption>)}</Select>}
+                {(id) => <Select id={id} aria-label="Time limit" value={form.timeout} onValueChange={(v) => set('timeout', v)}>{timeoutOptions(form.timeout).map(([value, label]) => <SelectOption key={value} value={value}>{label}</SelectOption>)}</Select>}
               </Field>
               <div className="auto-field">
                 <span className="auto-label">If Noyce was closed or the computer was asleep at the scheduled time</span>
@@ -310,7 +318,7 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
           {formError && <p role="alert" className="auto-field-error">{formError}</p>}
           <div className="auto-form-footer">
             {invalid && <span className="auto-missing" id="sched-missing">{missingSummary(errors)}</span>}
-            <button type="button" className="btn outline" onClick={close}>Cancel</button>
+            <button type="button" data-back className="btn outline" onClick={close}>Cancel</button>
             <button type="submit" className="btn primary" disabled={invalid || busy === 'save'} aria-describedby={invalid ? 'sched-missing' : undefined}>{busy === 'save' ? 'Saving...' : 'Save task'}</button>
           </div>
         </form>
@@ -330,14 +338,14 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
         <EmptyState
           size="fill"
           title="No scheduled tasks yet"
-          reason="Write a prompt once and an agent runs it in a fresh worktree on a schedule or when a GitHub check fails."
+          reason="Write a prompt once and an agent runs it on a schedule or when a GitHub check fails. In a Git project each run gets its own worktree."
           action={<button type="button" className="btn primary" onClick={() => open()}>New scheduled task</button>}
         />
       )}
 
       {live.length > 0 && !formOpen && (
-        <div className="op-auto-split">
-          <div className="op-auto-left">
+        <div className="op-auto-split op-list-detail" data-open={detail.isOpen || undefined}>
+          <div ref={detail.listRef} className="op-auto-left">
             <h2 id="sched-title" className="sr-only">Scheduled tasks</h2>
             <div className="op-tbl-head op-auto-grid" aria-hidden="true">
               <span>Task</span><span>Agent</span><span>Schedule</span><span>Last run</span><span style={{ textAlign: 'right', paddingRight: 6 }}>Control</span>
@@ -352,9 +360,9 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
                 const lastInfo = last ? runView(last) : null;
                 const statusTone = lastInfo?.tone === 'done' ? 'ok' : lastInfo?.tone === 'needs' ? 'warn' : lastInfo?.tone === 'failed' ? 'danger' : running ? 'lime' : 'muted';
                 return (
-                  <li key={job.id} className="op-tbl-row op-auto-grid" data-selected={selectedJob?.id === job.id || undefined} data-muted={job.paused || undefined} onClick={() => setSelectedId(job.id)}>
+                  <li key={job.id} className="op-tbl-row op-auto-grid" data-selected={selectedJob?.id === job.id || undefined} data-muted={job.paused || undefined} onClick={() => { setSelectedId(job.id); detail.open(job.id); }}>
                     <div style={{ minWidth: 0 }}>
-                      <div className="op-row-title ellipsis">{job.name}</div>
+                      <button type="button" className="op-row-title op-row-open ellipsis" aria-pressed={selectedJob?.id === job.id}>{job.name}</button>
                       <div className="op-row-sub ellipsis" title={job.repo}>
                         <span className="op-mono ellipsis">{job.machine_id ? `${job.repo} on ${machines.find((m) => m.id === job.machine_id)?.name ?? 'SSH'}` : job.repo}</span>
                       </div>
@@ -391,6 +399,7 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
 
           {selectedJob && (
             <aside className="op-inspector" aria-label="Task details">
+              <button ref={detail.backRef} type="button" data-back className="btn ghost op-back" aria-label="Back to the list" onClick={detail.back}><Icon name="back" size={16} />Scheduled tasks</button>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
                 <div style={{ minWidth: 0 }}>
                   <div className="op-row-title" style={{ fontSize: 15 }}>{selectedJob.name}</div>
@@ -410,7 +419,7 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
                   <dt>Workspace</dt><dd className="op-mono">{selectedJob.repo}</dd>
                   <dt>Agent</dt><dd>{agentLabel(selectedJob.agent, cliProfiles)}</dd>
                   <dt>Schedule</dt><dd>{describeSchedule(selectedJob)}</dd>
-                  <dt>Isolation</dt><dd>Fresh Git worktree</dd>
+                  <dt>Works in</dt><dd>{lastRuns.get(selectedJob.id)?.in_folder ? 'The folder itself' : 'Its own Git worktree, or the folder itself when it is not a Git project'}</dd>
                 </dl>
               </div>
 

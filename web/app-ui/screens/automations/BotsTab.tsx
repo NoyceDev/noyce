@@ -17,6 +17,7 @@ import { effortLabel } from '../../shell/Composer';
 import { reason } from '../../ui/format';
 import { useTransientNotice } from '../../ui/live';
 import { Toast } from '../../ui/Toast';
+import { BOT_NAMES, type BotStatus, botStatusWords } from './bot-status';
 
 type Kind = 'slack' | 'discord' | 'github' | 'linear';
 type Choice = { agent: string; model?: string; effort?: string };
@@ -34,7 +35,6 @@ type OpenPrs = 'never' | 'when_asked' | 'always';
 type WhileOff = 'run_recent' | 'ask_again';
 type Origin = { user_id: string; user_name: string; place: string; place_label: string; thread: string };
 type Request = { id: string; connector: Kind; bot_id?: string; untrusted_summary: string; state: string; last_error?: string; origin?: Origin | null; notified?: string[]; created_at?: string; run_id?: string; fallback_notes?: string[]; pr_url?: string | null };
-type Status = { state?: string; detail?: string; poll_seconds?: number; last_event_at?: string; last_check_at?: string; last_error?: string; recovery?: string; note?: string; catch_up_note?: string };
 type Setup = {
   slack: { app_token_saved: boolean; bot_token_saved: boolean; scopes: string[]; events: string[]; name_scope?: string };
   discord?: { token_saved: boolean; install_url?: string | null; permissions: string[] };
@@ -46,7 +46,6 @@ type TestResult = { ok: boolean; message?: string; recovery?: string };
 type Memory = { version: number; markdown: string; notes: number; updated?: number };
 
 const KINDS: Kind[] = ['slack', 'discord', 'github', 'linear'];
-const NAMES: Record<Kind, string> = { slack: 'Slack', discord: 'Discord', github: 'GitHub', linear: 'Linear' };
 // Chat sources: people mention the bot or message it, and a listed channel lets anyone there ask.
 const isChat = (kind: Kind) => kind === 'slack' || kind === 'discord';
 const AGENTS: [string, string][] = REMOTE_AGENTS.map((a) => [a.agent, a.name]);
@@ -58,19 +57,10 @@ const NAME_SCOPE = 'chat:write.customize';
 const list = (text: string) => [...new Set(text.split(/[\s,]+/).map((item) => item.trim()).filter(Boolean))];
 const when = (at?: string) => (at ? new Date(at).toLocaleString() : '');
 const botId = (bot: Bot) => bot.id || bot.kind;
-const botName = (bot: Bot) => bot.name?.trim() || `${NAMES[bot.kind]} bot`;
+const botName = (bot: Bot) => bot.name?.trim() || `${BOT_NAMES[bot.kind]} bot`;
 // A bot open to a whole Slack or Discord channel asks first unless the owner turned that off.
 const asksFirst = (bot: Bot) => bot.ask_first ?? (isChat(bot.kind) && bot.authorized_targets.length > 0);
 const PR_WORDS: Record<OpenPrs, string> = { never: 'never opens pull requests', when_asked: 'opens a draft pull request when asked', always: 'opens a draft pull request when files change' };
-
-function statusWords(bot: Bot, status: Status | undefined): { text: string; tone: 'ok' | 'off' | 'error' | 'busy'; fix?: string } {
-  if (!bot.intake) return { text: 'Off. Nobody can ask this bot right now.', tone: 'off' };
-  if (!status?.state || status.state === 'off') return { text: 'Starting', tone: 'busy' };
-  if (status.state === 'error') return { text: `Can't connect: ${status.last_error ?? 'unknown problem'}`, tone: 'error', fix: status.recovery };
-  if (status.state === 'connecting') return { text: `Connecting to ${NAMES[bot.kind]}`, tone: 'busy' };
-  if (status.state === 'connected') return { text: status.detail || 'Connected', tone: 'ok' };
-  return { text: `Checking ${NAMES[bot.kind]} every ${status.poll_seconds ?? bot.poll_seconds ?? 60} s`, tone: 'ok' };
-}
 
 function requestWords(item: Request): string {
   const told = item.notified ?? [];
@@ -96,7 +86,7 @@ export function BotsTab({ source, onShowRuns }: { source: Source; onShowRuns: ()
   const api = source.desktop;
   const [bots, setBots] = useState<Bot[] | null>(null);
   const [requests, setRequests] = useState<Request[]>([]);
-  const [status, setStatus] = useState<Record<string, Status>>({});
+  const [status, setStatus] = useState<Record<string, BotStatus>>({});
   const [setup, setSetup] = useState<Setup | null>(null);
   const [failed, setFailed] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
@@ -110,7 +100,7 @@ export function BotsTab({ source, onShowRuns }: { source: Source; onShowRuns: ()
       setFailed(false);
       setBots(Array.isArray(reply.connectors) ? (reply.connectors as Bot[]) : []);
       setRequests(Array.isArray(reply.tasks) ? (reply.tasks as Request[]) : []);
-      setStatus((reply.status as Record<string, Status>) ?? {});
+      setStatus((reply.status as Record<string, BotStatus>) ?? {});
       setDefaults({ all: { ...NO_DEFAULTS.all, ...(reply.defaults as Partial<AllBots> | undefined) }, economical: (reply.economical as Economical) ?? {} });
     }).catch(() => setFailed(true));
     api?.get<Setup>('bots/setup').then(setSetup).catch(() => undefined);
@@ -154,7 +144,7 @@ export function BotsTab({ source, onShowRuns }: { source: Source; onShowRuns: ()
           action={api && <button type="button" className="btn primary" onClick={() => setEditing('new')}>Add a bot</button>} />
       )}
       {shown.map((bot) => {
-        const words = statusWords(bot, status[bot.kind]);
+        const words = botStatusWords(bot, status[bot.kind]);
         const mine = requests.filter((item) => item.origin && (item.bot_id ? item.bot_id === botId(bot) : item.connector === bot.kind)).slice(-5).reverse();
         const last = mine[0];
         const note = bot.intake ? status[bot.kind]?.note : undefined;
@@ -163,7 +153,7 @@ export function BotsTab({ source, onShowRuns }: { source: Source; onShowRuns: ()
           <article key={botId(bot)} className="bots-card" aria-label={botName(bot)}>
             <div className="bots-card-head">
               <div className="grow">
-                <h3>{botName(bot)} <span className="bots-source"><BrandIcon brand={bot.kind} size={13} />{NAMES[bot.kind]}{bot.alias ? ` · start with "${bot.alias}"` : ''}</span></h3>
+                <h3>{botName(bot)} <span className="bots-source"><BrandIcon brand={bot.kind} size={13} />{BOT_NAMES[bot.kind]}{bot.alias ? ` · start with "${bot.alias}"` : ''}</span></h3>
                 <p className={`bots-status bots-status-${words.tone}`} role={words.tone === 'error' ? 'alert' : undefined}>{words.text}</p>
                 {words.fix && <p className="set-desc">To fix: {words.fix}</p>}
                 {note && <p className="set-desc">{note}</p>}
@@ -453,7 +443,7 @@ function BotForm({ api, source, setup, existing, others, onDone }: { api: Deskto
             {show('alias')}
           </div>
         </div>
-        <p className="auto-hint">Only needed when several bots share one {NAMES[kind]} account: a request that starts with this word goes to this bot. If nobody names a bot, the bot without a word answers; if every bot has one, the person is told the words to use and nothing runs.</p>
+        <p className="auto-hint">Only needed when several bots share one {BOT_NAMES[kind]} account: a request that starts with this word goes to this bot. If nobody names a bot, the bot without a word answers; if every bot has one, the person is told the words to use and nothing runs.</p>
       </fieldset>
 
       <fieldset className="auto-form-section">
@@ -464,12 +454,12 @@ function BotForm({ api, source, setup, existing, others, onDone }: { api: Deskto
             {KINDS.map((option) => (
               <label key={option} className="auto-choice">
                 <input type="radio" name="bot-kind" value={option} checked={kind === option} onChange={() => setKind(option)} />
-                <span className="bots-kind-name"><BrandIcon brand={option} size={15} /><b>{NAMES[option]}</b></span>
+                <span className="bots-kind-name"><BrandIcon brand={option} size={15} /><b>{BOT_NAMES[option]}</b></span>
               </label>
             ))}
           </div>
         )}
-        {!existing && sameSource.length > 0 && <p className="auto-hint">This bot shares the {NAMES[kind]} connection with {sameSource.map(botName).join(', ')}.</p>}
+        {!existing && sameSource.length > 0 && <p className="auto-hint">This bot shares the {BOT_NAMES[kind]} connection with {sameSource.map(botName).join(', ')}.</p>}
         {kind === 'slack' && (
           <div className="auto-field">
             <ol className="bots-steps">
@@ -617,7 +607,7 @@ function BotForm({ api, source, setup, existing, others, onDone }: { api: Deskto
 
       <fieldset className="auto-form-section">
         <legend>Instructions</legend>
-        <p className="auto-hint">What this bot should always do or avoid. Only you can change these; messages from {NAMES[kind]} can't.</p>
+        <p className="auto-hint">What this bot should always do or avoid. Only you can change these; messages from {BOT_NAMES[kind]} can't.</p>
         <div className="auto-field">
           <label htmlFor="bot-instructions">Instructions</label>
           <textarea id="bot-instructions" rows={3} value={instructions} placeholder="Answer questions about this project. Do not change files unless asked." onChange={(event) => setInstructions(event.target.value)} />

@@ -3,9 +3,9 @@
 
 use chrono::{DateTime, Utc};
 
-/// Claude Code's picker lists model families by alias (`opus`, `sonnet`, `haiku`, with `[1m]`
-/// for the long context); transcripts carry the full id (`claude-opus-4-5-20251101`).
-const CLAUDE_FAMILIES: [&str; 3] = ["opus", "sonnet", "haiku"];
+/// Claude Code's picker lists model families by alias (`opus`, `sonnet`, `haiku`, `fable`, with
+/// `[1m]` for the long context); transcripts carry the full id (`claude-opus-4-5-20251101`).
+const CLAUDE_FAMILIES: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
 
 /// The picker alias a full Claude id runs under: `claude-opus-4-5[1m]` -> `opus[1m]`.
 fn claude_alias(id: &str) -> Option<String> {
@@ -65,6 +65,7 @@ mod tests {
     fn claude_aliases_match_their_full_ids() {
         assert!(same_model("opus", "claude-opus-4-5-20251101"));
         assert!(same_model("claude-sonnet-4-5", "Sonnet"));
+        assert!(same_model("fable", "claude-fable-5-2"));
         assert!(same_model("opus[1m]", "claude-opus-4-6[1m]"));
         assert!(!same_model("opus", "claude-opus-4-6[1m]"));
         assert!(!same_model("opus", "claude-sonnet-4-5"));

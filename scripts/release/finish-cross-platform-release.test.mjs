@@ -8,7 +8,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-const { assertChecksums, assertListedSha256, assertUnlistedUnchanged, assertManifestInstallers, assertManifestSignatures, assertNpmUnchanged, assertPublishedChecksumsKept, assertSignedManifest, checksumsPr, closeUnlessMerged, downloadRunFiles, leaveChecksumsBranch, publishRelease, releaseNotes, sha256Lines, siteServes, staleWebInstall } = await import('./finish-cross-platform-release.mjs');
+const { assertChecksums, assertListedSha256, assertUnlistedUnchanged, assertManifestInstallers, assertManifestSignatures, assertNpmUnchanged, assertPublishedChecksumsKept, assertSignedManifest, checksumsPr, closeUnlessMerged, downloadRunFiles, leaveChecksumsBranch, publishManager, publishRelease, releaseNotes, sha256Lines, siteServes, staleWebInstall } = await import('./finish-cross-platform-release.mjs');
 
 test('assertSignedManifest requires this version and at least one platform', () => {
   const manifest = { version: '2.1.2', platforms: { 'win32-x64': { sha256: 'bb'.repeat(32) } } };
@@ -387,6 +387,42 @@ exit 0
   } finally {
     process.env.PATH = PATH;
     delete process.env.PR_STATE;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('publishManager commits a new version once, and skips a file only its line endings changed in (#986)', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'noyce-manager-'));
+  try {
+    const clone = path.join(dir, 'scoop-noyce');
+    const git = (...args) => execFileSync('git', args, { cwd: clone, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    execFileSync('git', ['init', '-q', '--bare', path.join(dir, 'origin.git')]);
+    execFileSync('git', ['init', '-q', clone]);
+    // As Git for Windows is set up: files are checked out with CRLF.
+    for (const [key, value] of [['user.name', 't'], ['user.email', 't@example.com'], ['commit.gpgsign', 'false'], ['core.autocrlf', 'true']]) git('config', key, value);
+    git('checkout', '-q', '-b', 'main');
+    git('remote', 'add', 'origin', path.join(dir, 'origin.git'));
+    const manifest = path.join(clone, 'bucket', 'noyce.json');
+    mkdirSync(path.dirname(manifest));
+    writeFileSync(manifest, '{\n  "version": "2.6.1"\n}\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'Noyce 2.6.1');
+    git('push', '-q', 'origin', 'main');
+
+    const next = '{\n  "version": "2.6.2"\n}\n';
+    writeFileSync(manifest, next);
+    assert.equal(publishManager(clone, '2.6.2'), true);
+    assert.equal(git('log', '-1', '--format=%s', 'origin/main'), 'Noyce 2.6.2');
+
+    // The re-run: a fresh checkout has CRLF, and package-managers.mjs writes the same content with LF.
+    rmSync(manifest);
+    git('checkout', '--', '.');
+    assert.match(readFileSync(manifest, 'utf8'), /\r\n/);
+    writeFileSync(manifest, next);
+    assert.notEqual(git('status', '--porcelain'), '', 'Git calls the file changed');
+    assert.equal(publishManager(clone, '2.6.2'), false);
+    assert.equal(git('rev-list', '--count', 'HEAD'), '2');
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });

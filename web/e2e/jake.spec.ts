@@ -260,6 +260,12 @@ test.describe('after a day with him', () => {
     await expect(popup).toHaveCount(0);
     await expect(page.getByRole('textbox', { name: 'Message Jake' })).toHaveValue(/^Part of `\w+-chart\.webp` .*attached as `chart-area-\w+\.png`:/);
     await expect(page.locator('.jake-write .ellipsis').getByText(/chart-area-\w+\.png/)).toBeVisible();
+    // Both are still in his box after another page.
+    await page.evaluate(() => { location.hash = '#/automations'; });
+    await expect(page.getByRole('heading', { level: 1, name: 'Automations' })).toBeVisible();
+    await page.evaluate(() => { location.hash = '#/jake'; });
+    await expect(page.getByRole('textbox', { name: 'Message Jake' })).toHaveValue(/^Part of/);
+    await expect(page.locator('.jake-write .ellipsis').getByText(/chart-area-\w+\.png/)).toBeVisible();
     await page.getByRole('textbox', { name: 'Message Jake' }).fill('');
     if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/replied.png` });
   });

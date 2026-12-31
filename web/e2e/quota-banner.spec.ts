@@ -24,6 +24,8 @@ for (const size of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) 
     });
     await openApp();
     await page.locator('.chat-row').filter({ visible: true }).first().click();
+    // Opening a chat in a narrow window closes the overview, so the chat has to be open first.
+    await expect(page.locator('.overview')).toBeVisible();
     await page.setViewportSize(size);
     // The open overview takes the whole of a narrow window.
     if (size.width < 700) await page.getByRole('button', { name: 'Back to chat' }).click();

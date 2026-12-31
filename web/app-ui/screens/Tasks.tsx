@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useListDetail } from '../ui/list-detail';
 import type { Chat, Model, Project, Source } from '../data/source';
 import { BrandIcon } from '../ui/BrandIcon';
 import { Icon } from '../ui/Icon';
+import { MarkdownView } from '../ui/MarkdownView';
 import { EmptyState, StatusBadge } from '../ui/Primitives';
 import { Select, SelectOption } from '../ui/Select';
 import { LoadError, SkRows } from '../ui/Skeleton';
@@ -62,6 +64,9 @@ function fromJira(i: JiraIssue): Item {
   return { provider: 'jira', key: i.key, title: i.summary, status: i.status, assignee: i.assignee || '', body: i.description || '', url: i.url || '', labels: [], updated: i.updated || '', jira: i };
 }
 
+/** Web links open like any other (links.ts); a path in an issue has no file here, and must not leave the app. */
+const stayHere = (event: React.MouseEvent) => { if ((event.target as HTMLElement).closest('a')) event.preventDefault(); };
+
 function tone(item: Item): 'ok' | 'warn' | 'neutral' | 'danger' | 'info' {
   if (item.jira) return jiraStatusTone(item.status) as 'ok' | 'warn' | 'neutral' | 'danger' | 'info';
   const s = item.status.toLowerCase();
@@ -109,6 +114,8 @@ export function Tasks({ source, projects: read, projectsFailed, chats, initialPr
   const [unavailable, setUnavailable] = useState('');
   const [stale, setStale] = useState('');
   const [selected, setSelected] = useState<Item | null>(null);
+  const detail = useListDetail(selected?.key ?? null);
+  const closeIssue = detail.open;
   const [agent, setAgent] = useState(AGENTS[0][0]);
   const [installedClis, setInstalledClis] = useState<TerminalCli[]>([]);
   const [cliProfiles, setCliProfiles] = useState<CliProfile[]>([]);
@@ -140,7 +147,6 @@ export function Tasks({ source, projects: read, projectsFailed, chats, initialPr
   const [retry, setRetry] = useState<(() => void) | null>(null);
   const [branch, setBranch] = useState('');
   const request = useRef(0);
-  const previewRef = useRef<HTMLElement>(null);
 
   useEffect(() => { if (!folder && live[0]?.folder) setFolder(live[0].folder); }, [folder, live]);
   useEffect(() => { try { localStorage.setItem(PROVIDER_KEY, provider); } catch { /* private mode */ } }, [provider]);
@@ -150,6 +156,8 @@ export function Tasks({ source, projects: read, projectsFailed, chats, initialPr
     return () => { alive = false; };
   }, [source]);
 
+  // Only GitHub's issues are those of a project. For the others it is where the chat starts.
+  const repo = provider === 'github' ? folder : '';
   const load = useCallback(async () => {
     const ticket = ++request.current;
     // A new source or filter never shows the previous list under its heading.
@@ -163,10 +171,10 @@ export function Tasks({ source, projects: read, projectsFailed, chats, initialPr
         return;
       }
       // Said below: which of no project, still reading or not connected it is.
-      if (provider === 'github' && !folder) { setItems([]); setHasMore(false); return; }
+      if (provider === 'github' && !repo) { setItems([]); setHasMore(false); return; }
       const reply = await source.command({
         type: 'tasks', provider, state: stateFilter, query: applied, page, page_size: PAGE, mine,
-        ...(provider === 'github' ? { repo_path: folder } : {}),
+        ...(provider === 'github' ? { repo_path: repo } : {}),
       }, 'tasks', 20000);
       if (ticket !== request.current) return;
       if (typeof reply.unavailable === 'string' && reply.unavailable) { setItems([]); setHasMore(false); setUnavailable(reply.unavailable); return; }
@@ -181,9 +189,9 @@ export function Tasks({ source, projects: read, projectsFailed, chats, initialPr
     } finally {
       if (ticket === request.current) setLoading(false);
     }
-  }, [applied, folder, mine, page, provider, source, stateFilter]);
+  }, [applied, mine, page, provider, repo, source, stateFilter]);
 
-  useEffect(() => { setItems(null); setSelected(null); }, [provider, folder]);
+  useEffect(() => { setItems(null); setSelected(null); closeIssue(''); }, [closeIssue, provider, repo]);
   useEffect(() => { void load(); }, [load]);
   useEffect(() => {
     setSelected((prev) => (prev && items?.some((i) => i.key === prev.key) ? prev : items?.[0] ?? null));
@@ -197,6 +205,7 @@ export function Tasks({ source, projects: read, projectsFailed, chats, initialPr
     // prepare reads only the item and the source.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected]);
+
 
   const pickProvider = (next: Provider) => { setProvider(next); setPage(0); };
   const agentModels = models.filter((m) => m.agent === agent && m.id !== '@default');
@@ -334,13 +343,13 @@ export function Tasks({ source, projects: read, projectsFailed, chats, initialPr
           </div>
         )}
 
-        <div className="op-tasks-split">
+        <div className="op-tasks-split" data-open={detail.isOpen || undefined}>
           <div className="op-tasks-list-col" aria-label={listLabel} aria-busy={loading}>
             <form className="op-tasks-search" onSubmit={(e) => { e.preventDefault(); setPage(0); setApplied(query.trim()); }}>
               <input type="search" className="input grow" aria-label={`Search ${listLabel}`} placeholder={provider === 'github' ? 'Search issues...' : provider === 'linear' ? 'Search by title or key (ENG-42)...' : 'Search by key or summary...'} value={query}
                 onChange={(e) => { setQuery(e.target.value); if (!e.target.value) { setPage(0); setApplied(''); } }} />
             </form>
-            <div className="op-tasks-scroll">
+            <div ref={detail.listRef} className="op-tasks-scroll">
               {(items === null || (homeless && read === null && !projectsFailed && !away)) && <div style={{ padding: '12px 16px' }}><SkRows n={6} icon={false} /></div>}
               {homeless && projectsFailed && !away && <LoadError what="your projects" onRetry={() => announceChange(source, ['projects'])} />}
               {unavailable && (
@@ -358,12 +367,9 @@ export function Tasks({ source, projects: read, projectsFailed, chats, initialPr
               )}
               {items && items.length === 0 && !unavailable && !error && !loading && (!homeless || away || read !== null) && <EmptyState size="fill" icon={<Icon name="issue" size={20} />} {...noTasks} />}
               {(items || []).map((item) => (
-                <button key={`${item.provider}:${item.key}`} type="button" className="op-task-row" aria-pressed={selected?.key === item.key} onClick={() => {
-                  setSelected(item);
-                  if (window.matchMedia?.('(max-width: 900px)').matches) requestAnimationFrame(() => previewRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' }));
-                }}>
+                <button key={`${item.provider}:${item.key}`} type="button" className="op-task-row" aria-pressed={selected?.key === item.key} onClick={() => { setSelected(item); detail.open(item.key); }}>
                   <span className="op-task-row-top">
-                    <span className="op-mono" style={{ color: selected?.key === item.key ? 'var(--accent)' : 'var(--muted)' }}>{item.key}</span>
+                    <span className="op-mono op-task-key">{item.key}</span>
                     <StatusBadge tone={tone(item)}>{item.status}</StatusBadge>
                     <span className="op-toolbar-spacer" />
                     {item.updated && <span className="faint small op-num">{updatedLabel(item.updated)}</span>}
@@ -388,10 +394,11 @@ export function Tasks({ source, projects: read, projectsFailed, chats, initialPr
             </div>
           </div>
 
-          <aside ref={previewRef} className="op-task-detail-col" aria-label="Task preview">
+          <aside className="op-task-detail-col" aria-label="Task preview">
             {selected ? (
               <>
-                <div className="op-task-detail-scroll">
+                <button ref={detail.backRef} type="button" data-back className="btn ghost op-back" aria-label="Back to the list" onClick={detail.back}><Icon name="back" size={16} />Issues</button>
+                <div key={selected.key} className="op-task-detail-scroll">
                   <div className="op-task-row-top" style={{ marginBottom: 12 }}>
                     <span className="op-mono faint">{selected.key}</span>
                     <StatusBadge tone={tone(selected)}>{selected.status}</StatusBadge>
@@ -406,7 +413,7 @@ export function Tasks({ source, projects: read, projectsFailed, chats, initialPr
                   <p className="faint small" style={{ margin: 0, paddingBottom: 16, borderBottom: '1px solid var(--line)' }}>
                     {[selected.assignee ? `Assigned to ${selected.assignee}` : 'Unassigned', selected.jira?.priority ? `Priority ${selected.jira.priority}` : '', selected.updated ? `Updated ${updatedLabel(selected.updated)}` : ''].filter(Boolean).join(' · ')}
                   </p>
-                  {selected.body.trim() ? <div className="op-task-prose">{selected.body}</div> : <p className="faint small" style={{ marginTop: 16 }}>No description provided.</p>}
+                  {selected.body.trim() ? <div className="op-task-prose"><MarkdownView text={selected.body} inside breaks onLink={stayHere} /></div> : <p className="faint small" style={{ marginTop: 16 }}>No description provided.</p>}
                 </div>
 
                 <footer className="op-launch-dock">

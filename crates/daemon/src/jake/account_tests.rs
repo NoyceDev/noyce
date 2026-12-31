@@ -1,6 +1,7 @@
 //! What of Jake's goes into the account and comes back, against an account that is as the
 //! migrations make it, and one that lies.
 
+use super::super::engine_tests;
 use super::super::stand_in::{Cloud, Line, OWNER, id, on_its_own, ring, seat};
 use super::*;
 use noyce_core::jake::vault::Item;
@@ -92,6 +93,71 @@ fn on_disk(file: &Path) -> Vec<u8> {
 
 fn has(bytes: &[u8], text: &str) -> bool {
     bytes.windows(text.len()).any(|it| it == text.as_bytes())
+}
+
+/// He moved from the second computer to the first, and the chat is cleared there.
+#[tokio::test]
+async fn a_chat_cleared_on_one_computer_is_gone_on_the_one_where_he_said_it() {
+    for keep in [false, true] {
+        let cloud = Cloud::new(3, 1);
+        let (one, two) = (Side::new(&cloud, 1), Side::new(&cloud, 2));
+        let project = noyce_core::Project {
+            id: "p".into(),
+            canonical_key: "p".into(),
+            repo_root: "/p".into(),
+            git_branch: None,
+            name: "p".into(),
+        };
+        {
+            let mut db = two.db.lock().await;
+            db.commit_batch(&[project], &[], &[], &[], &[], &engine_tests::log("p"))
+                .unwrap();
+            for (host, text) in [("h1", "Hello."), ("h2", "Star.")] {
+                db.jake_add_session(host, None, "chat", "codex").unwrap();
+                engine_tests::spoke(&mut db, text, host, text, noyce_core::SessionState::Idle);
+                // What was asked next: two answers in a row would be one.
+                db.insert_chat_event(&noyce_core::ChatEvent {
+                    event_id: format!("asked after {text}"),
+                    session_id: format!("codex:{text}"),
+                    turn_index: Utc::now().timestamp_micros(),
+                    role: noyce_core::ChatRole::User,
+                    content: "And now?".into(),
+                    tool_name: None,
+                    status: None,
+                    created_at: Utc::now(),
+                })
+                .unwrap();
+            }
+        }
+        let shown = || async {
+            two.with(|db| {
+                let (thread, _) = super::super::chat::read_from(db, false, DateTime::UNIX_EPOCH)?;
+                Ok::<_, Error>(thread.into_iter().map(|it| it.text).collect::<Vec<_>>())
+            })
+            .await
+            .unwrap()
+        };
+        assert_eq!(shown().await, ["Hello.", "Star."]);
+        let star = "codex:Star./Star.";
+        two.with(|db| db.jake_star(star, true, Utc::now()).unwrap())
+            .await;
+        two.push().await.unwrap();
+        one.pull().await;
+
+        one.with(|db| {
+            let now = Utc::now();
+            db.jake_clear_chat(now, keep).unwrap();
+            let mut settings = db.jake_settings().unwrap();
+            settings.cleared_at = Some(now);
+            db.jake_set_settings(&settings).unwrap();
+        })
+        .await;
+        one.push().await.unwrap();
+        two.pull().await;
+        let left: &[&str] = if keep { &["Star."] } else { &[] };
+        assert_eq!(shown().await, left, "keep: {keep}");
+        assert_eq!(two.push().await, Ok(0), "nothing of it comes back");
+    }
 }
 
 #[tokio::test]

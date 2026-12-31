@@ -483,6 +483,23 @@ pub(crate) async fn repo_top(dir: &Path) -> Result<PathBuf, WorktreeError> {
     Ok(noyce_platform::executables::path_in_workspace(dir, &top))
 }
 
+/// Whether `folder` is in no git repository at all, going by what is on disk and never by an
+/// answer of git's: a repository git refuses to read (another owner, a damaged `.git`) is still
+/// one, and so is a folder that cannot be looked at. Only then may a run work in it directly.
+pub(crate) fn is_plain_folder(folder: &Path) -> bool {
+    let Ok(real) = folder.canonicalize() else {
+        return false;
+    };
+    real.ancestors().all(|dir| {
+        let missing = |name: &str| {
+            std::fs::symlink_metadata(dir.join(name))
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        };
+        // The second part is a repository without a work tree.
+        missing(".git") && (missing("HEAD") || missing("objects"))
+    })
+}
+
 /// Creates a worktree for `session_id` from the current branch of the repository at `repo_path`.
 pub(crate) async fn create(
     root: &Path,
@@ -2904,6 +2921,28 @@ mod tests {
         assert_eq!(record.branch, "feature/x");
         assert!(Path::new(&record.cwd).ends_with("src"));
         assert!(Path::new(&record.cwd).starts_with(&record.path));
+    }
+
+    #[test]
+    fn only_a_folder_in_no_repository_at_all_is_plain() {
+        let root = tempfile::tempdir().expect("root");
+        let made = |name: &str| {
+            let folder = root.path().join(name);
+            std::fs::create_dir_all(&folder).expect("folder");
+            folder
+        };
+        assert!(is_plain_folder(&made("notes/deeper")));
+        assert!(!is_plain_folder(&root.path().join("not there")));
+        // In a repository, and anywhere below it.
+        made("project/.git");
+        assert!(!is_plain_folder(&root.path().join("project")));
+        assert!(!is_plain_folder(&made("project/src/app")));
+        // A worktree or submodule has a file, and a damaged one is still a repository.
+        std::fs::write(made("tree").join(".git"), "gitdir: gone").expect("file");
+        assert!(!is_plain_folder(&root.path().join("tree")));
+        // One without a work tree.
+        std::fs::write(made("bare/objects").join("../HEAD"), "ref: x").expect("head");
+        assert!(!is_plain_folder(&root.path().join("bare")));
     }
 
     #[test]

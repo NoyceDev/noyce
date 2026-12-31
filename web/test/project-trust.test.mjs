@@ -6,7 +6,7 @@ import {
   parseTrust,
   restartRows,
   trustBadge,
-  trustTitle,
+  approvalHelp, trustTitle,
   trustUnsupported,
 } from '../app-ui/ui/project-trust.ts';
 
@@ -44,6 +44,19 @@ test('where Antigravity has no command sandbox, the reply says so in plain words
   assert.equal(parseTrust({ level: 'full' }).agySandbox, '');
 });
 
+test('the chat of a scheduled task or bot run names what that run may do, not the level of the project', () => {
+  const run = (run_access) => parseTrust({ level: 'skip_all', run_access }).runAccess;
+  assert.equal(run('commands'), 'commands');
+  assert.equal(run(null), null);
+  assert.equal(run('everything'), null);
+  assert.equal(parseTrust({ level: 'skip_all' }).runAccess, null);
+  assert.equal(trustBadge('skip_all', 'commands'), 'Run: edits and commands');
+  assert.equal(trustBadge('skip_all', 'edits'), 'Run: edits only');
+  assert.equal(trustBadge('ask', 'ask'), 'Run: asks');
+  assert.equal(trustBadge('full', 'read'), 'Run: read only');
+  assert.equal(trustBadge('skip_all', null), 'Skip all');
+});
+
 test('the header label names the level', () => {
   assert.equal(trustBadge('edits'), 'Trusted: edits');
   assert.equal(trustBadge('full'), 'Trusted: fully');
@@ -51,6 +64,11 @@ test('the header label names the level', () => {
   assert.equal(trustBadge(null), 'Trust: ask');
   assert.equal(trustTitle(null), 'Ask');
   assert.equal(trustTitle('full'), 'Trust fully');
+  // The approval menu never talks of asking where agents do not ask.
+  for (const level of [null, 'ask', 'edits', 'full']) assert.equal(approvalHelp(level).title, 'When an agent asks');
+  assert.equal(approvalHelp('skip_all').title, 'Agents do not ask here');
+  assert.doesNotMatch(approvalHelp('skip_all').text, /Allow once/);
+  assert.match(approvalHelp('skip_all').text, /Scheduled tasks/);
 });
 
 test('running agents on the old level are named by their chat, matched by either id', () => {

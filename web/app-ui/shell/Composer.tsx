@@ -31,7 +31,7 @@ import { AgentMark } from '../ui/AgentMark';
 import { CopyButton } from '../ui/Copy';
 import { InstallButton } from '../ui/AgentInstall';
 import { loadTrust, openProjectTrust } from '../ui/ProjectTrust';
-import { TRUST_CHANGED_EVENT, trustTitle, type TrustState } from '../ui/project-trust';
+import { approvalHelp, TRUST_CHANGED_EVENT, trustTitle, type TrustState } from '../ui/project-trust';
 import { drafts } from '../ui/drafts';
 import type { Message } from '../data/source';
 import { isLargePaste, pasteFile, pastedText } from './message-history';
@@ -132,13 +132,11 @@ export interface Started { chat: string; body: string }
 
 // Boxes that take the focus, with the cursor after their draft, as soon as they appear.
 const focusOnOpen = new Set<string>();
-/** Pictures waiting for a message box that is not open yet. Kept in memory only: a file cannot be a draft. */
-const seededFiles = new Map<string, File[]>();
 
 /** Starts a chat's box with this text (e.g. a side chat's quote) and focuses it when it appears. */
 export function seedComposer(draftKey: string, text: string, files: File[] = []): void {
   drafts.set(draftKey, text);
-  if (files.length) seededFiles.set(draftKey, [...(seededFiles.get(draftKey) ?? []), ...files]);
+  if (files.length) drafts.setFiles(draftKey, [...drafts.files(draftKey), ...files]);
   focusOnOpen.add(draftKey);
 }
 
@@ -155,7 +153,7 @@ function slashTag(c: AgentCommand): string {
   return '';
 }
 
-export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, onPreviewFile, running = false, hasQueued = false, suggestion = '', onStop, stopping = false, chips = true, compact = false, approvals, planModeControl, projects = [], projectsFailed = false, onProject, onBrowse, busy = false, sendBlocked = false, sendBlockedBy, disabled = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new', origin, sessionId, onOpenTerminal, onToast, repo = null, onRepository, options, optionsLabel = '', switchOff, history }: {
+export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, onPreviewFile, running = false, hasQueued = false, suggestion = '', onStop, stopping = false, chips = true, compact = false, approvals, planModeControl, projects = [], projectsFailed = false, onProject, onBrowse, busy = false, sendBlocked = false, sendBlockedBy, disabled = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new', draftIds = [], origin, sessionId, onOpenTerminal, onToast, repo = null, onRepository, options, optionsLabel = '', switchOff, history }: {
   source: Source;
   /** Opens this chat's agent terminal, where terminal-only slash commands show their output. */
   onOpenTerminal?: () => void;
@@ -219,12 +217,17 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   effortChat?: string;
   /** Which chat the unsent text belongs to. */
   draftKey?: string;
+  /** Other ids of that chat, under which its text may have been kept. */
+  draftIds?: readonly (string | undefined)[];
   /** Why this chat cannot change agent or model; the menu says it instead of offering choices. */
   switchOff?: string;
   /** The open chat, so the "/" menu can list its project's skills and commands. */
   sessionId?: string;
 }) {
-  const [text, setTextState] = useState(() => recalledAt(draftKey)?.text ?? drafts.get(draftKey));
+  const [text, setTextState] = useState(() => {
+    drafts.claim(draftKey, draftIds);
+    return recalledAt(draftKey)?.text ?? drafts.get(draftKey);
+  });
   const [sending, setSending] = useState(false);
   const launching = !sessionId && (busy || sending);
   const setText = (value: string) => {
@@ -236,7 +239,16 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const shownKey = useRef(draftKey);
   useEffect(() => {
     if (shownKey.current === draftKey) return;
-    drafts.move(shownKey.current, draftKey, recall.keepsDraft(shownKey.current) ? area.current?.value ?? text : drafts.get(shownKey.current));
+    const here = recall.keepsDraft(shownKey.current) ? area.current?.value ?? text : drafts.get(shownKey.current);
+    const waiting = drafts.get(draftKey);
+    if (here || !waiting || drafts.files(shownKey.current).length) {
+      drafts.move(shownKey.current, draftKey, here);
+    } else {
+      // Nothing is written here, and something waits under the other key: that is what is shown.
+      if (area.current) area.current.value = waiting;
+      setTextState(waiting);
+      setFilesState(drafts.files(draftKey));
+    }
     shownKey.current = draftKey;
   }, [draftKey, text]);
   // A restored draft goes in once, by hand. React 19 re-sets a textarea's default value on every render
@@ -252,8 +264,14 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   // Where the cursor was when the box last had it, so a quote goes there; null means the end.
   const caret = useRef<{ start: number; end: number } | null>(null);
   const keepCaret = () => { const el = area.current; if (el) caret.current = { start: el.selectionStart, end: el.selectionEnd }; };
-  const [files, setFiles] = useState<File[]>(() => recalledAt(draftKey)?.files ?? seededFiles.get(draftKey) ?? []);
-  useEffect(() => { seededFiles.delete(draftKey); }, []);
+  const [files, setFilesState] = useState<File[]>(() => recalledAt(draftKey)?.files ?? drafts.files(draftKey));
+  // Kept for the chat as they change, so they are here again when the box is closed and opened, and a
+  // send that fails after the box closed gives them back.
+  const setFiles = (next: File[] | ((current: File[]) => File[])) => {
+    const now = typeof next === 'function' ? next(drafts.files(shownKey.current)) : next;
+    drafts.setFiles(shownKey.current, now);
+    setFilesState(now);
+  };
   const [fileError, setFileError] = useState('');
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0);
@@ -1193,8 +1211,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               <button type="button" className="btn sm" onClick={() => { setMenu(null); openProjectTrust(trust.projectFolder, project || undefined); }}>Change</button>
             </div>
           )}
-          <strong>Ask for approval</strong>
-          <p>Allow once applies to the current request. When the provider offers an exact command scope, you can also approve it until the agent session ends.</p>
+          <strong>{approvalHelp(trust?.level ?? null).title}</strong>
+          <p>{approvalHelp(trust?.level ?? null).text}</p>
           <button type="button" className="btn" onClick={() => { setMenu(null); approvals.onOpenTerminal(); }}>Review in agent terminal</button>
           {approvals.managed && <button type="button" className="btn" onClick={() => { setMenu(null); approvals.onEndSession(); }}>End agent session to clear approvals</button>}
         </div>
@@ -1546,7 +1564,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               onClick={() => setMenu(menu === 'approvals' ? null : 'approvals')}
             >
               <Icon name="shield" size={17} />
-              {(trust?.level === 'edits' || trust?.level === 'full') && <span className="trust-dot" aria-hidden="true" />}
+              {trust?.level && trust.level !== 'ask' && <span className="trust-dot" aria-hidden="true" />}
             </button>
           )}
           {!optionsHere && <button type="button" className="icon-btn bar-more" ref={moreTrigger} aria-label="More actions"
@@ -1570,7 +1588,6 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             </button>}
             <div className="options-folded">{foldedItems}</div>
           </div>}
-          {/* Keeps its place while there is nothing to send, so the first letter moves nothing. */}
           {sendNowOffered && (
             <button type="button" className="icon-btn send-now-btn" data-idle={!canSendNow || undefined} aria-keyshortcuts={sendNowKeys ? ariaKeys(sendNowKeys) : undefined} aria-label="Send now" title={`Send now${inBrackets(sendNowKeys)}: jumps the queue and may interrupt the current turn.`}
               aria-describedby={sendBlocked ? sendBlockedBy : undefined} disabled={busy || sending || recall.restoring || sendBlocked || disabled} onClick={() => void send(undefined, true)}><Icon name="send-now" size={17} /></button>

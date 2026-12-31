@@ -250,6 +250,19 @@ export function checksumsPr(version, cwd = root) {
 }
 
 /**
+ * Step 7b: commits and pushes what package-managers.mjs wrote into the clone `dir`, and returns whether there was
+ * anything to commit. Asked of the index, not `git status`: with core.autocrlf (Git for Windows) status calls a file
+ * changed when only its line endings are, and the commit then fails with nothing to commit.
+ */
+export function publishManager(dir, version) {
+  run('git', ['add', '-A'], { cwd: dir });
+  if (!run('git', ['diff', '--cached', '--name-only'], { cwd: dir }).trim()) return false;
+  run('git', ['commit', '-m', `Noyce ${version}`, '-s'], { cwd: dir });
+  run('git', ['push', 'origin', 'HEAD'], { cwd: dir });
+  return true;
+}
+
+/**
  * Whether the site at `baseUrl` serves `dir`'s copy of every file in `names` under /downloads, asked up to `attempts`
  * times, `waitMs` apart: production can take a moment to serve a new deployment.
  */
@@ -672,10 +685,7 @@ try {
     run('gh', ['repo', 'clone', 'NoyceDev/homebrew-noyce', brewDir, '--', '--depth', '1']);
     run('node', ['scripts/release/package-managers.mjs', path.join(downloads, `SHA256SUMS-v${version}.txt`), scoopDir, brewDir]);
     for (const dir of [scoopDir, brewDir]) {
-      if (!run('git', ['status', '--porcelain'], { cwd: dir }).trim()) { log('release', `${path.basename(dir)} already at v${version}`); continue; }
-      run('git', ['commit', '-am', `Noyce ${version}`, '-s'], { cwd: dir });
-      run('git', ['push', 'origin', 'HEAD'], { cwd: dir });
-      log('release', `${path.basename(dir)} updated to v${version}`);
+      log('release', `${path.basename(dir)} ${publishManager(dir, version) ? 'updated to' : 'already at'} v${version}`);
     }
   } finally {
     rmSync(managers, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });

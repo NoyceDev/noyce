@@ -580,6 +580,11 @@ impl Account {
                 .await?;
             break;
         }
+        if all.names.iter().any(|it| it == "settings")
+            && let Err(error) = super::chat::forget_old(&self.db).await
+        {
+            tracing::warn!("Jake's old messages could not be deleted: {error}");
+        }
         if !all.names.is_empty() {
             self.tell(&all.names);
         }

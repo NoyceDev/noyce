@@ -5,6 +5,7 @@
 
 mod account_devices;
 mod accounts;
+mod adf;
 mod agent_commands;
 mod agent_copy;
 mod agent_graph;

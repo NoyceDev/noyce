@@ -12,6 +12,7 @@ import { emptyChatListText } from '../ui/link-status';
 import { announceChange } from '../data/changes';
 import { dotState } from '../data/activity';
 import { ago } from '../ui/format';
+import { browserHere } from '../ui/BrowserPane';
 import { Icon } from '../ui/Icon';
 import { EmptyState } from '../ui/Primitives';
 import type { JakeMood } from '../data/jake';
@@ -296,7 +297,8 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, phone = false,
     window.addEventListener('pointerdown', close); window.addEventListener('keydown', close);
     return () => { window.removeEventListener('pointerdown', close); window.removeEventListener('keydown', close); };
   }, [filterOpen]);
-  const active = phone || collapsed || archivedChats || snoozedChats ? [] : groups
+  // Closed too: the list fades out as it is, and Settings below it stays where it was.
+  const active = phone || archivedChats || snoozedChats ? [] : groups
     .flatMap((group) => group.chats)
     .filter((chat) => chat.state === 'waiting' || chat.state === 'running')
     .sort((a, b) => Number(b.state === 'waiting') - Number(a.state === 'waiting') || byPlace(a, b));
@@ -317,7 +319,7 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, phone = false,
         <button type="button" className="nav-row" title={collapsed ? "Insights" : undefined} aria-label="Insights" aria-current={view === 'insights' ? 'page' : undefined} onClick={() => onNavigate('insights')}><Icon name="insights" size={18} /><span className="nav-label">Insights</span></button>
         <button type="button" className="nav-row" title={collapsed ? "Running" : undefined} aria-label="Running" aria-current={view === 'running' ? 'page' : undefined} onClick={() => onNavigate('running')}><Icon name="running" size={18} /><span className="nav-label">Running</span></button>
         <button type="button" className="nav-row" title={collapsed ? "Automations" : undefined} aria-label="Automations" aria-current={view === 'automations' ? 'page' : undefined} onClick={() => onNavigate('automations')}><Icon name="clock" size={18} /><span className="nav-label">Automations</span></button>
-        <button type="button" className="nav-row" title={collapsed ? "Browser" : undefined} aria-label="Browser" aria-current={view === 'browser' ? 'page' : undefined} onClick={() => onNavigate('browser')}><Icon name="globe" size={18} /><span className="nav-label">Browser</span></button>
+        {browserHere(source) && <button type="button" className="nav-row" title={collapsed ? "Browser" : undefined} aria-label="Browser" aria-current={view === 'browser' ? 'page' : undefined} onClick={() => onNavigate('browser')}><Icon name="globe" size={18} /><span className="nav-label">Browser</span></button>}
         <button type="button" className="nav-row" data-tab title={collapsed ? "Tasks" : undefined} aria-label="Tasks" aria-current={view === 'tasks' ? 'page' : undefined} onClick={() => onNavigate('tasks')}><Icon name="issue" size={18} /><span className="nav-label">Tasks</span></button>
         <button type="button" className="nav-row" title={collapsed ? "Pull requests" : undefined} aria-label="Pull requests" aria-current={view === 'pulls' ? 'page' : undefined} onClick={() => onNavigate('pulls')}><Icon name="pull" size={18} /><span className="nav-label">Pull requests</span></button>
         {phone && <button type="button" className="nav-row" aria-current={view === 'hosts' ? 'page' : undefined} onClick={() => onNavigate('hosts')}><Icon name="computer" size={18} /><span className="nav-label">Hosts</span></button>}
@@ -338,7 +340,7 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, phone = false,
             {active.map((c) => (
               <ChatRow key={c.id} chat={c} current={chatId === c.id || Boolean(chatId && chatId === c.hostedId)}
                 machines={machines} peer={peers.has(c.id)} source={source} onOpen={onOpenChat} onChanged={onChanged}
-                hit={[c.project, peers.get(c.id)?.machine.name, c.state === 'waiting' ? 'Needs you' : 'Working'].filter(Boolean).join(' · ')} />
+                hit={c.state === 'waiting' ? 'Needs you' : [c.project, peers.get(c.id)?.machine.name].filter(Boolean).join(' · ')} />
             ))}
           </div>
         </section>

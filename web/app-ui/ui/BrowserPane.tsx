@@ -106,6 +106,9 @@ const barKey = 'noyce-browser-bookmarks-bar';
 export const desktopBrowser = () => typeof window === 'undefined' ? undefined
   : (window as unknown as { noyceDesktop?: { browser?: BrowserBridge } }).noyceDesktop?.browser;
 
+/** Whether pages can show here. A phone, or a browser away from the computer, has neither the pages nor the computer's bookmarks and ports. */
+export const browserHere = (source: Source) => source.kind === 'local' || Boolean(desktopBrowser());
+
 /** The browser pane. While `hidden` (after Close preview) it keeps its tabs and pages and shows no page view. */
 /** How long an agent's action is announced on the pane before it runs, so it can be declined. */
 const AGENT_HOLD_MS = 2000;

@@ -731,6 +731,9 @@ fn report(db: &Database, path: &str) -> Value {
         "projects": entries,
         "running": if path.is_empty() { Vec::new() } else { needing_restart(db, &project, level) },
         "agy_sandbox": agy_sandbox_note(db, path),
+        // A scheduled task works right in such a folder; elsewhere it gets a worktree.
+        "plain_folder": !path.is_empty() && !path.starts_with("ssh://")
+            && crate::worktree_session::is_plain_folder(Path::new(path)),
     })
 }
 
@@ -920,7 +923,16 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             let workspace = chat_workspace(db, request).await;
             let guard = db.lock().await;
             match folder_of(&guard, request, workspace.as_deref()) {
-                Ok(folder) => report(&guard, &folder),
+                Ok(folder) => {
+                    let mut reply = report(&guard, &folder);
+                    // The chat of a scheduled task or bot run has its own access, not the level.
+                    reply["run_access"] = request
+                        .get("session_id")
+                        .and_then(Value::as_str)
+                        .and_then(|chat| crate::automation_runs::run_access(&guard, chat))
+                        .into();
+                    reply
+                }
                 Err(reply) => reply,
             }
         }

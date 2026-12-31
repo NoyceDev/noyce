@@ -180,6 +180,31 @@ for (const width of [1440, 390]) {
   });
 }
 
+for (const [how, first, then] of [['gets another id', false, true], ['goes by its older id again', true, false]] as const) {
+  test(`a draft is there again when its chat ${how} while it is closed`, async ({ page, openApp, daemon }) => {
+    const chat = await seededChat(daemon, /codex/);
+    let linked: boolean = first;
+    await editList(page, (row) => { if (row.id === chat.id) Object.assign(row, { managed: true, alias_ids: ['launch-689'], ...(linked && { conversation_id: 'launch-689' }) }); });
+    await openApp(`#/chat/${encodeURIComponent(chat.id)}`);
+    const box = page.locator('section[data-pane="chat"]').getByRole('textbox', { name: 'Message' });
+    await box.fill('my half-written reply');
+    await page.evaluate(() => { location.hash = '#/'; });
+    await expect(box).toHaveCount(0);
+    linked = then;
+    // The list is read anew when the app starts; the draft was kept before that.
+    await Promise.all([page.waitForResponse(/\/api\/v1\/sessions\?/), page.reload()]);
+    await expect(page.locator('.app')).toBeVisible();
+    await page.evaluate((id) => { location.hash = `#/chat/${encodeURIComponent(id)}`; }, chat.id);
+    await expect(box).toHaveValue('my half-written reply');
+    // Sent or emptied, it does not come back under the other id.
+    await box.fill('');
+    linked = first;
+    await page.reload();
+    await expect(box).toBeVisible();
+    await expect(box).toHaveValue('');
+  });
+}
+
 test('a refused model change floats over the chat without moving it and clears when the turn ends (#710)', async ({ page, openApp, daemon }) => {
   const chat = await seededChat(daemon, /claude/);
   let working = true;

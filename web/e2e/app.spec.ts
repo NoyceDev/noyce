@@ -595,6 +595,21 @@ test('the composer Send now button and Alt+Enter prioritize the current draft', 
   await page.locator('.chat-row').first().click();
   const composer = page.locator('[data-pane="chat"] .chat-composer');
   const draft = composer.locator('textarea');
+  // With nothing to send, Send later and Stop are next to each other; Send now opens its place between them.
+  const between = async () => {
+    const [later, stop] = [await composer.getByRole('button', { name: 'Send later' }).boundingBox(), await composer.locator('.bar > .send').boundingBox()];
+    return stop!.x - (later!.x + later!.width);
+  };
+  const now = composer.locator('.send-now-btn');
+  await expect(composer.getByRole('button', { name: 'Stop the agent' })).toBeVisible();
+  await expect(now).toBeHidden();
+  expect(await between()).toBeLessThanOrEqual(8);
+  await draft.fill('first');
+  await expect(now).toBeVisible();
+  await expect.poll(between).toBeGreaterThan(36);
+  await draft.fill('');
+  await expect(now).toBeHidden();
+  await expect.poll(between).toBeLessThanOrEqual(8);
   await draft.fill('first');
   await composer.getByRole('button', { name: 'Send now', exact: true }).click();
   await expect.poll(() => immediate).toEqual(['first']);
@@ -3219,6 +3234,38 @@ test('provider profiles: select, add with error recovery, launch with profile_id
   await expect.poll(() => savedLaunch?.profile_id).toBe('personal-claude');
 });
 
+// #985: the preview showed the Markdown itself. Every tracker's description goes through one renderer.
+test('Tasks preview formats a description, and its links never navigate the app', async ({ page, openApp }) => {
+  const summary = '## Steps\n\nOpen **Settings**, then `Tasks`.\nSecond line\n\n- one\n- two\n\n```js\nconst a = 1;\n```\n\n[Docs](https://example.com/docs) and [a file](src/main.ts) <img src=x onerror="window.hacked=1">';
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    if (body.type !== 'tasks') return route.continue();
+    return route.fulfill({ json: { type: 'tasks', provider: body.provider, stale: false, has_more: false, page: 0, tasks: [{ id: '11', key: '#11', provider: body.provider, title: 'Formatted bug', summary, state: 'open', url: null, labels: [], assignee: null, updated_at: '2026-12-01T00:00:00Z' }] } });
+  });
+  await openApp();
+  await page.getByRole('navigation', { name: 'Projects and chats' }).getByRole('button', { name: 'Tasks', exact: true }).click();
+  for (const provider of ['GitHub', 'Linear']) {
+    await page.getByRole('tab', { name: provider }).click();
+    await page.getByRole('button', { name: /Formatted bug/ }).click();
+    const text = page.getByRole('complementary', { name: 'Task preview' }).locator('.op-task-prose');
+    await expect(text.getByRole('heading', { name: 'Steps' })).toBeVisible();
+    await expect(text.locator('strong')).toHaveText('Settings');
+    await expect(text.locator('p code')).toHaveText('Tasks');
+    await expect(text.locator('p br')).toHaveCount(1);
+    await expect(text.getByRole('listitem')).toHaveText(['one', 'two']);
+    await expect(text.locator('pre code')).toContainText('const a = 1;');
+    await expect(text.getByRole('link', { name: 'Docs' })).toHaveAttribute('href', 'https://example.com/docs');
+    await expect(text.locator('img')).toHaveCount(0);
+    await expect(text).not.toContainText('**');
+    const before = page.url();
+    await text.getByRole('link', { name: 'a file' }).click();
+    expect(page.url()).toBe(before);
+    await expect(text).toBeVisible();
+  }
+  const axe = await new AxeBuilder({ page }).include('.tasks-page').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+});
+
 test('Tasks page: pagination, forged link stripping, worktree branch, and axe pass', async ({ page, openApp }) => {
   await page.route('**/api/v1/command', async (route) => {
     const body = route.request().postDataJSON() as Record<string, unknown>;
@@ -3627,7 +3674,7 @@ for (const size of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) 
 test('a subagent chat names its parent and opens it; the parent lists its subagents; a missing parent is explained', async ({ page, openApp }) => {
   const base = { agent: 'claude-code', project_name: 'Atlas', repo_path: 'C:/work/atlas', state: 'idle', last_event_at: '2026-12-02T10:00:00Z', started_at: '2026-12-02T09:00:00Z' };
   await page.route('**/api/v1/sessions?page=1*', (route) => route.fulfill({ json: { sessions: [
-    { ...base, id: 'p1', title: 'Plan the release', subagents: [{ id: 'c1', title: 'Review the tests', state: 'working', live: { state: 'working' }, last_event_at: base.last_event_at }] },
+    { ...base, id: 'p1', title: 'Plan the release', subagents: [{ id: 'c1', title: 'Review the tests', state: 'working', live: { state: 'working' }, started_at: new Date(Date.now() - 13 * 60_000).toISOString(), last_event_at: new Date().toISOString() }] },
     { ...base, id: 'orphan', title: 'Lost helper', parent_session_id: 'gone' },
   ], total: 2 } }));
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -3646,7 +3693,22 @@ test('a subagent chat names its parent and opens it; the parent lists its subage
   await expect(pill).toBeVisible();
   await pill.click();
   const dialog = page.getByRole('dialog', { name: 'Running activity' });
-  await expect(dialog.getByRole('button', { name: /Review the tests/ })).toBeVisible();
+  const helper = dialog.getByRole('button', { name: /Review the tests/ });
+  await expect(helper).toBeVisible();
+  // The time since it began, not since its last step, and one second after the other.
+  await expect(helper.locator('.live-activity-time')).toHaveText(/^13m/);
+  const seen = await helper.locator('.live-activity-time').evaluate(async (el) => {
+    const seconds = () => { const [, m, s] = /^(\d+)m(?: (\d+)s)?$/.exec(el.textContent ?? '') ?? []; return Number(m) * 60 + Number(s ?? 0); };
+    const shown = [seconds()];
+    const end = performance.now() + 5000;
+    while (performance.now() < end) {
+      await new Promise((next) => { setTimeout(next, 50); });
+      if (seconds() !== shown.at(-1)) shown.push(seconds());
+    }
+    return shown;
+  });
+  expect(seen.length).toBeGreaterThanOrEqual(5);
+  expect(seen.slice(1).map((second, i) => second - seen[i])).toEqual(seen.slice(1).map(() => 1));
   await page.keyboard.press('Escape');
   await openApp('#/chat/orphan');
   // A missing parent is announced as a status (a live note), so it is not a region like the found parent.

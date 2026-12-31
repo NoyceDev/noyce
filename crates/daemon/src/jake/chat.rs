@@ -1132,7 +1132,7 @@ pub(super) async fn clear(
     show(db, since).await
 }
 
-/// Deletes messages the person does not want kept this long.
+/// Deletes what is older than the person wants it, once an hour.
 pub(super) async fn tidy(db: &Arc<Mutex<Database>>) -> Result<(), String> {
     static LAST: StdMutex<Option<Instant>> = StdMutex::new(None);
     {
@@ -1142,9 +1142,14 @@ pub(super) async fn tidy(db: &Arc<Mutex<Database>>) -> Result<(), String> {
         }
         *last = Some(Instant::now());
     }
-    let days = store(db, |db| Ok(db.jake_settings()?.keep_days)).await?;
-    let Some(days) = days else { return Ok(()) };
-    let before = Utc::now() - chrono::Duration::days(i64::from(days));
+    forget_old(db).await
+}
+
+/// Deletes messages the person does not want kept this long, and those from before the chat was
+/// cleared: what he said on this computer is still here when it was cleared on another one.
+pub(super) async fn forget_old(db: &Arc<Mutex<Database>>) -> Result<(), String> {
+    let before = store(db, |db| Ok(db.jake_settings()?.gone_before(Utc::now()))).await?;
+    let Some(before) = before else { return Ok(()) };
     store(db, move |db| db.jake_clear_chat(before, true)).await?;
     drop_files(db, before).await
 }

@@ -362,7 +362,7 @@ export function canMessagePlanWorker(plan: Plan, worker: PlanWorker): boolean {
 }
 
 export function canStopPlanWorker(plan: Plan, worker: PlanWorker): boolean {
-  return canSteerPlan(plan) && plan.state !== 'draft' && ['running', 'pending', 'pausing', 'paused'].includes(worker.status);
+  return canSteerPlan(plan) && plan.state !== 'draft' && ['running', 'starting', 'pending', 'pausing', 'paused'].includes(worker.status);
 }
 
 /** What Pause and Resume can do for a worker, or for several together. */

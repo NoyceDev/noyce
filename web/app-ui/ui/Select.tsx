@@ -158,7 +158,7 @@ export function Select({ id, className, style, title, 'aria-label': label, value
       aria-activedescendant={expanded && enabled.includes(active) ? optionId(active) : undefined}
       onKeyDown={keyDown} onBlur={() => setOpen(false)}
       onClick={() => { trigger.current?.focus(); if (expanded) setOpen(false); else show(initial); }}>
-      <span className="control-select-value">{options[selected === -1 ? 0 : selected]?.children}</span>
+      <span className="control-select-value">{selected === -1 && value && options.length > 0 ? value : options[Math.max(selected, 0)]?.children}</span>
       <Icon name="chevronDown" size={14} />
     </button>
     <span ref={list} id={listId} role="listbox" aria-label={label} popover="manual" className="control-options">

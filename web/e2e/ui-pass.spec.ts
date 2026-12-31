@@ -146,11 +146,21 @@ for (const width of WIDTHS) {
     await open.click();
     await page.getByRole('tab', { name: 'Jira' }).click();
     const tasks = page.locator('.tasks-page');
-    await expect(tasks.getByRole('complementary', { name: 'Task preview' })).toBeVisible();
+    const preview = tasks.getByRole('complementary', { name: 'Task preview' });
     await expect(tasks.getByText('ENG-43').first()).toBeVisible();
     expect(await noSideScroll(page)).toBeLessThanOrEqual(0);
     expect(await tasks.locator('.op-tasks-scroll').evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
     await page.screenshot({ path: `test-results/ui-pass/jira-${width}.png` });
+    // Where the two do not fit side by side the list comes first, and choosing an issue opens it.
+    if (!await preview.isVisible()) {
+      await tasks.getByRole('button', { name: /Fix login timeout/ }).first().click();
+      await expect(preview).toBeVisible();
+      expect(await noSideScroll(page)).toBeLessThanOrEqual(0);
+      await page.screenshot({ path: `test-results/ui-pass/jira-issue-${width}.png` });
+      await preview.getByRole('button', { name: /Back/ }).click();
+      await expect(tasks.getByText('ENG-43').first()).toBeVisible();
+    }
+    if (width >= 1280) await expect(preview).toBeVisible();
   });
 
   test(`the pull request tab fits a ${width} px window`, async ({ page, openApp }) => {
@@ -221,3 +231,85 @@ for (const width of [375, 768] as const) {
     await page.screenshot({ path: `test-results/ui-pass/settings-general-${width}.png` });
   });
 }
+
+test('Bots and Runs use the whole window and line up with the title', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 1706, height: 1000 });
+  const said = 'The checks pass again.';
+  const run = { id: 'r1', source: 'job', source_id: 'j1', event_key: 'e1', name: 'Fix failing checks', repo: '/work/app', agent: 'antigravity', prompt: 'x', session_id: 's1', status: 'completed', created_at: '2026-12-28T09:25:00Z', updated_at: '2026-12-28T09:35:00Z', started_at: '2026-12-28T09:25:00Z', finished_at: '2026-12-28T09:35:00Z', error: null, output: said };
+  await page.route(/\/api\/v1\/command$/, (route) => {
+    const type = route.request().postDataJSON()?.type;
+    if (type === 'automation_runs_list') return route.fulfill({ json: { type, runs: [run] } });
+    // Another test may have added a bot to this app.
+    if (type === 'bot_connectors_list') return route.fulfill({ json: { type, connectors: [], status: {}, tasks: [] } });
+    return route.fallback();
+  });
+  await openApp('#/automations');
+  const box = async (of: ReturnType<typeof page.locator>) => (await of.boundingBox())!;
+  const title = await box(page.getByRole('heading', { level: 1, name: 'Automations' }));
+
+  await page.getByRole('tab', { name: 'Bots' }).click();
+  const panel = page.getByRole('tabpanel');
+  const around = await box(panel);
+  await expect(page.getByText('No bots yet')).toBeVisible();
+  expect(Math.abs((await box(page.getByRole('heading', { level: 2, name: 'Bots' }))).x - title.x)).toBeLessThanOrEqual(1);
+  const empty = await box(panel.locator('.empty-state'));
+  expect(Math.abs(empty.x + empty.width / 2 - (around.x + around.width / 2))).toBeLessThanOrEqual(2);
+
+  await page.getByRole('tab', { name: 'Runs' }).click();
+  const list = await box(page.getByRole('list', { name: 'Runs' }));
+  expect(Math.abs(list.x - title.x)).toBeLessThanOrEqual(1);
+  expect(around.x + around.width - (list.x + list.width)).toBeLessThanOrEqual(40);
+  await expect(panel.getByText(said)).toHaveCount(1);
+});
+
+test.describe('with an agent installed', () => {
+  // Home shows the message box only then; CI has no agent CLIs.
+  test.use({ claudeInstalled: true });
+
+  test('a picture attached to an unsent message is still there after another page', async ({ page, openApp }) => {
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+    const picture = (name: string) => ({ name, mimeType: 'image/png', buffer: png });
+    const go = (to: string) => page.evaluate((hash) => { location.hash = hash; }, to);
+    const attached = page.getByRole('list', { name: 'Attached files' });
+    const away = async (back: string) => {
+      await go('#/automations');
+      await expect(page.getByRole('heading', { level: 1, name: 'Automations' })).toBeVisible();
+      await go(back);
+    };
+    await openApp('#/home');
+    const add = page.locator('.composer input[type=file]');
+
+    // A new chat: pictures from before and after the visit are both kept, and a removed one stays away.
+    await add.setInputFiles([picture('first.png'), picture('second.png')]);
+    await page.getByRole('textbox', { name: 'Message' }).fill('Look at these');
+    await away('#/home');
+    await expect(attached).toContainText('first.png');
+    await expect(attached).toContainText('second.png');
+    await expect(page.getByRole('textbox', { name: 'Message' })).toHaveValue('Look at these');
+    await add.setInputFiles(picture('third.png'));
+    await page.getByRole('button', { name: 'Remove first.png' }).click();
+    await away('#/home');
+    await expect(attached.getByRole('listitem')).toHaveCount(2);
+    await expect(attached).not.toContainText('first.png');
+
+    // An open chat does not show the new chat's.
+    await page.getByRole('navigation').getByText('[REDACTED]').first().click();
+    await expect(page).toHaveURL(/#\/chat\//);
+    await expect(attached).toHaveCount(0);
+  });
+});
+
+test('a scheduled task says when its folder has no copy to work in', async ({ page, openApp, daemon }) => {
+  await openApp('#/automations');
+  await page.getByRole('button', { name: 'New scheduled task' }).click();
+  const form = page.locator('form.auto-form');
+  const folder = form.getByLabel('Project folder', { exact: true });
+  await expect(form.getByText('Each run works in its own copy of this folder')).toBeVisible();
+  await folder.fill(daemon.home);
+  await expect(form.getByText('This folder is not a Git project, so each run works right in it.')).toBeVisible();
+  await expect(form.getByText('Changes are made in the folder itself, with no copy to check first.')).toBeVisible();
+  await expect(form.getByText('your project is safe either way')).toHaveCount(0);
+  await folder.fill(process.cwd());
+  await expect(form.getByText('Each run works in its own copy of this folder')).toBeVisible();
+  await expect(form.getByText('your project is safe either way')).toBeVisible();
+});

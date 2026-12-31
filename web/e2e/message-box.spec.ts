@@ -72,6 +72,26 @@ test.describe('in a chat', () => {
     return sent;
   }
 
+  test('a file attached to an unsent message is still there after another page, until it is removed', async ({ page }) => {
+    await open(page);
+    const chat = new URL(page.url()).hash;
+    const away = async () => {
+      await page.evaluate(() => { location.hash = '#/automations'; });
+      await expect(page.getByRole('heading', { level: 1, name: 'Automations' })).toBeVisible();
+      await page.evaluate((hash) => { location.hash = hash; }, chat);
+      await expect(box(page)).toBeVisible();
+    };
+    const attached = page.getByRole('list', { name: 'Attached files' });
+    await page.locator('input.control-file').first().setInputFiles({ name: 'chat.png', mimeType: 'image/png', buffer: Buffer.from(DOT.split(',')[1], 'base64') });
+    await expect(attached).toContainText('chat.png');
+    await away();
+    await expect(attached.getByRole('listitem')).toHaveCount(1);
+    await expect(attached).toContainText('chat.png');
+    await page.getByRole('button', { name: 'Remove chat.png' }).click();
+    await away();
+    await expect(attached).toHaveCount(0);
+  });
+
   test('Up walks back newest first with its picture, and Down returns what was half-written', async ({ page }) => {
     await open(page);
     await page.locator('input.control-file').first().setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('pears') });

@@ -2,6 +2,7 @@
 //! screen or taken from the protocol, and given to whoever asks for something newer.
 
 use crate::agent_tools::{REPLY_HOOK_PATH, reading_marker};
+use crate::history::History;
 use crate::{Error, HostState, Scrollback, SessionRecord, authorize_loopback, host_client};
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -43,20 +44,26 @@ fn last_of(data: &[u8], mark: &[u8]) -> Option<usize> {
 
 impl ScreenReader {
     /// Draws `data`, and reads the screen where a redraw ends in it.
-    pub(crate) fn draw(&mut self, parser: &mut vt100::Parser, data: &[u8], writing: &mut Writing) {
+    pub(crate) fn draw(
+        &mut self,
+        parser: &mut vt100::Parser,
+        history: &mut History,
+        data: &[u8],
+        writing: &mut Writing,
+    ) {
         let Some(drawn) = last_of(data, DRAWN).map(|at| at + DRAWN.len()) else {
             self.unread &= last_of(data, DRAWING).is_none();
-            parser.process(data);
+            history.feed(parser, data);
             return;
         };
         let (screen, rest) = data.split_at(drawn);
-        parser.process(screen);
+        history.feed(parser, screen);
         self.unread = true;
         if self.last.is_none_or(|at| at.elapsed() >= READ_EVERY) {
             self.read(parser, writing);
         }
         self.unread &= last_of(rest, DRAWING).is_none();
-        parser.process(rest);
+        history.feed(parser, rest);
     }
 
     /// Reads a complete screen that was drawn too soon after the one before.
@@ -391,7 +398,7 @@ mod tests {
             let (mut seen, mut longest) = (0, 0);
             for chunk in recorded.chunks(size) {
                 reader.last = None;
-                reader.draw(&mut parser, chunk, &mut writing);
+                reader.draw(&mut parser, &mut History::default(), chunk, &mut writing);
                 reader.read(&parser, &mut writing);
                 let text = writing.text();
                 assert!(

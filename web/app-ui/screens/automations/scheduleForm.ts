@@ -6,7 +6,7 @@ export type When = 'every' | 'daily' | 'weekdays' | 'pr_opened' | 'pr_check_fail
 export type Unit = 'minutes' | 'hours';
 export type Access = 'project' | 'edits' | 'commands';
 /** A project's trust setting: Ask, Trust edits or Trust fully. */
-export type Trust = 'ask' | 'edits' | 'full';
+export type Trust = 'ask' | 'edits' | 'full' | 'skip_all';
 export type Missed = 'run_once' | 'skip';
 export type AgentId = string;
 export type CliProfile = { id: string; name: string };
@@ -60,6 +60,8 @@ export type Run = {
   needs_you?: string | null;
   limit_hit?: boolean;
   output?: string | null;
+  /** Its folder is in no Git project, so the agent works in the folder itself: nothing to merge or discard. */
+  in_folder?: boolean;
 };
 
 export type FormState = {
@@ -143,6 +145,12 @@ export function automationAgentOptions({
 
 /** Time limits offered in the form, in minutes. */
 export const TIMEOUTS: [string, string][] = [['15', '15 minutes'], ['30', '30 minutes'], ['60', '1 hour'], ['120', '2 hours'], ['240', '4 hours'], ['480', '8 hours'], ['720', '12 hours']];
+
+/** The offered time limits, with the task's own one among them when an agent chose another. */
+export function timeoutOptions(minutes: string): [string, string][] {
+  if (!minutes || TIMEOUTS.some(([value]) => value === minutes)) return TIMEOUTS;
+  return [...TIMEOUTS, [minutes, `${minutes} minutes`] as [string, string]].sort(([a], [b]) => Number(a) - Number(b));
+}
 
 export const MIN_MINUTES = 5;
 export const MAX_MINUTES = 10080;
@@ -309,11 +317,11 @@ export function runView(run: Run): RunView {
   if (run.needs_you && runActive(run)) return { label: 'Needs you', tone: 'needs', detail: run.needs_you };
   switch (run.status) {
     case 'queued': case 'launching': case 'waiting_for_agent': case 'delivering':
-      return { label: 'Starting', tone: 'active', detail: 'Starting the agent in its own worktree.' };
+      return { label: 'Starting', tone: 'active', detail: run.in_folder ? 'Starting the agent.' : 'Starting the agent in its own worktree.' };
     case 'running': return { label: 'Running', tone: 'active', detail: 'The agent is working. Open the chat to watch.' };
     case 'stopping': return { label: 'Stopping', tone: 'active', detail: run.error || 'Waiting for the agent to stop.' };
     // Only bot replies and the summary an agent wrote on an SSH machine fill `output`.
-    case 'completed': return { label: 'Finished', tone: 'done', detail: run.output || 'Review the changes, then merge or discard them.' };
+    case 'completed': return { label: 'Finished', tone: 'done', detail: run.output || (run.in_folder ? 'The agent worked in the folder itself. Open the chat to see what it did.' : run.source === 'job' ? 'Review the changes, then merge or discard them.' : 'Open the chat to see what it did.') };
     case 'stopped': return { label: 'Stopped', tone: 'stopped', detail: run.error || 'Stopped before it finished.' };
     default: return { label: 'Failed', tone: 'failed', detail: run.error || 'The run stopped without saying why. Open the chat to see the last output.' };
   }
@@ -322,6 +330,8 @@ export function runView(run: Run): RunView {
 /** What started a run, in plain words. */
 export function startedBy(run: Pick<Run, 'source' | 'event_key'>): string {
   if (run.source === 'bot') return 'Bot request';
+  if (run.source === 'jake') return 'Jake';
+  if (run.source === 'jake-guest') return 'Jake, on another computer';
   const key = run.event_key;
   if (key.startsWith('now:')) return 'You chose Run now';
   if (key.startsWith('missed:')) return 'Missed while Noyce was closed, run once on return';
@@ -349,7 +359,12 @@ export function lastRunByTask(runs: Run[]): Map<string, Run> {
   return latest;
 }
 
-const TRUST_NAMES: Record<Trust, string> = { ask: 'Ask', edits: 'Trust edits', full: 'Trust fully' };
+const TRUST_NAMES: Record<Exclude<Trust, 'skip_all'>, string> = { ask: 'Ask', edits: 'Trust edits', full: 'Trust fully' };
+
+/** Reads the desktop's trust level; anything else is not known. */
+export function readTrust(value: unknown): Trust | null {
+  return value === 'ask' || value === 'edits' || value === 'full' || value === 'skip_all' ? value : null;
+}
 
 /**
  * The line under "What it may do without asking": the project's trust setting and what it means
@@ -361,5 +376,6 @@ export function trustLine(trust: Trust | null, agent = ''): { text: string; warn
   }
   if (trust === null) return { text: 'Runs with this project’s trust. If the project is set to Ask, a run stops at the first permission question and waits for you.', warn: false };
   if (trust === 'ask') return { text: 'Runs with this project’s trust: Ask. A run will stop at the first permission question and wait for you. Choose Trust edits so it can finish on its own.', warn: true };
+  if (trust === 'skip_all') return { text: 'This project is set to Skip all permissions, which does not apply to scheduled tasks. A run may edit files in its own folder and run commands, but not edit files elsewhere on this computer.', warn: true };
   return { text: `Runs with this project’s trust: ${TRUST_NAMES[trust]}.`, warn: false };
 }

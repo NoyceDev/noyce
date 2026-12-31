@@ -4,8 +4,9 @@ export interface SentStart { text: string; at: number; chat?: string; paths?: st
 /** How many messages are kept for each project. */
 const SENT_KEPT = 30;
 
-/** What this window alone remembers for the Up arrow: what it sent, files included, and where each box is in it. */
+/** What this window alone remembers: the files of unsent messages, and for the Up arrow what it sent, files included, and where each box is in it. */
 export const inWindow = {
+  files: new Map<string, File[]>(),
   sent: new Map<string, (SentStart & { files?: File[] })[]>(),
   walks: new Map<string, unknown>(),
 };
@@ -23,7 +24,8 @@ function keysFrom(...prefixes: string[]): string[] {
   return keys.filter((key): key is string => prefixes.some((prefix) => key?.startsWith(prefix)));
 }
 
-/** Unsent text per conversation, kept on this device: it outlives the message box, a reload and a restart. */
+/** Unsent text per conversation, kept on this device: it outlives the message box, a reload and a restart.
+ * Attached files are kept in this window: they outlive the message box only. */
 export const drafts = {
   get: (key: string): string => {
     try { return localStorage.getItem(`noyce-draft:${key}`) ?? ''; } catch { return ''; }
@@ -33,13 +35,22 @@ export const drafts = {
       if (text) localStorage.setItem(`noyce-draft:${key}`, text); else localStorage.removeItem(`noyce-draft:${key}`);
     } catch { /* storage unavailable: the box still holds the text */ }
   },
+  files: (key: string): File[] => inWindow.files.get(key) ?? [],
+  setFiles: (key: string, files: File[]): void => { if (files.length) inWindow.files.set(key, files); else inWindow.files.delete(key); },
   /** The chat now goes by `to`: its text moves, and `from` keeps no copy that could come back after a send. */
   move: (from: string, to: string, text: string): void => {
     drafts.set(from, '');
     drafts.set(to, text);
-    for (const map of [inWindow.sent, inWindow.walks] as Map<string, unknown>[]) {
+    for (const map of [inWindow.files, inWindow.sent, inWindow.walks] as Map<string, unknown>[]) {
       if (map.has(from)) { map.set(to, map.get(from)); map.delete(from); }
     }
+  },
+  /** A chat may have got another id while its box was closed: what waits under one of `ids` is now under `key`. */
+  claim: (key: string, ids: readonly (string | undefined)[]): void => {
+    const waits = (id: string) => Boolean(drafts.get(id)) || drafts.files(id).length > 0;
+    if (waits(key)) return;
+    const from = ids.find((id) => id && id !== key && waits(id));
+    if (from) drafts.move(from, key, drafts.get(from));
   },
   /** What the new-chat box sent for this project, newest first. Chats keep no list: their messages are one. */
   sent: (project: string): SentStart[] => readSent(`noyce-sent:${project}`),
@@ -52,7 +63,7 @@ export const drafts = {
   /** A deleted chat leaves no text behind, under any id it went by. */
   forget: (chat: { id: string; conversationId?: string; aliasIds?: string[] }): void => {
     const ids = new Set([chat.id, chat.conversationId, ...(chat.aliasIds ?? [])]);
-    for (const key of ids) if (key) { drafts.set(key, ''); inWindow.sent.delete(key); inWindow.walks.delete(key); }
+    for (const key of ids) if (key) { drafts.set(key, ''); inWindow.files.delete(key); inWindow.sent.delete(key); inWindow.walks.delete(key); }
     for (const [key, list] of inWindow.sent) inWindow.sent.set(key, list.filter((it) => !it.chat || !ids.has(it.chat)));
     try {
       for (const key of keysFrom('noyce-sent:')) {
@@ -64,6 +75,7 @@ export const drafts = {
   },
   /** Signing out leaves no typed text on this device: unsent and sent messages, and unsaved file edits. */
   clearAll: (): void => {
+    inWindow.files.clear();
     inWindow.sent.clear();
     inWindow.walks.clear();
     try {

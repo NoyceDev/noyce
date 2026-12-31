@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { expect, test } from './fixtures';
 
 // The Android app asks the page first when someone swipes back. `noyceBack` closes what is on top
@@ -31,6 +32,23 @@ test('back closes what is open, then goes from a chat to Home, then leaves the a
   expect(await back(page)).toBe(true);
   await expect(chats).toBeVisible();
   expect(await back(page)).toBe(false);
+});
+
+test('back right after New chat stays on Home', async ({ page, openApp }) => {
+  await page.route('**/app/app.js', (route) => route.fulfill({ path: path.resolve(__dirname, '../../crates/daemon/src/app-ui.js'), contentType: 'text/javascript' }));
+  await openApp('#/tasks');
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Home' }).click();
+  const home = page.getByRole('navigation', { name: 'Projects and chats' });
+  // Back comes before the page has heard that its address changed.
+  await home.getByRole('button', { name: 'New chat', exact: true }).evaluate(async (button: HTMLElement) => {
+    button.click();
+    while (!document.querySelector('[data-back]')) await Promise.resolve();
+    (window as unknown as { noyceBack(): boolean }).noyceBack();
+  });
+  await expect(page).toHaveURL(/#\/home$/);
+  await expect(page.locator('.app')).toBeVisible();
+  await page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); }));
+  await expect(home).toBeVisible();
 });
 
 test('back leaves a settings page for the list, the list for the app, and any other tab for Home, New chat too', async ({ page, openApp }) => {
