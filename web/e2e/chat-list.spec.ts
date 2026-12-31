@@ -1,7 +1,6 @@
 // Pin, snooze and archive with Undo, against the real daemon, and the offer to remove worktrees.
-import Axe from '@axe-core/playwright';
 import { type Page } from '@playwright/test';
-import { expect, test } from './fixtures';
+import { AxeBuilder, expect, test } from './fixtures';
 import { startDaemon } from './daemon';
 
 const sidebarOf = (page: Page) => page.getByRole('navigation', { name: 'Projects and chats' });
@@ -168,7 +167,7 @@ test('unfinished work is named in the confirmation, and never chosen beforehand'
   await list.getByRole('button', { name: 'Delete 2...' }).click();
   for (const scheme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme: scheme });
-    expect((await new Axe({ page }).include('.modal.confirm').analyze()).violations).toEqual([]);
+    expect((await new AxeBuilder({ page }).include('.modal.confirm').analyze()).violations).toEqual([]);
   }
   await page.setViewportSize({ width: 320, height: 640 });
   const size = (await go.boundingBox())!;

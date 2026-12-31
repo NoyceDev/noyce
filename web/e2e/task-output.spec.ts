@@ -1,7 +1,7 @@
 // What a background task prints, read while it runs: a pane beside its chat, a window on Running.
 import path from 'node:path';
-import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
+import { AxeBuilder } from './fixtures';
 
 const origin = 'http://127.0.0.1:43210';
 const assets = path.resolve(__dirname, '../../crates/daemon/src');

@@ -1,7 +1,7 @@
 import path from 'node:path';
-import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 import { componentFixture } from './component-fixture';
+import { AxeBuilder } from './fixtures';
 
 // Jake over Remote once he is in the account: a phone that is only signed in reads nothing of
 // him, is told in one sentence how to be let in, and does that right there.
