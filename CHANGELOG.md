@@ -11,6 +11,7 @@
 ### Fixes
 
 - After an update on a Linux or macOS computer without the desktop app, a Noyce that kept running could start no agent, and Jake said "No such file or directory (os error 2)".
+- On a Linux server where Noyce runs as a service, Antigravity signed in over SSH was missing from the models and asked for a sign-in again. Noyce now starts it so that it finds that sign-in. When Antigravity is signed out, the model menu says so.
 - A switch in Jake's settings no longer jumps back and forth when Jake runs on another of your computers.
 - Two switches pressed quickly one after the other both stay. The second used to put the first one back.
 - Jake's face no longer covers the heading of his empty page.

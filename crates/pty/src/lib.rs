@@ -1914,6 +1914,14 @@ pub async fn run_pty_host_with_env(
         ) {
             command.env("PATH", path);
         }
+        // As for the agent's background commands: a server's service lacks what its terminal has.
+        if custom.is_none()
+            && override_command.is_none()
+            && terminal.is_none()
+            && let Some((key, value)) = noyce_platform::executables::agent_sign_in_env(agent)
+        {
+            command.env(key, value);
+        }
         for (key, value) in env_overrides {
             command.env(key, value);
         }

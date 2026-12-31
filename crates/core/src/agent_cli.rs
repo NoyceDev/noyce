@@ -39,6 +39,17 @@ impl TargetOs {
     }
 }
 
+/// Whether an agent on Linux finds a sign-in made over SSH from anywhere. Check it on a server for
+/// every agent that is added: sign in over SSH, then ask the agent in a systemd user service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SshSignIn {
+    /// It is found however the agent is started.
+    Everywhere,
+    /// The agent looks for it only when it runs over SSH. It is in a file of this folder (names
+    /// from the home folder down) whose name starts with this.
+    OnlyOverSsh(&'static [&'static str], &'static str),
+}
+
 /// One supported agent's command-line tool.
 #[derive(Debug, PartialEq, Eq)]
 pub struct AgentCli {
@@ -54,6 +65,9 @@ pub struct AgentCli {
     pub npm_package: Option<&'static str>,
     /// A program its full install has beside the CLI, without which it runs no command.
     pub helper: Option<&'static str>,
+    /// How it finds a sign-in made over SSH when it is started without the variables of an SSH
+    /// session, as a service does on a server.
+    pub ssh_sign_in: SshSignIn,
     unix_install: &'static str,
     windows_install: &'static str,
 }
@@ -125,6 +139,7 @@ pub const AGENT_CLIS: [AgentCli; 4] = [
         name: "Claude Code",
         npm_package: Some("@anthropic-ai/claude-code"),
         helper: None,
+        ssh_sign_in: SshSignIn::Everywhere,
         unix_install: "curl -fsSL https://claude.ai/install.sh | bash",
         windows_install: "irm https://claude.ai/install.ps1 | iex",
     },
@@ -135,6 +150,7 @@ pub const AGENT_CLIS: [AgentCli; 4] = [
         name: "Codex",
         npm_package: Some("@openai/codex"),
         helper: Some("codex-code-mode-host"),
+        ssh_sign_in: SshSignIn::Everywhere,
         unix_install: "npm install -g @openai/codex",
         windows_install: "npm install -g @openai/codex",
     },
@@ -145,6 +161,10 @@ pub const AGENT_CLIS: [AgentCli; 4] = [
         name: "Antigravity",
         npm_package: None,
         helper: None,
+        ssh_sign_in: SshSignIn::OnlyOverSsh(
+            &[".gemini", "antigravity-cli"],
+            "antigravity-oauth-token",
+        ),
         unix_install: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
         windows_install: "irm https://antigravity.google/cli/install.ps1 | iex",
     },
@@ -155,6 +175,7 @@ pub const AGENT_CLIS: [AgentCli; 4] = [
         name: "OpenCode",
         npm_package: Some("opencode-ai"),
         helper: None,
+        ssh_sign_in: SshSignIn::Everywhere,
         unix_install: "curl -fsSL https://opencode.ai/install | bash",
         windows_install: "npm install -g opencode-ai",
     },

@@ -252,12 +252,62 @@ pub fn background_agent_command(name: &str) -> std::process::Command {
     if let Some(path) = agent_child_path(name) {
         command.env("PATH", path);
     }
+    if let Some((key, value)) = agent_sign_in_env(name) {
+        command.env(key, value);
+    }
     if matches!(name, "claude" | "claude-code") {
         for key in CLAUDE_PARENT_ENV_VARS {
             command.env_remove(key);
         }
     }
     command
+}
+
+/// The variable an agent needs to find a sign-in made over SSH, when Noyce itself does not run
+/// over SSH (a systemd service on a server). `None` where it is not needed: on Windows and macOS,
+/// over SSH, with a screen (the agent's sign-in is in the desktop's keyring), without such a
+/// sign-in, and for agents that find it anyway ([`noyce_core::agent_cli::SshSignIn`]).
+#[must_use]
+pub fn agent_sign_in_env(name: &str) -> Option<(&'static str, &'static str)> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    sign_in_env_in(name, &crate::user_home_dir(), |key| {
+        std::env::var_os(key).is_some_and(|value| !value.is_empty())
+    })
+}
+
+fn sign_in_env_in(
+    name: &str,
+    home: &Path,
+    set: impl Fn(&str) -> bool,
+) -> Option<(&'static str, &'static str)> {
+    use noyce_core::agent_cli::SshSignIn;
+    let SshSignIn::OnlyOverSsh(folder, file) = noyce_core::agent_cli::find(name)?.ssh_sign_in
+    else {
+        return None;
+    };
+    if [
+        "SSH_TTY",
+        "SSH_CONNECTION",
+        "SSH_CLIENT",
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+    ]
+    .into_iter()
+    .any(set)
+    {
+        return None;
+    }
+    let folder = folder
+        .iter()
+        .fold(home.to_path_buf(), |path, part| path.join(part));
+    let signed_in = std::fs::read_dir(folder).ok()?.flatten().any(|entry| {
+        entry.file_name().to_string_lossy().starts_with(file)
+            && entry.metadata().is_ok_and(|meta| meta.len() > 0)
+    });
+    // Any value does; this one names no terminal that something could write to.
+    signed_in.then_some(("SSH_TTY", "/dev/null"))
 }
 
 /// Builds a shell-free background helper that cannot open a Windows console window.
@@ -1679,6 +1729,33 @@ Add-Type -Name NoyceConsoleProbe -Namespace Tests -MemberDefinition '[System.Run
             .status()
             .expect("child");
         assert!(status.success());
+    }
+
+    #[test]
+    fn an_agent_is_told_of_ssh_only_when_its_sign_in_needs_that() {
+        let home = tempfile::tempdir().expect("home");
+        let told = |name: &str, set: &[&str]| {
+            super::sign_in_env_in(name, home.path(), |key| set.contains(&key)).is_some()
+        };
+        assert!(!told("agy", &[]), "never signed in");
+        let folder = home.path().join(".gemini").join("antigravity-cli");
+        std::fs::create_dir_all(&folder).expect("folder");
+        std::fs::write(folder.join("antigravity-oauth-token-unified-session"), "").expect("file");
+        assert!(!told("agy", &[]), "an empty file is no sign-in");
+        std::fs::write(folder.join("antigravity-oauth-token-unified"), "x").expect("file");
+        assert!(told("agy", &[]) && told("antigravity", &[]));
+        for name in [
+            "SSH_TTY",
+            "SSH_CONNECTION",
+            "SSH_CLIENT",
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+        ] {
+            assert!(!told("agy", &[name]), "{name}");
+        }
+        for name in ["claude", "claude-code", "codex", "opencode", "aider"] {
+            assert!(!told(name, &[]), "{name}");
+        }
     }
 
     #[test]

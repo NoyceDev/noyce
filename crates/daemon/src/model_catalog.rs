@@ -466,13 +466,34 @@ async fn command_output(
     args: &[&str],
     cwd: &std::path::Path,
 ) -> Option<(bool, Vec<u8>)> {
+    let (success, bytes, _) = command_said(host, agent, args, cwd).await?;
+    Some((success, bytes))
+}
+
+/// [`command_output`], with the start of what a command that failed said on its error output.
+async fn command_said(
+    host: &Host,
+    agent: &str,
+    args: &[&str],
+    cwd: &std::path::Path,
+) -> Option<(bool, Vec<u8>, String)> {
+    const SAID: u64 = 16 * 1024;
     let mut command = host.command(agent, args, cwd).await?;
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
     let mut child = command.spawn().ok()?;
+    let mut stderr = child.stderr.take()?;
+    let (tell, told) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let mut said = Vec::new();
+        let _ = (&mut stderr).take(SAID).read_to_end(&mut said).await;
+        let _ = tell.send(said);
+        // Read on, so a command that says more is not held up.
+        let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
+    });
     let mut bytes = Vec::new();
     child
         .stdout
@@ -485,7 +506,24 @@ async fn command_output(
         return None;
     }
     let success = child.wait().await.ok()?.success();
-    Some((success, bytes))
+    // Something the command started may keep its error output open, so this does not wait for long.
+    let said = if success {
+        Vec::new()
+    } else {
+        tokio::time::timeout(Duration::from_secs(1), told)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default()
+    };
+    Some((success, bytes, String::from_utf8_lossy(&said).into_owned()))
+}
+
+/// What to say when Antigravity lists no models: that it asks for a sign-in, if it does.
+fn agy_unlisted(said: &str, place: &str) -> Option<String> {
+    said.to_ascii_lowercase().contains("sign in").then(|| {
+        format!("Antigravity says it is not signed in {place}. Run agy in a terminal there and sign in, then refresh.")
+    })
 }
 
 /// Shown when Antigravity lists no models from inside WSL, where that is not proof of a sign-out.
@@ -673,21 +711,29 @@ async fn discover_provider(host: &Host, agent: &str, name: &str) -> ProviderCata
                 result.message = "OpenCode uses the model set in its own settings. Noyce cannot check its sign-in; if it asks you to connect a provider, run opencode auth login.".into();
             }
             _ => {
-                let mut listed = command_output(host, "agy", &["models"], cwd.path()).await;
+                let mut listed = command_said(host, "agy", &["models"], cwd.path()).await;
                 // The Windows Antigravity CLI started from WSL finds its sign-in only from a
                 // Windows folder, and otherwise says to sign in even when it is signed in.
                 let wsl = !matches!(host, Host::Ssh(_)) && inside_wsl();
-                if wsl && !listed.as_ref().is_some_and(|(ok, _)| *ok) {
+                if wsl && !listed.as_ref().is_some_and(|(ok, ..)| *ok) {
                     let windows = std::path::Path::new("/mnt/c");
                     if windows.is_dir() {
-                        listed = command_output(host, "agy", &["models"], windows).await;
+                        listed = command_said(host, "agy", &["models"], windows).await;
                     }
                 }
-                let Some((true, bytes)) = listed else {
-                    if wsl {
+                let bytes = match listed {
+                    Some((true, bytes, _)) => bytes,
+                    _ if wsl => {
                         result.message = AGY_WSL_UNLISTED.into();
+                        return None;
                     }
-                    return None;
+                    other => {
+                        let said = other.map(|(_, _, said)| said).unwrap_or_default();
+                        if let Some(message) = agy_unlisted(&said, &host.place()) {
+                            result.message = message;
+                        }
+                        return None;
+                    }
                 };
                 result.models = antigravity_models(&bytes);
                 if result.models.is_empty() {
@@ -1297,6 +1343,16 @@ mod tests {
         assert!(models[1].reasoning_effort.is_none());
         assert!(models[2].reasoning_effort.is_none());
     }
+    #[test]
+    fn antigravity_that_asks_for_a_sign_in_is_not_called_too_old() {
+        let said = "Fetching available models...\nError: Please sign in to view available models. Launch the CLI without arguments to sign in.\n";
+        assert!(
+            agy_unlisted(said, "on this computer")
+                .is_some_and(|it| it.contains("not signed in on this computer"))
+        );
+        assert_eq!(agy_unlisted("unknown command: models", "here"), None);
+    }
+
     #[test]
     fn antigravity_catalog_uses_only_valid_tab_separated_native_models() {
         let models = antigravity_models(b"Fetching available models...\nmodel-one\tModel One\r\nmodel-one\tDuplicate\n--yolo\tUnsafe\nnot a model\tInvalid\ngemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\n");
