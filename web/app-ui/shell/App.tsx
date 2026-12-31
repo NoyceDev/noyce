@@ -430,6 +430,8 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
   const [route, setRoute] = useState<Route>(() => (embedded ? (initialChat ? { view: 'chat', chatId: initialChat } : { view: 'home', chatId: null }) : readRoute()));
   const go = (view: string, id?: string) => {
     if (phone()) {
+      // Home is closed here. The address changes a moment later, and somebody may be back by then.
+      wentTo.current = `${view}/${id ?? null}`;
       setSidebarOpen(false);
       setPanelOpen(false);
       setActivityOpen(false);
@@ -440,9 +442,7 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
   /** Where a closed chat or a notice about no chat leads: a phone's Home, elsewhere New chat. */
   const goHome = () => {
     go('home');
-    if (!phone()) return;
-    wentTo.current = 'home/null';
-    setSidebarOpen(true);
+    if (phone()) setSidebarOpen(true);
   };
   const [chats, setChats] = useState<ChatItem[] | null>(null);
   // Predicted merge conflicts between worktrees, shown as a badge on the chats involved.
