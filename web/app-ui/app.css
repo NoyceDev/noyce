@@ -671,6 +671,8 @@ a.btn { text-decoration: none; cursor: pointer; }
 }
 @container (max-width: 420px) {
   .session-toolbar .st-label { display: none; }
+  /* Share chat is in the chat's menu too. */
+  .session-toolbar .share-open { display: none; }
   .session-toolbar .st-right > .btn, .session-toolbar .st-trust { padding-inline: var(--s2); }
 }
 .st-repo, .st-branch { display: inline-flex; align-items: center; gap: 5px; font-size: var(--t-small); color: var(--text-2); max-width: 180px; }

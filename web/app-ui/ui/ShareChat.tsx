@@ -76,7 +76,7 @@ function GuestRow({ guest, act }: { guest: Guest; act: ReturnType<typeof useGues
   );
 }
 
-function ShareDialog({ source, chat, onClose }: { source: Source; chat: Chat; onClose: () => void }) {
+export function ShareDialog({ source, chat, onClose }: { source: Source; chat: Chat; onClose: () => void }) {
   const api = source.desktop!;
   const [all, load] = useGuests(source, chat.id);
   const act = useGuestAction(api, load);
@@ -158,7 +158,7 @@ export function ShareChat({ source, chat }: { source: Source; chat: Chat }) {
   const [open, setOpen] = useState(false);
   if (!source.desktop) return null;
   return <>
-    <button type="button" className="icon-btn" aria-label="Share chat" title="Share: let somebody else see this chat" onClick={() => setOpen(true)}><Icon name="user" size={16} /></button>
+    <button type="button" className="icon-btn share-open" aria-label="Share chat" title="Share: let somebody else see this chat" onClick={() => setOpen(true)}><Icon name="user" size={16} /></button>
     {open && <ShareDialog source={source} chat={chat} onClose={() => setOpen(false)} />}
   </>;
 }

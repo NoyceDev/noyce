@@ -6,6 +6,7 @@ import { Icon } from './Icon';
 import { useBusy } from './busy';
 import { drafts } from './drafts';
 import { findShortcut } from './FindInChat';
+import { ShareDialog } from './ShareChat';
 import { SnoozeMenu } from './SnoozeMenu';
 import { type PlaceAction, isSnoozed, placeChat } from './chat-place';
 
@@ -34,6 +35,7 @@ export function ChatActions({ chat, source, onChanged, onFind, phoneItems }: {
   const trigger = useRef<HTMLElement>(null);
   const [renaming, setRenaming] = useState(false);
   const [snoozing, setSnoozing] = useState(false);
+  const [sharing, setSharing] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [deleteEverywhere, setDeleteEverywhere] = useState(false);
   const inCopies = useStillInCopies(source, confirming ? [chat.id] : null);
@@ -75,7 +77,7 @@ export function ChatActions({ chat, source, onChanged, onFind, phoneItems }: {
       setRunning(null);
     }
   });
-  return <details className="folder-menu chat-actions" ref={menu}
+  return <><details className="folder-menu chat-actions" ref={menu}
     onToggle={event => {
       const el = event.currentTarget;
       if (!el.open || !el.closest('.sidebar') || window.innerWidth <= 760) return;
@@ -106,6 +108,8 @@ export function ChatActions({ chat, source, onChanged, onFind, phoneItems }: {
         <button type="button" className="btn" onClick={close}>Cancel</button>
       </form> : snoozing ? <SnoozeMenu busy={busy} onSnooze={(until) => void apply('snooze', undefined, until)} onCancel={close} /> : <>
         {onFind && <button type="button" className="menu-item" onClick={() => { close(); onFind(); }}><span className="grow">Find in chat</span><span className="sub small keys">{findShortcut()}</span></button>}
+        {/* The toolbar has a button for it, except where it is too narrow for one more. */}
+        {onFind && source.desktop && <button type="button" className="menu-item" onClick={() => { close(); setSharing(true); }}>Share chat</button>}
         <button type="button" className="menu-item" disabled={busy}
           onClick={() => void apply(chat.pinned ? 'unpin' : 'pin')}>{running === 'pin' || running === 'unpin' ? BUSY_LABEL[running] : chat.pinned ? 'Unpin' : 'Pin'}</button>
         {!chat.archived && (isSnoozed(chat)
@@ -135,7 +139,8 @@ export function ChatActions({ chat, source, onChanged, onFind, phoneItems }: {
         <span className="grow">Also delete agent&apos;s local history</span>
       </label>
     </Confirm>}
-  </details>;
+  </details>
+  {sharing && <ShareDialog source={source} chat={chat} onClose={() => setSharing(false)} />}</>;
 }
 
 /** What deleting removes, said plainly for the kind of chat it is. */

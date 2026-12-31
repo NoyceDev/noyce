@@ -216,3 +216,18 @@ test('the guest page says what is wrong with a link, and fits a phone', async ({
   }
   await context.close();
 });
+
+test('in a narrow window Share chat is in the menu of the chat', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openChat(page);
+  await expect(page.getByRole('button', { name: 'Share chat' })).toHaveCount(0);
+  const menu = page.locator('.titlebar summary[title="Chat actions"]');
+  await menu.click();
+  await page.getByRole('button', { name: 'Share chat' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Share this chat' });
+  await dialog.getByRole('button', { name: 'Make a link' }).click();
+  await expect(dialog.getByLabel('Send this link to one person. It works once.')).toHaveValue(/\/join#/);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(menu).toBeFocused();
+});
