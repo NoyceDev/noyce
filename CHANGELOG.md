@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.7.1 - 2027-01-01
 
 ### Improvements
 
