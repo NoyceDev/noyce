@@ -1,4 +1,4 @@
-<!-- 翻译自 2026-12-31 的 README.md(v2.6.2)。英文 README 是准确来源。 -->
+<!-- 翻译自 2026-12-31 的 README.md(v2.7.0)。英文 README 是准确来源。 -->
 
 <h1 align="center"><img src="media/logo.svg" alt="Noyce logo" width="56" align="absmiddle"> Noyce</h1>
 
@@ -51,7 +51,7 @@ Noyce 会留意各个智能体的额度。Claude Code 快用完时,按一下就�
 
 ## 下载
 
-最后核实:2026-12-31 (v2.6.2)
+最后核实:2026-12-31 (v2.7.0)
 
 | 平台 | 获取 Noyce |
 | :--- | :--- |

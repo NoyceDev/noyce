@@ -1,6 +1,6 @@
 # Everything Noyce does
 
-Last verified: 2026-12-31 (main after v2.6.2)
+Last verified: 2026-12-31 (v2.7.0)
 
 The whole list, with clips. Every clip is the real app running on made-up demo data. For the short version, see the [README](../README.md); for guides, see [noyce.dev/docs](https://noyce.dev/docs).
 

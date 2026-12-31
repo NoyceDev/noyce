@@ -1,4 +1,4 @@
-<!-- README.md を 2026-12-31 (v2.6.2) に翻訳しました。正式な内容は英語版 README です。 -->
+<!-- README.md を 2026-12-31 (v2.7.0) に翻訳しました。正式な内容は英語版 README です。 -->
 
 <h1 align="center"><img src="media/logo.svg" alt="Noyce logo" width="56" align="absmiddle"> Noyce</h1>
 
@@ -51,7 +51,7 @@ Noyce はエージェントの上限を見守ります。Claude Code の残り�
 
 ## ダウンロード
 
-最終確認: 2026-12-31 (v2.6.2)
+最終確認: 2026-12-31 (v2.7.0)
 
 | プラットフォーム | Noyce を入手 |
 | :--- | :--- |

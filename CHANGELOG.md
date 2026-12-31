@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.7.0 - 2026-12-31
 
 ### New
 
@@ -8,7 +8,6 @@
 - Read what a background task prints while it runs, in a pane beside the chat or from the Running page. This works for Claude Code, Codex and Antigravity tasks on this computer.
 - A scheduled task can work in a folder that is no Git project, such as the Desktop. It works in the folder itself, and the form says so.
 - Tasks shows the description of an issue formatted, whole up to 10,000 characters, and says where a longer one was cut.
-
 - Choose whether Jake writes to you each time checks fail. Off, he tells you in his good morning, and still answers when you ask.
 - Choose what is in Jake's good morning: finished work, failing checks, automations, merge conflicts, reviews and questions, mail, tickets and your day.
 - Jake's good morning says how your scheduled tasks and bots went, which did not start or wait for you, and which run today. Ask him about any run and he reads its whole result.
@@ -40,6 +39,10 @@
 - The chat of a scheduled task or a bot shows what that run may do, not the level of the project.
 - A command that Antigravity may only run with your permission says that it waits for you, and a Codex command shows its end at once.
 - Removing a worktree no longer makes Git forget the worktrees of WSL or Windows in the same project, and stopping a clone ends everything it had started.
+
+### Installers
+
+The Windows installers are not Authenticode-signed and may show a Microsoft Defender SmartScreen warning.
 
 ## 2.6.2 - 2026-12-30
 

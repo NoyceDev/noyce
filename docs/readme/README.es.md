@@ -1,4 +1,4 @@
-<!-- Traducido de README.md el 2026-12-31 (v2.6.2). La fuente de referencia es el README en inglés. -->
+<!-- Traducido de README.md el 2026-12-31 (v2.7.0). La fuente de referencia es el README en inglés. -->
 
 <h1 align="center"><img src="media/logo.svg" alt="Noyce logo" width="56" align="absmiddle"> Noyce</h1>
 
@@ -51,7 +51,7 @@ Noyce vigila los límites de tus agentes. Cuando a Claude Code le queda poco, un
 
 ## Descarga
 
-Última verificación: 2026-12-31 (v2.6.2)
+Última verificación: 2026-12-31 (v2.7.0)
 
 | Plataforma | Obtener Noyce |
 | :--- | :--- |
