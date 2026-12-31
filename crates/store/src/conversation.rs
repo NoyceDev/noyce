@@ -940,6 +940,7 @@ impl Database {
         crate::ledger::delete(&tx, &root)?;
         crate::turn_files::orphan(&tx, &root)?;
         crate::chat_cut::delete(&tx, &root)?;
+        crate::guest::delete_chat(&tx, &root)?;
         tx.execute(
             "DELETE FROM conversation_native_alias WHERE conversation_id=?1",
             [&root],

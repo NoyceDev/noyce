@@ -81,6 +81,7 @@ mod git_actions;
 mod git_exclude;
 mod github_bot;
 mod go_back;
+pub mod guest_link;
 mod handoff_brief;
 pub mod handoff_eval;
 pub mod hibernation;

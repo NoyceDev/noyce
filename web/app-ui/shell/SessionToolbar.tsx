@@ -6,6 +6,7 @@ import { keyLabel, keysOf, useOverrides } from '../ui/shortcuts';
 import { ProjectTrustBadge } from '../ui/ProjectTrust';
 import { JiraPicker } from './JiraPicker';
 import { ExportChatMenu } from '../ui/ExportChat';
+import { ShareChat } from '../ui/ShareChat';
 import { jiraLink, type JiraSessionLink } from '../ui/jira';
 
 export function SessionToolbar({
@@ -164,6 +165,7 @@ export function SessionToolbar({
           </button>
         )}
 
+        <ShareChat source={source} chat={chat} />
         <ExportChatMenu source={source} chat={chat} onToast={onToast} />
         {renderTrailing ? renderTrailing({ openJiraPicker: () => setJiraPickerOpen(true) }) : trailing}
       </div>

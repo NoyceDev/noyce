@@ -78,6 +78,9 @@ async fn a_signed_in_device_without_the_key_gets_nothing_of_jake_by_any_command(
         "settings", "clear", "react",
     ];
     assert!(ops.len() > 60 && known.iter().all(|it| ops.contains(it)));
+    // A sealed request that names no key ends every session of its device, for the whole program:
+    // this device is this test's own.
+    const KEYLESS: &str = "phone without the key";
     let state = json!({"type": "jake", "op": "state"});
     let before = here(&db, state.clone()).await["settings"].clone();
     let asked = async {
@@ -91,7 +94,7 @@ async fn a_signed_in_device_without_the_key_gets_nothing_of_jake_by_any_command(
                 "written": "2026-12-26T00:00:00Z", "settings": {"on_phone": true, "enabled": true},
             });
             // As `remote.rs` hands it on, and as every other request is answered.
-            let first = sealed::command(&db, request.clone(), "phone").await;
+            let first = sealed::command(&db, request.clone(), KEYLESS).await;
             let second = dispatch_with_origin(&db, request, CommandOrigin::Remote).await;
             // These two are how a device asks sealed. Unsealed they hold nothing of him either.
             if matches!(op, "open" | "sealed") {

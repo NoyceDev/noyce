@@ -106,9 +106,11 @@ pub(super) async fn all(db: &Db) -> Vec<AutomationRun> {
     runs::load(&*db.lock().await).unwrap()
 }
 
-/// Waits until the folder of the newest run is ready for its agent.
+/// Waits until the folder of the newest run is ready for its agent. Folders are made one at a time,
+/// so with all tests running this one stands in line behind those of others.
 pub(super) async fn queued(db: &Db) -> AutomationRun {
-    for _ in 0..500 {
+    let began = std::time::Instant::now();
+    while began.elapsed() < std::time::Duration::from_secs(90) {
         // The step is saved a moment after the tick that started it.
         if let Some(run) = all(db).await.pop()
             && run.status != RunStatus::AwaitingApproval

@@ -1823,6 +1823,7 @@ async fn cmd_daemon(
             tracing::warn!("Saved remote connection could not be restored");
         }
     });
+    tokio::spawn(noyce_daemon::guest_link::restore(orchestrator.db()));
     let _cloud_sync_handle =
         noyce_daemon::sync::spawn_cloud_sync(orchestrator.db(), remote.clone());
     let _update_handle = noyce_daemon::update::spawn(orchestrator.db());

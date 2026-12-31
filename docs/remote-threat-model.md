@@ -67,6 +67,21 @@ What this does not protect against, in plain words:
 - **Somebody who is only signed in** (a stolen password) reads nothing and changes nothing of Jake's: not his conversation, memory or lists, and not his words in a notification. They can start over, which removes Jake from the account and nothing from the computers, delete the account, and list waiting devices until the account's 32 places are full, which keeps new devices out for a quarter of an hour at a time. They can also answer in a computer's place towards a phone or browser, because the account tells those where to connect and they do not check who answers there. A device that has Jake's key asks such a stand-in nothing about him and hands it no key for his words. A device without his key cannot tell it from a computer he is not on, so what a person types to him there goes to whoever answers; and every device hands it its key for the notifications of chats (see [Notifications](#notifications)).
 - **Names of items** are made with a key that does not change, so a removed device still sees which item changes and when, never what is in it.
 
+## Guests
+
+Status: covered by automated tests against the real relay, not by an independent review.
+
+A guest is somebody the owner lets see chosen chats. They have no account, and the account service learns nothing about them.
+
+- **A smaller surface, not a filtered one.** A guest's connection never reaches the Remote dispatcher. `guest_link.rs` answers a closed list of requests (`guest::Ask`) and picks each field it sends. Tool input and output, file contents, folders of attached files, approvals and settings are not among them. What people and agents wrote in the chat is shown as it is, so a secret pasted into a message is visible; the owner decides which chat to share.
+- **The link is a secret in an address.** This is the one exception to "no secrets in URLs". The room, the computer's public key and a one-time secret stand behind the `#`, which browsers do not send, and the page removes the secret from the address before it connects. The computer stores a hash of the secret. Whoever uses the link first uses it up.
+- **A stolen link.** Whoever opens it still waits for the owner, who sees a name the person typed and a six-digit code derived from the encrypted channel. The code protects the owner only if they compare it over a way they already trust. If somebody else was first, the invited person is told that the link is used. Whoever holds a link can also keep its room at the relay busy, so that the guest gets no answer; a new link ends that.
+- **A dishonest relay** cannot read or change frames, and cannot stand in for the computer, whose public key is in the link. It can refuse to deliver them.
+- **A dishonest website** could serve a page that keeps what it shows. As with the hosted Remote console, the guest trusts noyce.dev for the code of the page.
+- **Suggestions are untrusted text.** Characters that are invisible or reorder text are refused, the owner sees the whole text, and nothing is sent without their click. The owner is the only check: a harmful message they accept does what any message of theirs would.
+- **Ending access** is checked against the database before and after the work for each request, and closes the connection. What a guest already read, or copied, stays with them.
+- **Load.** 8 guests, 6 requests at once and 64 KiB a frame for each, 20 waiting suggestions of 8,000 characters.
+
 ## A lost device
 
 Settings has one step for a device that was lost or stolen: Remove a device everywhere. Any signed-in device can take it, without Jake's key and without a computer being on.

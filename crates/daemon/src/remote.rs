@@ -52,7 +52,7 @@ pub(crate) fn set_manifest_relay_url(url: Option<String>) {
 
 /// Resolves the Remote relay URL: `NOYCE_REMOTE_RELAY_URL` override, else the most
 /// recent value from a verified update manifest, else the bundled branding default.
-fn default_relay_url() -> String {
+pub(crate) fn default_relay_url() -> String {
     if let Ok(value) = noyce_core::env::var("REMOTE_RELAY_URL") {
         return value;
     }
@@ -589,10 +589,10 @@ fn drop_retired_relay(path: &std::path::Path, record: DeviceTrust) -> Option<Dev
 
 /// What a relay tells the desktop when its phone is gone, and what the desktop answers once it has
 /// let go of it. Until then the relay passes nothing of the desktop's on to the next phone.
-const PHONE_LEFT: &str = "left";
+pub(crate) const PHONE_LEFT: &str = "left";
 
 /// `stays` says this desktop understands [`PHONE_LEFT`], so the relay need not disconnect it.
-fn desktop_url(relay: &str, room: &str) -> String {
+pub(crate) fn desktop_url(relay: &str, room: &str) -> String {
     format!(
         "{}/{room}?role=desktop&stays=1",
         relay.trim_end_matches('/')
@@ -976,7 +976,7 @@ fn assemble_upload_chunk(buffer: &mut String, part: &Value) -> Result<Option<Val
     Ok(Some(value))
 }
 
-fn chunk_response(value: &Value) -> Result<Vec<Value>, serde_json::Error> {
+pub(crate) fn chunk_response(value: &Value) -> Result<Vec<Value>, serde_json::Error> {
     let encoded = serde_json::to_string(value)?;
     let mut parts = Vec::new();
     let mut start = 0;

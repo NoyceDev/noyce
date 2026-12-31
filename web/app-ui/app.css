@@ -434,6 +434,43 @@ a.btn { text-decoration: none; cursor: pointer; }
 .confirm h2 { margin: 0; font-size: calc(17px * var(--text-scale, 1)); font-weight: 600; }
 .confirm p { margin: 0; color: var(--muted); line-height: 1.5; }
 .confirm-actions { display: flex; justify-content: flex-end; gap: var(--s2); margin-top: var(--s2); flex-wrap: wrap; }
+.share-chat { max-width: 520px; }
+.share-choice { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3); }
+.share-link { display: grid; gap: var(--s2); color: var(--muted); font-size: var(--t-small); }
+.share-link-box { display: flex; align-items: center; gap: var(--s1); }
+.share-link-box input { flex: 1; min-width: 0; height: var(--h-md); padding: 0 var(--s3); border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--raised); color: var(--text); font: inherit; text-overflow: ellipsis; }
+.guest-list { list-style: none; margin: 0; padding: var(--s2) 0 0; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: var(--s2); }
+.guest-row { display: flex; align-items: center; gap: var(--s2); min-height: var(--control-height); }
+.guest-row > .grow { min-width: 0; display: flex; flex-direction: column; }
+.guest-ask { display: flex; flex-direction: column; gap: var(--s2); }
+.guest-ask p { margin: 0; color: var(--text-2); overflow-wrap: anywhere; }
+.guest-code { font-variant-numeric: tabular-nums; letter-spacing: 0.04em; white-space: nowrap; }
+.guest-ask .guest-text { max-height: 30vh; overflow-y: auto; padding: var(--s2) var(--s3); border-radius: var(--r-sm); background: var(--raised); color: var(--text); white-space: pre-wrap; }
+.guest-actions { display: flex; justify-content: flex-end; gap: var(--s2); }
+.guest-bar { display: flex; flex-direction: column; gap: var(--s3); padding: var(--s3); border: 1px solid var(--line-strong); border-radius: var(--r-md, var(--r-sm)); background: var(--panel); }
+.join-page { display: flex; flex-direction: column; }
+.join-page > .screen { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.join-page > .signin-screen p { max-width: 46ch; margin: 0 auto; }
+.signin-screen > [role='status'] { display: grid; gap: var(--s3); }
+.join-form { display: grid; gap: var(--s2); width: min(100%, 320px); margin-top: var(--s3); text-align: left; }
+.join-form label { color: var(--muted); font-size: var(--t-small); }
+.join-form input { height: var(--control-height); padding: 0 var(--s3); border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--raised); color: var(--text); font: inherit; }
+.join-form .btn { justify-content: center; }
+.join-code { font-size: calc(40px * var(--text-scale, 1)); font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: 0.06em; }
+.join-inside { padding: 0; }
+.join-head { display: flex; align-items: center; gap: var(--s3); padding: var(--s3) var(--s4); border-bottom: 1px solid var(--line); }
+.join-head > .grow { min-width: 0; display: flex; flex-direction: column; }
+.join-tabs { display: flex; gap: var(--s2); padding: var(--s2) var(--s4); overflow-x: auto; border-bottom: 1px solid var(--line); }
+.join-tabs .btn { flex: none; max-width: 240px; }
+.join-tabs .btn[aria-current] { background: var(--selected); }
+.join-chat { flex: 1; min-height: 0; border: 0; border-radius: 0; }
+.join-column { display: flex; flex-direction: column; gap: var(--s4); width: min(100%, 760px); margin: 0 auto; }
+.join-column > * { margin: 0; min-width: 0; }
+.join-earlier { align-self: center; }
+.join-suggest { width: min(100%, 760px); margin: 0 auto; }
+.join-suggest .composer { display: flex; align-items: flex-end; gap: var(--s2); padding: var(--s2); }
+.join-suggest textarea { flex: 1; min-width: 0; field-sizing: content; max-height: 30vh; padding: var(--s2); border: 0; background: transparent; color: var(--text); font: inherit; resize: none; }
+.join-foot { display: flex; align-items: center; justify-content: center; gap: 6px; margin: 0; padding: var(--s2) var(--s4) calc(var(--s2) + env(safe-area-inset-bottom)); }
 .confirm-field { display: grid; gap: var(--s2); font-size: calc(13px * var(--text-scale, 1)); color: var(--muted); }
 .confirm-field input { height: var(--h-md); padding: 0 var(--s3); border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--raised); color: var(--text); font: inherit; }
 /* Who stays after a device is removed from Jake: one row for each device, to tick or untick. */
@@ -634,6 +671,8 @@ a.btn { text-decoration: none; cursor: pointer; }
 }
 @container (max-width: 420px) {
   .session-toolbar .st-label { display: none; }
+  /* Share chat is in the chat's menu too. */
+  .session-toolbar .share-open { display: none; }
   .session-toolbar .st-right > .btn, .session-toolbar .st-trust { padding-inline: var(--s2); }
 }
 .st-repo, .st-branch { display: inline-flex; align-items: center; gap: 5px; font-size: var(--t-small); color: var(--text-2); max-width: 180px; }

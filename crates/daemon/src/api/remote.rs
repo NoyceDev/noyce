@@ -341,6 +341,32 @@ pub(super) async fn remote_revoke_handler(
     Ok(Json(json!({"ok": true, "revoked": revoked})))
 }
 
+/// The people the owner lets see chosen chats, and what they suggested. Only here: a guest or a
+/// phone has no way to it.
+pub(super) async fn guests_get_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    axum::extract::Query(asked): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<Value>, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    let chat = asked.get("chat").map(String::as_str);
+    Ok(Json(crate::guest_link::list(&state.db, chat).await))
+}
+
+pub(super) async fn guests_post_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Json(request): Json<Value>,
+) -> Result<axum::response::Response, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    Ok(
+        match crate::guest_link::command(&state.db, &request).await {
+            Ok(said) => Json(said).into_response(),
+            Err(why) => (StatusCode::CONFLICT, Json(json!({ "error": why }))).into_response(),
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
