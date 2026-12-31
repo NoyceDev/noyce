@@ -18,6 +18,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/tasks"
+      updated="2026-12-31"
       published="2026-12-05"
       title="Start Work from GitHub, Linear and Jira Issues"
       answer="Tasks, in the left pane, lists issues from GitHub, Linear and Jira in one page. Choose a source, keep Assigned to me on to see your own work, and select an issue to read it. Start in worktree opens a new chat on its own branch with the issue as the first message; Send gives it to a chat that is already working."
@@ -39,7 +40,7 @@ export default function Page() {
           <li>{"Linear reads every team in your workspace. Search matches titles and keys such as ENG-42."}</li>
           <li>{"Jira reads unresolved issues on your site. Search matches keys and summaries."}</li>
         </ul>
-        <p>{"Assigned to me is on when the page opens; turn it off to see everyone's issues. Show picks Open, Closed or All for GitHub and Linear. Twenty issues show per page, with Previous and Next. Refresh reads the list again. Noyce remembers the source you used last. When a source cannot be reached, the page shows the last list it saw and says so."}</p>
+        <p>{"Assigned to me is on when the page opens; turn it off to see everyone's issues. Show picks Open, Closed or All for GitHub and Linear. Twenty issues show per page, with Previous and Next. A list you have opened shows at once when you come back to it, and is asked for again when it is older than five minutes, while the page stays open, or when you select Refresh. Noyce remembers the source you used last. When a source cannot be reached, the page shows the last list it saw and says so."}</p>
       </section>
       <section>
         <h2>{"What can I do with an issue?"}</h2>

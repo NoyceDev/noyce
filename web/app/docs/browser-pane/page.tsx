@@ -18,6 +18,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/browser-pane"
+      updated="2026-12-31"
       published="2026-12-05"
       title="Browser Pane, Annotate and Preview Ports"
       answer="The Noyce desktop app has a built-in browser pane for previewing your app next to the chat. You and the agent share its tabs: the agent can open pages, read them, take screenshots, and click, type and scroll, always in view and stoppable, but it cannot read your passwords or cookies or type into card or bank fields. Preview ports shows each worktree's dev servers so you can open them in one click."
@@ -40,7 +41,8 @@ export default function Page() {
           <li>{"Tools menu: Find in page (Ctrl+F), Zoom in, Zoom out, Reset zoom, Print, Developer tools (F12), History, Downloads, Show bookmarks bar, Clear browsing data and Open in system browser."}</li>
           <li>{"Clear browsing data removes history, cookies and site data, or cached files for the Last hour, Last 24 hours, Last 7 days or All time. It touches only the Noyce browser. Copies of your chats that Noyce kept before an update may still hold older history; delete them in Settings > About."}</li>
         </ul>
-        <p>{"All workspaces share one browser profile, so a site you sign in to in one chat is signed in for the others."}</p>
+        <p>{"A page stays open while you look at another chat or another part of Noyce: when you come back it is where you left it, with its sign-in, its scroll position and what you typed. It loads again only when you reload it. Noyce keeps up to eight such pages; after that the one you left longest ago is closed and loads again when you return. Closing a tab closes its page."}</p>
+        <p>{"All chats of a Noyce profile share one browser, so a site you sign in to in one chat is signed in for the others. Another profile has a browser of its own."}</p>
       </section>
       <section>
         <h2>{"Can agents click and type in the browser?"}</h2>

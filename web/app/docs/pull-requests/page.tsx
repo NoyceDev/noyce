@@ -18,6 +18,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/pull-requests"
+      updated="2026-12-31"
       published="2026-12-05"
       title="Open and Review Pull Requests from Noyce"
       answer="You can open a pull request for a chat's branch without leaving Noyce, read its review threads, checks and diff in a pull request tab, reply, resolve and review, and send threads or failing checks back to the agent. The Pull request row in the chat's Overview opens the tab, and the Git pane has the same controls. GitHub, GitLab and Bitbucket Cloud are supported."
@@ -50,7 +51,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"How do I see the pull requests of all my projects?"}</h2>
-        <p>{"Select Pull requests in the left pane. It lists the open ones of every project on GitHub, GitLab and Bitbucket Cloud, with checks, reviews, conflicts and age. All, Yours, Your review and From chats choose whose, and you can search or filter by project and state."}</p>
+        <p>{"Select Pull requests in the left pane. It lists the open ones of every project on GitHub, GitLab and Bitbucket Cloud, with checks, reviews, conflicts and age. All, Yours, Your review and From chats choose whose, and you can search or filter by project and state. The list you saw last shows at once when you come back, and is read again behind it."}</p>
         <ul>
           <li>{"Open chat goes to the chat or worker it came from, and Open tab opens the pull request tab there. The title opens the web page."}</li>
           <li>{"Start a chat opens New chat in the project with a first message about the pull request, which you can change before you send it."}</li>
