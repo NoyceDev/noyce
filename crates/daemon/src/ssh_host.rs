@@ -501,8 +501,8 @@ const REMOVE_WORKTREE_SCRIPT: &str = r#"case $2 in */.noyce/worktrees/checkouts/
 cd "$1" 2>/dev/null || exit 97
 git worktree remove --force "$2" >/dev/null 2>&1
 if [ -e "$2" ]; then rm -rf "$2" || exit 1; fi
+git worktree remove --force "$2" >/dev/null 2>&1
 rmdir "$(dirname "$2")" 2>/dev/null
-git worktree prune
 git branch "$3" "$4" >/dev/null 2>&1
 exit 0"#;
 
@@ -1822,6 +1822,13 @@ mod tests {
         assert!(git(&wt, &["ls-tree", "--name-only", &tree]).contains("b.txt"));
         assert_eq!(git(&wt, &["status", "--porcelain"]), "?? b.txt");
 
+        // The worktree of another system in the same repository: its folder is not found here.
+        let theirs = dir.path().join("theirs");
+        let theirs_s = theirs.to_string_lossy();
+        git(&repo, &["worktree", "add", "-q", "-b", "theirs", &theirs_s]);
+        let entry = repo.join(".git/worktrees/theirs");
+        std::fs::write(entry.join("gitdir"), "D:/theirs/.git\n").expect("their path");
+
         // A folder outside the Noyce checkouts is never removed.
         let outside = script(
             REMOVE_WORKTREE_SCRIPT,
@@ -1837,6 +1844,7 @@ mod tests {
         );
         assert_eq!(out.status.code(), Some(0), "{out:?}");
         assert!(!wt.exists());
+        assert!(entry.exists(), "only this one is forgotten");
         assert!(!git(&repo, &["branch", "--list"]).contains("noyce/ssh-1"));
         assert!(git(&repo, &["branch", "--list"]).contains("main"));
     }
