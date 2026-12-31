@@ -636,14 +636,14 @@ async fn discover_provider(host: &Host, agent: &str, name: &str) -> ProviderCata
     }
     result.status = "unknown".into();
     result.message = "This CLI version did not expose a usable account/model catalog. Open the CLI to sign in or update it, then refresh.".into();
-    let Ok(cwd) = tempfile::tempdir() else {
+    let Ok(cwd) = crate::commit_writer::quiet_folder() else {
         return result;
     };
     let discovery = async {
         match agent {
             "codex" => {
                 let (signed_in, _) =
-                    command_output(host, "codex", &["login", "status"], cwd.path()).await?;
+                    command_output(host, "codex", &["login", "status"], &cwd).await?;
                 if !signed_in {
                     result.can_start = Some(false);
                     result.message = format!(
@@ -661,7 +661,7 @@ async fn discover_provider(host: &Host, agent: &str, name: &str) -> ProviderCata
                             "-c",
                             "cat \"${CODEX_HOME:-$HOME/.codex}/models_cache.json\"",
                         ],
-                        cwd.path(),
+                        &cwd,
                     )
                     .await?
                     else {
@@ -693,7 +693,7 @@ async fn discover_provider(host: &Host, agent: &str, name: &str) -> ProviderCata
             }
             "claude" => {
                 let (success, bytes) =
-                    command_output(host, "claude", &["auth", "status"], cwd.path()).await?;
+                    command_output(host, "claude", &["auth", "status"], &cwd).await?;
                 let auth: Value = serde_json::from_slice(&bytes).ok()?;
                 if auth.get("loggedIn").and_then(Value::as_bool) == Some(false) {
                     result.status = "signed_out".into();
@@ -703,7 +703,7 @@ async fn discover_provider(host: &Host, agent: &str, name: &str) -> ProviderCata
                 if !success || auth.get("loggedIn").and_then(Value::as_bool) != Some(true) {
                     return None;
                 }
-                result.models = claude_models(host, cwd.path()).await?;
+                result.models = claude_models(host, &cwd).await?;
                 result.status = "authenticated".into();
                 result.message="Signed in to Claude Code. Models and aliases come from its native model selector.".into();
             }
@@ -711,7 +711,7 @@ async fn discover_provider(host: &Host, agent: &str, name: &str) -> ProviderCata
                 result.message = "OpenCode uses the model set in its own settings. Noyce cannot check its sign-in; if it asks you to connect a provider, run opencode auth login.".into();
             }
             _ => {
-                let mut listed = command_said(host, "agy", &["models"], cwd.path()).await;
+                let mut listed = command_said(host, "agy", &["models"], &cwd).await;
                 // The Windows Antigravity CLI started from WSL finds its sign-in only from a
                 // Windows folder, and otherwise says to sign in even when it is signed in.
                 let wsl = !matches!(host, Host::Ssh(_)) && inside_wsl();

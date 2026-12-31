@@ -245,9 +245,9 @@ async fn probe(
     deadline: Duration,
 ) -> Result<Vec<QuotaSnapshot>, String> {
     tokio::time::timeout(deadline, async {
-        let cwd = tempfile::tempdir()
+        let cwd = crate::commit_writer::quiet_folder()
             .map_err(|_| "Cannot create isolated Antigravity probe workspace")?;
-        let version = output(command(), &["--version"], cwd.path()).await?;
+        let version = output(command(), &["--version"], &cwd).await?;
         let version = String::from_utf8_lossy(&version);
         if !at_least(&version, (1, 5, 7)) {
             return Err("Antigravity usage fallback requires agy >= 1.5.7");
@@ -258,7 +258,7 @@ async fn probe(
             None => Vec::new(),
         };
         args.extend(["--output-format", "text", "-p=/usage"]);
-        let bytes = output(command(), &args, cwd.path()).await?;
+        let bytes = output(command(), &args, &cwd).await?;
         let text =
             std::str::from_utf8(&bytes).map_err(|_| "Antigravity usage is not valid UTF-8")?;
         let rows = noyce_adapters::antigravity::parse_cli_usage(text, chrono::Utc::now());
@@ -361,6 +361,13 @@ mod tests {
                 .nth(1)
                 .expect("usage call")
                 .ends_with("|--output-format|text|-p=/usage")
+        );
+        // In one folder that stays, never a new temp folder for each reading.
+        let folder = std::fs::read_to_string(dir.path().join("calls.txt.folder")).expect("folder");
+        let quiet = noyce_ingest::agent_writer_folder();
+        assert_eq!(
+            std::path::PathBuf::from(folder),
+            quiet.canonicalize().expect("kept")
         );
         // One that can name its log writes every reading to the same file, which also says who is
         // signed in: a reading a minute left a log of up to 0.5 MB each.

@@ -654,6 +654,15 @@ fn stamp_run(prompt: &str, run_line: &str) -> String {
     }
 }
 
+/// The fixed, empty folder agents run in when Noyce asks them something of its own: no project files
+/// or instructions, and ingest skips it. A temp folder for each question stayed behind on Windows
+/// when a helper the agent had started there ended after it.
+pub(crate) fn quiet_folder() -> std::io::Result<std::path::PathBuf> {
+    let folder = noyce_ingest::agent_writer_folder();
+    std::fs::create_dir_all(&folder)?;
+    Ok(folder)
+}
+
 /// Runs one writer in Noyce's writer folder, or as a copy of `chat` in that chat's folder.
 pub(crate) async fn run_writer(
     writer: Writer,
@@ -668,15 +677,15 @@ pub(crate) async fn run_writer(
     let prompt = &stamp_run(prompt, &run_line);
     // One fixed, empty folder in Noyce's data folder, so the agent reads no project files or
     // instructions, repeated runs leave nothing new behind, and ingest knows to skip it.
-    let folder = noyce_ingest::agent_writer_folder();
-    let answer = std::fs::create_dir_all(&folder)
-        .and_then(|()| {
+    let answer = quiet_folder()
+        .and_then(|folder| {
             tempfile::Builder::new()
                 .prefix("answer-")
                 .suffix(".txt")
-                .tempfile_in(&folder)
+                .tempfile_in(folder)
         })
         .map_err(|error| format!("Noyce could not prepare its scratch folder ({error})"))?;
+    let folder = noyce_ingest::agent_writer_folder();
     let answer_file = answer.path().to_path_buf();
     let args = match chat {
         Some(chat) => writer

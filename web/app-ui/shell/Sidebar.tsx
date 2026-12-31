@@ -298,9 +298,12 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, phone = false,
     return () => { window.removeEventListener('pointerdown', close); window.removeEventListener('keydown', close); };
   }, [filterOpen]);
   // Closed too: the list fades out as it is, and Settings below it stays where it was.
+  // Every chat with a dot, read again as time passes: a dot goes out with no news from the source.
+  const dotted = useTicking(() => groups.flatMap((g) => g.chats.filter((c) => dotState(c) !== 'none').map((c) => c.id)).join('\n'));
+  const withDot = new Set(dotted.split('\n'));
   const active = phone || archivedChats || snoozedChats ? [] : groups
     .flatMap((group) => group.chats)
-    .filter((chat) => chat.state === 'waiting' || chat.state === 'running')
+    .filter((chat) => withDot.has(chat.id))
     .sort((a, b) => Number(b.state === 'waiting') - Number(a.state === 'waiting') || byPlace(a, b));
   const activeIds = new Set(active.map(c => c.id));
   const listed = groups.filter((g, i) => i < projectLimit || g.chats.some((c) => c.pinned));

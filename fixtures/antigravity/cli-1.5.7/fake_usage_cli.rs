@@ -3,6 +3,8 @@ use std::io::Write as _;
 fn main() -> std::io::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if let Ok(path) = std::env::var("NOYCE_FAKE_USAGE_MARKER") {
+        let folder = std::env::current_dir()?.canonicalize()?;
+        std::fs::write(format!("{path}.folder"), folder.to_string_lossy().as_bytes())?;
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
