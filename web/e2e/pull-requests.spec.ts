@@ -73,6 +73,42 @@ test('one list for every host, with filters, and a missing sign-in beside it', a
   await expect(page.getByRole('dialog').getByRole('heading', { name: 'Bitbucket' }).first()).toBeVisible();
 });
 
+test('what is missing can be closed: it stays closed, and something new still shows', async ({ page, openApp }) => {
+  let json = reply({ pull_requests: [row(1)], hosts: [host({ unseen: ['acme/secret'] })], without: ['notes'] });
+  await answer(page, () => json);
+  await openApp();
+  await open(page);
+  const missing = page.getByRole('list', { name: 'Not shown' });
+  await expect(missing.getByRole('listitem')).toHaveCount(2);
+  await page.getByRole('button', { name: 'Close these notices' }).click();
+  await expect(missing).toHaveCount(0);
+  // One more folder without an address is no news.
+  json = reply({ pull_requests: [row(1)], hosts: [host({ unseen: ['acme/secret'] })], without: ['notes', 'more'] });
+  await page.reload();
+  await expect(page.locator('.pulls-list > li')).toHaveCount(1);
+  await expect(missing).toHaveCount(0);
+  const refresh = page.getByRole('button', { name: 'Refresh pull requests' });
+  const lost = { error: { code: 'sign_in', message: 'Noyce is not signed in to GitHub.' } };
+  json = reply({ pull_requests: [row(1)], hosts: [host({ unseen: ['acme/secret'], ...lost })], without: ['notes'] });
+  await refresh.click();
+  await expect(missing.getByRole('listitem')).toHaveText([/not signed in to GitHub/]);
+  // Closed, solved and back again: that is new.
+  await page.getByRole('button', { name: 'Close these notices' }).click();
+  await expect(missing).toHaveCount(0);
+  json = reply({ pull_requests: [row(1)] });
+  await refresh.click();
+  await expect(page.getByText('The next read is possible')).toBeVisible();
+  json = reply({ pull_requests: [row(1)], hosts: [host(lost)] });
+  await refresh.click();
+  await expect(missing.getByRole('listitem')).toHaveText([/not signed in to GitHub/]);
+  // Without a pull request to show, the lines are the page.
+  json = reply({ hosts: [host({ read_at: null, ...lost })] });
+  await refresh.click();
+  await expect(page.locator('.pulls-list > li')).toHaveCount(0);
+  await expect(missing).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Close these notices' })).toHaveCount(0);
+});
+
 test('Start a chat opens New chat in the project with the first message, on its own worktree', async ({ page, openApp }) => {
   await answer(page, () => FULL);
   await openApp();

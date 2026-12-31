@@ -6,6 +6,7 @@
 
 - `noyce update` has a Noyce that is running start again as the new version by itself, and agents that work go on. Update now does the same for npm and Homebrew. The update from 2.7.0 is still done the old way, so restart Noyce yourself once after it.
 - Every switch in Settings shows what you pressed at once.
+- Close the lines above Pull requests that say what is not shown. They stay closed, and something new still shows.
 
 ### Fixes
 

@@ -151,7 +151,8 @@ export function problems(page: PullRequestPage): Problem[] {
     if (host.error) {
       const signIn = host.error.code === 'sign_in' || host.error.code === 'refused';
       out.push({
-        key: `${host.id}:error`,
+        // Another trouble with the same host is another line, also when this one was closed.
+        key: `${host.id}:error:${host.error.code}`,
         text: `${host.name}${who}: ${host.error.message}${host.read_at && !signIn ? ' What was read last is still shown.' : ''}`,
         ...(signIn ? { settings } : {}),
       });
@@ -175,3 +176,17 @@ export function problems(page: PullRequestPage): Problem[] {
   }
   return out;
 }
+
+const CLOSED = 'noyce-pulls-closed';
+
+/** The lines the person closed on this device, by key. */
+export function closedProblems(): string[] {
+  try { const kept: unknown = JSON.parse(localStorage.getItem(CLOSED) || '[]'); return Array.isArray(kept) ? kept.filter((it) => typeof it === 'string') : []; } catch { return []; }
+}
+
+export function keepClosed(keys: readonly string[]): void {
+  try { localStorage.setItem(CLOSED, JSON.stringify(keys)); } catch { /* They show again next time. */ }
+}
+
+/** What stays closed after a whole read: a line that went away shows again when it comes back. */
+export const stillClosed = (closed: readonly string[], now: readonly Problem[]): string[] => closed.filter((key) => now.some((it) => it.key === key));
