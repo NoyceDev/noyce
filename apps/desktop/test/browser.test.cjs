@@ -158,6 +158,18 @@ test('annotation notes from the page are bounded, typed and lose script bodies',
   });
 });
 
+test('a page takes the round corners of the panel around it, and square ones when it says none', async () => {
+  assert.equal(clampBrowserBounds({ x: 0, y: 0, width: 400, height: 400, radius: 15.4 }).radius, 15);
+  assert.equal(clampBrowserBounds({ x: 0, y: 0, width: 400, height: 400, radius: 900 }).radius, 64);
+  assert.equal('radius' in clampBrowserBounds({ x: 0, y: 0, width: 400, height: 400, radius: 'wide' }), false);
+  const { controller, view } = fakePage();
+  const corners = [];
+  view.setBorderRadius = (radius) => corners.push(radius);
+  await controller.open('repo', 'http://localhost:3000', { x: 0, y: 0, width: 400, height: 400, radius: 15 });
+  controller.setBounds({ x: 0, y: 0, width: 400, height: 400 });
+  assert.deepEqual(corners, [15, 0]);
+});
+
 function fakePage(hooks) {
   const handlers = {};
   const calls = [];
@@ -178,7 +190,7 @@ function fakePage(hooks) {
     } },
   } };
   const controller = new EmbeddedBrowserController({ contentView: { addChildView() {}, removeChildView() {} } }, () => view, hooks);
-  return { controller, handlers, calls };
+  return { controller, handlers, calls, view };
 }
 const box = { x: 0, y: 0, width: 400, height: 400 };
 

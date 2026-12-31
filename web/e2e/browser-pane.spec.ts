@@ -328,6 +328,40 @@ test('an agent keeps its browser while the person is somewhere else, and the cha
   expect(await seen()).not.toContain('close');
 });
 
+test('a page stays open while the person is in another chat or on another page, and closes with its tab', async ({ page, openApp }) => {
+  await prepareBrowser(page);
+  await page.addInitScript(() => {
+    const seen: string[] = [];
+    const bridge = (window as unknown as { noyceDesktop: { browser: Record<string, (...args: never[]) => Promise<unknown>> } }).noyceDesktop.browser;
+    for (const name of ['open', 'navigate', 'close'] as const) {
+      const real = bridge[name];
+      bridge[name] = async (...args) => { seen.push(name); return real(...args); };
+    }
+    Object.assign(window, { __browserSeen: seen });
+  });
+  const seen = () => page.evaluate(() => (window as unknown as { __browserSeen: string[] }).__browserSeen.join(' '));
+  const address = page.getByRole('region', { name: 'Browser preview' }).getByRole('textbox', { name: 'Address or search' });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const chatUrl = page.url();
+  await browserRow(page).click();
+  await expect(address).toHaveValue('http://localhost:3021/');
+  await expect.poll(() => browserShown(page)).toBe(true);
+
+  // Longer away than any short hand-over between two views of one chat.
+  await page.evaluate(() => { window.location.hash = '#/insights'; });
+  await expect(page.getByRole('heading', { name: 'Insights' })).toBeVisible();
+  await expect.poll(() => browserShown(page)).toBe(false);
+  await page.waitForTimeout(3500);
+  await page.evaluate((url) => { window.location.href = url; }, chatUrl);
+  await expect(address).toHaveValue('http://localhost:3021/');
+  await expect.poll(() => browserShown(page)).toBe(true);
+  expect(await seen()).toBe('open');
+
+  await page.getByRole('region', { name: 'Browser preview' }).getByRole('button', { name: /^Close tab/ }).first().click();
+  await expect.poll(seen).toBe('open close');
+});
+
 test('a minimized window still takes what an agent asks of the browser', async ({ page, openApp, daemon }) => {
   await prepareBrowser(page);
   await openApp();
