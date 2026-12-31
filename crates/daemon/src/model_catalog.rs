@@ -325,9 +325,10 @@ enum Host {
     Ssh(crate::ssh::SshTarget),
 }
 
+// The template is spelled out: on a Mac `mktemp -d` alone does not look at TMPDIR.
 fn ssh_metadata_script() -> String {
     format!(
-        "{}\np=$(noyce_find \"$1\") || exit 127\nshift\nPATH=\"${{p%/*}}:$PATH\"; export PATH\nd=$(mktemp -d) || exit 1\ntrap 'rm -rf -- \"$d\"' EXIT\ncd \"$d\" || exit 1\n\"$p\" \"$@\"",
+        "{}\np=$(noyce_find \"$1\") || exit 127\nshift\nPATH=\"${{p%/*}}:$PATH\"; export PATH\nd=$(mktemp -d \"${{TMPDIR:-/tmp}}/noyce.XXXXXX\") || exit 1\ntrap 'rm -rf -- \"$d\"' EXIT\ncd \"$d\" || exit 1\n\"$p\" \"$@\"",
         noyce_core::agent_cli::unix_find_function(),
     )
 }
