@@ -1,6 +1,6 @@
 // Coming back to a page shows what it showed before at once, and reads it again behind it.
 // Tasks, which ask a service on the internet, are not even asked for again within five minutes.
-import type { Page } from '@playwright/test';
+import type { Page, Request } from '@playwright/test';
 import { expect, test } from './fixtures';
 
 const SLOW = 2500;
@@ -29,13 +29,21 @@ async function prepare(page: Page) {
     return answer ? route.fulfill({ json: answer }) : route.fallback();
   });
   await page.addInitScript(() => { localStorage.setItem('noyce.tasks.provider', 'linear'); });
-  return { asked, slowDown: (on: boolean) => { slow = on; } };
+  // What is asked and not answered yet. The stream of changes stays open for as long as the app
+  // does, so waiting for a network without any request may never end.
+  const open = new Set<Request>();
+  page.on('request', (it) => { if (/\/api\/v1\//.test(it.url()) && !/\/changes$/.test(it.url())) open.add(it); });
+  for (const over of ['requestfinished', 'requestfailed'] as const) page.on(over as 'requestfinished', (it) => { open.delete(it); });
+  const answered = async () => {
+    for (let since = Date.now(); Date.now() - since < 500; await page.waitForTimeout(50)) if (open.size) since = Date.now();
+  };
+  return { asked, answered, slowDown: (on: boolean) => { slow = on; } };
 }
 
 const loading = (page: Page, inside: string) => page.locator(`${inside} .sk`).filter({ visible: true });
 
 test('every page is there at once when the person comes back', async ({ page, openApp }) => {
-  const { asked, slowDown } = await prepare(page);
+  const { asked, answered, slowDown } = await prepare(page);
   await openApp('#/home');
   const go = (to: string) => page.evaluate((hash) => { window.location.hash = `#/${hash}`; }, to);
   for (const [route, title] of PAGES) {
@@ -44,7 +52,7 @@ test('every page is there at once when the person comes back', async ({ page, op
     await expect(loading(page, 'main'), title).toHaveCount(0);
     // Left before its first answer, a page has nothing to come back to.
     if (route === 'pulls' || route === 'tasks') await expect(page.getByText('Seen before').first(), title).toBeVisible();
-    await page.waitForLoadState('networkidle');
+    await answered();
   }
   const before = asked.filter((type) => type === 'tasks').length;
   await go('home');
