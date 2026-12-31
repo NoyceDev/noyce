@@ -1,6 +1,6 @@
 # Noyce product brief
 
-Last verified: 2026-12-31 (main after v2.6.2)
+Last verified: 2026-12-31 (v2.7.0)
 
 This describes Noyce 2.x's implemented surfaces and their boundaries, not a guarantee of production readiness. Noyce is open source under the Apache License 2.0. Engineering invariants live in [AGENTS.md](../AGENTS.md). Detailed design notes, ADRs and release gates are kept in the maintainers' untracked `localdocs/` tree. Public documentation is in tracked `docs/` and on the [site](https://noyce.dev/docs).
 

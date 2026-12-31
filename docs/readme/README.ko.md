@@ -1,4 +1,4 @@
-<!-- README.md를 2026-12-31(v2.6.2) 기준으로 번역했습니다. 기준 문서는 영어 README입니다. -->
+<!-- README.md를 2026-12-31(v2.7.0) 기준으로 번역했습니다. 기준 문서는 영어 README입니다. -->
 
 <h1 align="center"><img src="media/logo.svg" alt="Noyce logo" width="56" align="absmiddle"> Noyce</h1>
 
@@ -51,7 +51,7 @@ Noyce는 에이전트의 한도를 지켜봅니다. Claude Code의 한도가 거
 
 ## 다운로드
 
-마지막 확인: 2026-12-31 (v2.6.2)
+마지막 확인: 2026-12-31 (v2.7.0)
 
 | 플랫폼 | Noyce 받기 |
 | :--- | :--- |

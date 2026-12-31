@@ -49,7 +49,7 @@ Noyce watches the limits of your agents. When Claude Code is about to run out, o
 
 ## Download
 
-Last verified: 2026-12-31 (v2.6.2)
+Last verified: 2026-12-31 (v2.7.0)
 
 | Platform | Get Noyce |
 | :--- | :--- |
