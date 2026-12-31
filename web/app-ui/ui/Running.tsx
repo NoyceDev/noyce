@@ -9,8 +9,9 @@ import { agentName } from './format';
 import { useTransientNotice } from './live';
 import { Toast } from './Toast';
 import { chatWords, containersWords, podFinished, podsWords, type Words } from './running-words';
+import { TaskOutputWindow } from './TaskOutput';
 
-type Task = { id: string; label: string; state: string; elapsed_seconds: number | null; trust: string };
+type Task = { id: string; label: string; state: string; elapsed_seconds: number | null; trust: string; output?: boolean };
 type RunningChat = { session_id: string; agent: string; title?: string | null; busy?: boolean; place?: string; place_name?: string;
   tasks: Task[]; tasks_notice: string | null;
   processes: { pid: number; name: string; started_at: number }[];
@@ -106,7 +107,8 @@ function Row({ name, subtitle, title, kind, status, ports, uptime, actions, chil
 
 const Status = ({ words }: { words: Words }) => <span className={`op-status ${words.tone}`}><span className="op-dot" aria-hidden="true" />{words.text}</span>;
 
-function ChatRow({ chat, onOpenChat }: { chat: RunningChat; onOpenChat?: (id: string) => void }) {
+function ChatRow({ chat, source, onOpenChat }: { chat: RunningChat; source: Source; onOpenChat?: (id: string) => void }) {
+  const [shown, setShown] = useState<Task | null>(null);
   const name = chat.title || agentName(chat.agent);
   const running = chat.tasks.filter(t => t.state === 'running');
   const ports = [...new Set(chat.ports.map(p => hostPort(p.address)).filter((p): p is string => !!p))];
@@ -126,8 +128,12 @@ function ChatRow({ chat, onOpenChat }: { chat: RunningChat; onOpenChat?: (id: st
       <span className="op-run-sub-name ellipsis" title={task.label}>{task.label}</span>
       <span className="faint small">Background job</span>
       <span className="faint small">{taskTime(task)}</span>
-      <span /><span /><span />
+      <span /><span />
+      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+        {task.output && <button type="button" className="btn sm ghost" aria-label={`Show the output of ${task.label}`} onClick={() => setShown(task)}>Output</button>}
+      </div>
     </li>)}</ul>}
+    {shown && <TaskOutputWindow source={source} chatId={chat.session_id} taskId={shown.id} label={shown.label} onClose={() => setShown(null)} />}
     {chat.ports.length > 0 && <ul aria-label="Listening TCP ports">{chat.ports.map(port => <li key={`${port.pid}:${port.address}`} className="op-run-sub-row op-run-grid">
       <span className="op-run-sub-name"><code className="op-mono">{port.address}</code></span>
       <span className="faint small">TCP port</span>
@@ -353,7 +359,7 @@ export function Running({ source, onOpenChat }: { source: Source; onOpenChat?: (
                       <span>Workload</span><span>Type / Agent</span><span>Status</span><span>Ports</span><span>Uptime</span><span style={{ textAlign: 'right' }}>Action</span>
                     </div>
                     <ul className="run-items">
-                      {showChats && place.chats.map(chat => <ChatRow key={chat.session_id} chat={chat} onOpenChat={onOpenChat} />)}
+                      {showChats && place.chats.map(chat => <ChatRow source={source} key={chat.session_id} chat={chat} onOpenChat={onOpenChat} />)}
                       {showContainers && groups(place.containers, c => c.project ?? '').sort(([a], [b]) => (a === '' ? 1 : 0) - (b === '' ? 1 : 0))
                         .map(([project, items]) => <ContainerRow key={project} project={project} list={items} onStop={askStop} />)}
                       {showPods && place.kube && <PodRows kube={place.kube} />}

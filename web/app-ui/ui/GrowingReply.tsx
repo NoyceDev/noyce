@@ -5,12 +5,10 @@ import { type Growing, isFinished, nextGrowing, type Written } from '../data/gro
 import type { Chat, Message, Source } from '../data/source';
 import { CopyButton } from './Copy';
 import { ReplyMarkdown } from './ReplyMarkdown';
+import { takeWaitingSlot } from './waiting-slot';
 
 /** How long text stays that is finished or given up, while its message is on the way. */
 const STAY_MS = 3000;
-/** A browser opens six connections to one address: only this many chats wait on the computer for news. */
-const MAX_WAITING = 2;
-let waiting = 0;
 
 export function GrowingReply({ source, chat, messages, active, scroller, following }: {
   source: Source;
@@ -50,8 +48,8 @@ export function GrowingReply({ source, chat, messages, active, scroller, followi
     const ask = async () => {
       // Nobody looks: the computer is not asked, and the agent's hook falls silent.
       if (document.hidden) { timer = window.setTimeout(() => void ask(), 1000); return; }
-      const wait = waiting < MAX_WAITING;
-      if (wait) waiting += 1;
+      const free = takeWaitingSlot();
+      const wait = free !== null;
       let pause = 0;
       try {
         const answer = await source.command({ type: 'message_being_written', session_id: id, after, wait }, 'writing', 15000) as unknown as Written;
@@ -65,7 +63,7 @@ export function GrowingReply({ source, chat, messages, active, scroller, followi
         // An older Noyce, or no connection: the finished message shows as it always did.
         pause = 10000;
       } finally {
-        if (wait) waiting -= 1;
+        free?.();
       }
       if (!stopped) timer = window.setTimeout(() => void ask(), pause);
     };

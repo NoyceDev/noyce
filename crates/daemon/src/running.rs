@@ -313,6 +313,45 @@ fn chat_tasks(input: &ChatInput, now: &str) -> (Vec<noyce_core::running::Backgro
     (tasks, complete)
 }
 
+/// A background task of a chat, the log it was read from and the chat's host, if it has one now.
+pub(crate) struct FoundTask {
+    pub task: noyce_core::running::BackgroundTask,
+    pub log: String,
+    pub host: Option<noyce_pty::SessionRecord>,
+}
+
+/// The task `id` of `chat`, as the chat's own log tells it.
+pub(crate) async fn find_task(
+    db: &Arc<Mutex<Database>>,
+    chat: &str,
+    id: &str,
+) -> Option<FoundTask> {
+    let hosted = tokio::task::spawn_blocking(noyce_pty::list_active_sessions)
+        .await
+        .ok()?;
+    let (chat, id) = (chat.to_owned(), id.to_owned());
+    let found = crate::reads::read(db, move |db| inputs(db, Some(&chat), &hosted))
+        .await?
+        .ok()?;
+    tokio::task::spawn_blocking(move || {
+        let now = chrono::Utc::now().to_rfc3339();
+        found.into_iter().find_map(|input| {
+            input.sources.iter().find_map(|source| {
+                let mut tasks = read_cached(source, &input.agent).0.at(&now);
+                noyce_core::running::settle_quiet_log(&mut tasks, &source.written, &now);
+                let task = tasks.into_iter().find(|task| task.id == id)?;
+                Some(FoundTask {
+                    task,
+                    log: source.path.clone(),
+                    host: input.host.clone(),
+                })
+            })
+        })
+    })
+    .await
+    .ok()?
+}
+
 /// Folders the user's projects live in: project roots and chat folders, never a home or drive
 /// root or a scratch folder. Containers started from one of these may be stopped.
 fn project_folders(db: &Database) -> Result<Vec<String>, noyce_store::Error> {

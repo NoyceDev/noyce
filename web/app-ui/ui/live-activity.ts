@@ -5,6 +5,8 @@ export type LiveTask = {
   label: string;
   state: string;
   elapsed_seconds: number | null;
+  /** What it prints can be read. An older Noyce does not say. */
+  output?: boolean;
 };
 
 const STARTING_MS = 90_000;

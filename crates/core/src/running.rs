@@ -1,5 +1,6 @@
 //! Explicit background-job observations; never inferred from turn lifecycle events.
 
+use crate::task_output::TaskOutput;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
@@ -22,6 +23,17 @@ pub struct BackgroundTask {
     pub elapsed_seconds: Option<i64>,
     /// Trust of elapsed time; unknown without both timestamps.
     pub trust: &'static str,
+    /// Where its output is. Only whether there is one is ever sent.
+    #[serde(serialize_with = "whether")]
+    pub output: Option<TaskOutput>,
+}
+
+#[allow(clippy::ref_option)] // The shape serde asks for.
+fn whether<S: serde::Serializer>(
+    output: &Option<TaskOutput>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_bool(output.is_some())
 }
 
 /// Projects explicit agent job records without retaining tool output.
@@ -211,6 +223,136 @@ enum CodexCall {
     Start(String),
     /// A poll of (or input to) a running terminal session.
     Poll(u64),
+    /// A script that called Codex's tools: the commands it started.
+    Script(Vec<String>),
+}
+
+/// Whether `path` is the file Claude Code keeps the output of its task `id` in.
+fn is_claude_output(path: &str, id: &str) -> bool {
+    let mut parts = path.rsplit(['/', '\\']);
+    parts
+        .next()
+        .and_then(|name| name.strip_suffix(".output"))
+        .is_some_and(|name| name == id)
+        && parts.next() == Some("tasks")
+        && !parts.any(|part| part == "..")
+}
+
+/// The first line of every command a Codex script starts with `exec_command({cmd: "..."})`.
+fn script_commands(script: &str) -> Vec<String> {
+    script
+        .split("exec_command(")
+        .skip(1)
+        .take(16)
+        .map(|call| {
+            script_text(call)
+                .and_then(|cmd| {
+                    cmd.lines()
+                        .find(|line| !line.trim().is_empty())
+                        .map(str::to_owned)
+                })
+                .unwrap_or_else(|| "Background command".to_owned())
+        })
+        .collect()
+}
+
+/// What Codex's log holds of the output of terminal session `session`: only what Codex itself read,
+/// until the command ends and Codex records all of it.
+#[must_use]
+pub fn codex_logged_output(rows: &[Value], session: u64) -> String {
+    let mut text = String::new();
+    let mut polls: BTreeMap<&str, u64> = BTreeMap::new();
+    let mut ended = false;
+    for payload in rows.iter().filter_map(|row| row.get("payload")) {
+        let word = |key: &str| payload.get(key).and_then(Value::as_str);
+        let mut add = |more: &str, starts: bool| {
+            if starts && std::mem::take(&mut ended) {
+                text.clear();
+            }
+            text.push_str(more);
+        };
+        match word("type") {
+            Some("function_call") if word("name") == Some("write_stdin") => {
+                let polled = word("arguments")
+                    .and_then(|args| serde_json::from_str::<Value>(args).ok())
+                    .and_then(|args| args.get("session_id").and_then(Value::as_u64));
+                if let (Some(call), Some(polled)) = (word("call_id"), polled) {
+                    polls.insert(call, polled);
+                }
+            }
+            Some("function_call_output") => {
+                let Some(output) = payload.get("output").and_then(codex_output) else {
+                    continue;
+                };
+                let polled = word("call_id").and_then(|call| polls.remove(call));
+                let named = codex_number(&output, "Process running with session ID")
+                    .and_then(|number| u64::try_from(number).ok());
+                if polled.or(named) == Some(session)
+                    && let Some((_, printed)) = output.split_once("Output:\n")
+                {
+                    add(printed, polled.is_none());
+                }
+            }
+            Some("custom_tool_call_output") => {
+                for answer in codex_answers(payload.get("output")) {
+                    if answer.get("session_id").and_then(Value::as_u64) == Some(session)
+                        && let Some(printed) = answer.get("output").and_then(Value::as_str)
+                    {
+                        add(printed, true);
+                    }
+                }
+            }
+            Some("item_completed") => {
+                let item = payload.get("item").unwrap_or(&Value::Null);
+                if item.get("process_id").and_then(Value::as_str) == Some(&session.to_string()) {
+                    if let Some(all) = item.get("aggregated_output").and_then(Value::as_str) {
+                        all.clone_into(&mut text);
+                    }
+                    ended = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    text
+}
+
+/// What the tools a Codex script called answered, as far as the script printed it.
+fn codex_answers(output: Option<&Value>) -> Vec<Value> {
+    output
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item.get("text").and_then(Value::as_str))
+        .filter_map(|text| serde_json::from_str::<Value>(text).ok())
+        .filter(|answer| answer.get("wall_time_seconds").is_some())
+        .collect()
+}
+
+/// The quoted text after `cmd:` in a call's arguments.
+fn script_text(call: &str) -> Option<String> {
+    let value = call
+        .split_once("cmd")?
+        .1
+        .trim_start_matches(['"', '\''])
+        .trim_start()
+        .strip_prefix(':')?
+        .trim_start();
+    let mut chars = value.chars();
+    let quote = chars.next().filter(|c| matches!(c, '"' | '\'' | '`'))?;
+    let mut text = String::new();
+    while let Some(character) = chars.next() {
+        match character {
+            '\\' => match chars.next()? {
+                'n' => text.push('\n'),
+                't' => text.push('\t'),
+                other => text.push(other),
+            },
+            end if end == quote => return Some(text),
+            other => text.push(other),
+        }
+    }
+    None
 }
 
 /// The number after `marker` in a Codex tool output line, such as `Process running with
@@ -266,10 +408,30 @@ impl TaskMonitor {
             .get("timestamp")
             .and_then(Value::as_str)
             .filter(|s| DateTime::parse_from_rfc3339(s).is_ok());
+        if payload.get("type").and_then(Value::as_str) == Some("item_completed") {
+            self.codex_command_ended(payload, timestamp);
+            return;
+        }
         let Some(call_id) = payload.get("call_id").and_then(Value::as_str) else {
             return;
         };
         match payload.get("type").and_then(Value::as_str) {
+            Some("custom_tool_call") => {
+                if payload.get("name").and_then(Value::as_str) == Some("exec")
+                    && let Some(script) = payload.get("input").and_then(Value::as_str)
+                    && self.codex_calls.len() < 256
+                {
+                    self.codex_calls.insert(
+                        call_id.to_owned(),
+                        CodexCall::Script(script_commands(script)),
+                    );
+                }
+            }
+            Some("custom_tool_call_output") => {
+                if let Some(CodexCall::Script(commands)) = self.codex_calls.remove(call_id) {
+                    self.codex_script_ran(&commands, payload.get("output"), timestamp);
+                }
+            }
             Some("function_call") => {
                 let args = payload
                     .get("arguments")
@@ -314,6 +476,7 @@ impl TaskMonitor {
                         {
                             self.codex_sessions.insert(session, call_id.to_owned());
                             self.record(call_id, &label, "running", timestamp);
+                            self.output_in(call_id, TaskOutput::Session(session));
                         }
                     }
                     CodexCall::Poll(session) => {
@@ -335,10 +498,73 @@ impl TaskMonitor {
                             self.record(&job, &label, "running", timestamp);
                         }
                     }
+                    CodexCall::Script(_) => {}
                 }
             }
             _ => {}
         }
+    }
+
+    /// Reads what a script's `exec_command` and `write_stdin` calls answered, when it printed them:
+    /// an answer with a `session_id` is of a command that still runs.
+    fn codex_script_ran(
+        &mut self,
+        commands: &[String],
+        output: Option<&Value>,
+        timestamp: Option<&str>,
+    ) {
+        let answers = codex_answers(output);
+        for (index, answer) in answers.iter().enumerate() {
+            let Some(session) = answer.get("session_id").and_then(Value::as_u64) else {
+                continue;
+            };
+            if let Some(job) = self.codex_sessions.get(&session).cloned() {
+                self.record(&job, "Background command", "running", timestamp);
+                continue;
+            }
+            if self.codex_sessions.len() >= 256 {
+                continue;
+            }
+            let label = commands
+                .get(index)
+                .filter(|_| commands.len() == answers.len())
+                .map_or("Background command", String::as_str);
+            // Codex may use a number again for another command.
+            let job = (1..)
+                .map(|n| match n {
+                    1 => format!("exec-{session}"),
+                    n => format!("exec-{session}-{n}"),
+                })
+                .find(|job| !self.jobs.contains_key(job))
+                .unwrap_or_default();
+            self.record(&job, label, "running", timestamp);
+            self.output_in(&job, TaskOutput::Session(session));
+            self.codex_sessions.insert(session, job);
+        }
+    }
+
+    /// Codex records every command when it ends, a background one with its session's number.
+    fn codex_command_ended(&mut self, payload: &Value, timestamp: Option<&str>) {
+        let Some(item) = payload
+            .get("item")
+            .filter(|item| item.get("type").and_then(Value::as_str) == Some("CommandExecution"))
+        else {
+            return;
+        };
+        let Some(job) = item
+            .get("process_id")
+            .and_then(Value::as_str)
+            .and_then(|id| id.parse::<u64>().ok())
+            .and_then(|session| self.codex_sessions.remove(&session))
+        else {
+            return;
+        };
+        let state = match item.get("exit_code").and_then(Value::as_i64) {
+            Some(0) => "completed",
+            Some(_) => "failed",
+            None => "stopped",
+        };
+        self.record(&job, "Background command", state, timestamp);
     }
 
     /// Antigravity 2.0 logs background command launches as `GENERIC` steps
@@ -394,6 +620,9 @@ impl TaskMonitor {
                     .or(fallback_cmd)
                     .unwrap_or_else(|| "Background command".to_owned());
                 self.record(id, &label, "running", timestamp);
+                if !label.trim_start().starts_with("Timer:") {
+                    self.output_in(id, TaskOutput::BesideLog);
+                }
                 if label.trim_start().starts_with("Timer:") {
                     if self.antigravity_timers.len() < 256
                         || self.antigravity_timers.contains_key(id)
@@ -532,6 +761,13 @@ impl TaskMonitor {
                 .or(called)
                 .unwrap_or_else(|| "Background task".to_owned());
             self.record(id, &label, "running", timestamp);
+            if let Some(path) = result
+                .get("backgroundOutputPath")
+                .and_then(Value::as_str)
+                .filter(|path| is_claude_output(path, id))
+            {
+                self.output_in(id, TaskOutput::File(path.to_owned()));
+            }
         }
         // Only harness-delivered notifications count, never assistant text or arbitrary tool output.
         if row.get("type").and_then(Value::as_str) != Some("user")
@@ -612,13 +848,14 @@ impl TaskMonitor {
                 updated_at: None,
                 elapsed_seconds: None,
                 trust: "unknown",
+                output: None,
             });
         // Terminal jobs are final: replayed launches or duplicate notices must not reset them.
         if matches!(task.state.as_str(), "completed" | "failed" | "stopped") {
             return;
         }
         // A launch names the job; a later notice only names one that was never seen starting.
-        if state == "running" || task.label.is_empty() {
+        if task.label.is_empty() || (state == "running" && label != "Background command") {
             task.label = crate::redact::redact_summary("", label);
         }
         task.state = state.to_owned();
@@ -632,6 +869,12 @@ impl TaskMonitor {
         } else {
             "unknown"
         };
+    }
+
+    fn output_in(&mut self, id: &str, output: TaskOutput) {
+        if let Some(task) = self.jobs.get_mut(id) {
+            task.output = Some(output);
+        }
     }
 
     /// Current observations in stable job-id order, without applying a wall clock.
@@ -768,6 +1011,190 @@ mod tests {
             &json!({"type":"user","toolUseResult":{"isAsync":false,"backgroundTaskId":"sync1"}}),
         );
         assert_eq!(jobs.tasks().len(), 1);
+    }
+
+    /// A task says that its output can be read, never where it is.
+    #[test]
+    fn a_task_knows_where_its_output_is_and_tells_nobody() {
+        use crate::task_output::TaskOutput;
+        let mut jobs = TaskMonitor::default();
+        jobs.observe("claude-code", &json!({"type":"user","timestamp":"2026-12-10T17:05:25Z",
+            "toolUseResult":{"backgroundTaskId":"b1","backgroundOutputPath":"C:\\t\\tasks\\b1.output"}}));
+        // Older Claude Code named no file, and a file that is not this task's is not read.
+        jobs.observe(
+            "claude-code",
+            &json!({"type":"user","timestamp":"2026-12-10T17:05:25Z",
+            "toolUseResult":{"backgroundTaskId":"b2"}}),
+        );
+        jobs.observe("claude-code", &json!({"type":"user","timestamp":"2026-12-10T17:05:25Z",
+            "toolUseResult":{"backgroundTaskId":"b3","backgroundOutputPath":"/home/me/.ssh/id_rsa"}}));
+        let tasks = jobs.tasks();
+        assert_eq!(
+            tasks[0].output,
+            Some(TaskOutput::File("C:\\t\\tasks\\b1.output".into()))
+        );
+        assert_eq!((&tasks[1].output, &tasks[2].output), (&None, &None));
+        let sent = serde_json::to_value(&tasks).expect("json");
+        assert_eq!(
+            (&sent[0]["output"], &sent[1]["output"]),
+            (&json!(true), &json!(false))
+        );
+        assert!(!sent.to_string().contains("b1.output"));
+
+        let mut agy = TaskMonitor::default();
+        agy.observe("antigravity", &json!({"type":"GENERIC","created_at":"2026-12-10T17:05:25Z",
+            "content":"Tool is running as a background task with task id: 4a5d/task-93\nTask Description: cargo test"}));
+        assert_eq!(agy.tasks()[0].output, Some(TaskOutput::BesideLog));
+        // A timer prints nothing.
+        agy.observe("antigravity", &json!({"type":"GENERIC","created_at":"2026-12-10T17:05:25Z",
+            "content":"Tool is running as a background task with task id: 4a5d/task-94\nTask Description: Timer: 10m"}));
+        assert_eq!(agy.tasks()[1].output, None);
+    }
+
+    /// A Codex in its terminal hands its output to nobody: its log has what it read itself.
+    #[test]
+    fn what_codex_logged_of_a_command_is_put_together() {
+        let row = |payload: Value| json!({"payload":payload});
+        let mut rows = vec![
+            row(
+                json!({"type":"function_call_output","call_id":"a","output":"Wall time: 1.0 seconds\nProcess running with session ID 7\nOutput:\none\n"}),
+            ),
+            row(
+                json!({"type":"function_call_output","call_id":"x","output":"Process running with session ID 8\nOutput:\nother\n"}),
+            ),
+            row(
+                json!({"type":"function_call","name":"write_stdin","call_id":"b","arguments":"{\"session_id\":7}"}),
+            ),
+            row(
+                json!({"type":"function_call_output","call_id":"b","output":"Process running with session ID 7\nOutput:\ntwo\n"}),
+            ),
+            row(
+                json!({"type":"custom_tool_call_output","output":[{"type":"input_text","text":"{\"wall_time_seconds\":1.0,\"session_id\":7,\"output\":\"three\\n\"}"}]}),
+            ),
+        ];
+        assert_eq!(codex_logged_output(&rows, 7), "one\ntwo\nthree\n");
+        rows.push(row(json!({"type":"item_completed","item":{"process_id":"7","aggregated_output":"one\ntwo\nthree\nfour\n"}})));
+        assert_eq!(codex_logged_output(&rows, 7), "one\ntwo\nthree\nfour\n");
+        rows.push(row(json!({"type":"function_call_output","call_id":"c","output":"Process running with session ID 7\nOutput:\nnew\n"})));
+        assert_eq!(codex_logged_output(&rows, 7), "new\n");
+        assert_eq!(codex_logged_output(&rows, 9), "");
+    }
+
+    /// Newer Codex models call their tools from a script (`exec`): its result names the terminal
+    /// session of a command that still runs, and Codex records the command itself when it ends.
+    #[test]
+    fn codex_commands_started_from_a_script_are_tracked_until_they_end() {
+        use crate::task_output::TaskOutput;
+        let mut jobs = TaskMonitor::default();
+        let row = |ts: &str, kind: &str, payload: Value| json!({"timestamp":ts,"type":kind,"payload":payload});
+        let call = |id: &str, input: &str| json!({"type":"custom_tool_call","name":"exec","call_id":id,"input":input});
+        let output = |id: &str, text: &str| {
+            json!({"type":"custom_tool_call_output","call_id":id,
+            "output":[{"type":"input_text","text":"Script completed\nWall time 14.1 seconds\nOutput:\n"},{"type":"input_text","text":text}]})
+        };
+        let started = "const r = await tools.exec_command({cmd: '1..20 | ForEach-Object { \"tick $_\" }', yield_time_ms: 1000});\ntext(r);\n";
+        jobs.observe(
+            "codex",
+            &row("2026-12-31T02:30:42Z", "response_item", call("c1", started)),
+        );
+        jobs.observe("codex", &row("2026-12-31T02:30:54Z", "response_item",
+            output("c1", r#"{"chunk_id":"b","wall_time_seconds":10.0,"session_id":25456,"output":"tick 1\r\n"}"#)));
+        let task = jobs.tasks().remove(0);
+        assert_eq!(
+            (task.id.as_str(), task.state.as_str()),
+            ("exec-25456", "running")
+        );
+        assert_eq!(task.label, "1..20 | ForEach-Object { \"tick $_\" }");
+        assert_eq!(task.output, Some(TaskOutput::Session(25456)));
+        // Looking at it again changes nothing, nor does text that only mentions a session.
+        jobs.observe(
+            "codex",
+            &row(
+                "2026-12-31T02:30:55Z",
+                "response_item",
+                call(
+                    "c2",
+                    "text(await tools.write_stdin({session_id: 25456, chars: ''}))",
+                ),
+            ),
+        );
+        jobs.observe(
+            "codex",
+            &row(
+                "2026-12-31T02:30:56Z",
+                "response_item",
+                output(
+                    "c2",
+                    r#"{"wall_time_seconds":1.0,"session_id":25456,"output":""}"#,
+                ),
+            ),
+        );
+        jobs.observe(
+            "codex",
+            &row(
+                "2026-12-31T02:30:57Z",
+                "response_item",
+                call("c3", "text(await tools.exec_command({cmd: 'type log'}))"),
+            ),
+        );
+        jobs.observe(
+            "codex",
+            &row(
+                "2026-12-31T02:30:58Z",
+                "response_item",
+                output(
+                    "c3",
+                    r#"{"wall_time_seconds":0.1,"exit_code":0,"output":"{\"session_id\":7}"}"#,
+                ),
+            ),
+        );
+        assert_eq!(jobs.tasks().len(), 1);
+        assert_eq!(jobs.tasks()[0].label, task.label);
+        let ended = |process: &str, code: i64| {
+            json!({"type":"item_completed","item":{"type":"CommandExecution","id":"exec-84","process_id":process,
+            "command":["powershell.exe","-Command","x"],"exit_code":code,"status":"completed"}})
+        };
+        // A command that never went to the background is no task.
+        jobs.observe(
+            "codex",
+            &row("2026-12-31T02:31:00Z", "event_msg", ended("9", 0)),
+        );
+        assert_eq!(jobs.tasks().len(), 1);
+        jobs.observe(
+            "codex",
+            &row("2026-12-31T02:31:03Z", "event_msg", ended("25456", 1)),
+        );
+        assert_eq!(jobs.tasks()[0].state, "failed");
+        // Codex may give a number again: that is another task.
+        jobs.observe(
+            "codex",
+            &row(
+                "2026-12-31T02:40:42Z",
+                "response_item",
+                call(
+                    "c4",
+                    "text(await tools.exec_command({cmd: \"npm run dev\"}))",
+                ),
+            ),
+        );
+        jobs.observe(
+            "codex",
+            &row(
+                "2026-12-31T02:40:54Z",
+                "response_item",
+                output(
+                    "c4",
+                    r#"{"wall_time_seconds":10.0,"session_id":25456,"output":""}"#,
+                ),
+            ),
+        );
+        let tasks = jobs.tasks();
+        assert_eq!(tasks.len(), 2);
+        assert!(
+            tasks
+                .iter()
+                .any(|it| it.label == "npm run dev" && it.state == "running")
+        );
     }
 
     /// Codex records a long command as a terminal session: started by `exec_command`, polled

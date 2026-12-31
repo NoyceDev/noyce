@@ -28,11 +28,14 @@ export function LiveActivityPill({
   source,
   chat,
   onOpenChat,
+  onOpenTask,
   onError,
 }: {
   source: Source;
   chat: Chat;
   onOpenChat?: (id: string) => void;
+  /** Opens what a background task prints. */
+  onOpenTask?: (task: { id: string; label: string }) => void;
   onError?: (message: string) => void;
 }) {
   const [tasks, setTasks] = useState<LiveTask[]>([]);
@@ -179,13 +182,16 @@ export function LiveActivityPill({
                 <section className="live-activity-group" aria-label="Background tasks">
                   <h3>Background tasks</h3>
                   <div className="live-activity-list">
-                    {tasks.map((task) => (
-                      <div key={task.id} className="live-activity-row static">
+                    {tasks.map((task) => {
+                      const row = <>
                         <span className="dot running" aria-hidden="true" />
                         <span className="live-activity-name ellipsis">{task.label}</span>
                         {task.elapsed_seconds !== null && <span className="live-activity-time"><Elapsed seconds={task.elapsed_seconds} live /></span>}
-                      </div>
-                    ))}
+                      </>;
+                      return task.output && onOpenTask
+                        ? <button key={task.id} type="button" className="live-activity-row" title="Show what it prints" onClick={() => { setOpen(false); onOpenTask(task); }}>{row}<Icon name="forward" size={14} /></button>
+                        : <div key={task.id} className="live-activity-row static" title="This agent does not say where the output is">{row}</div>;
+                    })}
                   </div>
                 </section>
               )}

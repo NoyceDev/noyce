@@ -1441,6 +1441,11 @@ fn render_notification(
     turn: &mut Turn,
 ) {
     let Some(params) = params else { return };
+    if ctx.kind == Kind::Codex
+        && let Ok(mut output) = term.scrollback.lock()
+    {
+        output.commands.hear_codex(method, params);
+    }
     match (ctx.kind, method) {
         (Kind::Codex, "item/agentMessage/delta") => {
             if let Some(delta) = params.get("delta").and_then(Value::as_str) {
