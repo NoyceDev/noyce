@@ -1,6 +1,7 @@
 // Settings > Plugins: the installed plugins with an on switch, Update and Remove, and "Add a
 // plugin" (folder, zip file or git address) with a review of what it adds and may access before
 // anything is turned on. Appearance offers plugin themes as presets.
+import { Icon } from '../ui/Icon';
 import { EmptyState } from '../ui/Primitives';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { commandReply, type Source } from '../data/source';
@@ -266,7 +267,7 @@ export function PluginsPanel({ source }: { source: Source }) {
             <div className="row" style={{ gap: 8 }}>
               <Switch label={`Turn on ${p.name}`} on={p.enabled} disabled={busy} onChange={(on) => void toggle(p, on)} />
               {p.can_update && <button type="button" className="btn outline" disabled={busy} onClick={() => void update(p)}>Update</button>}
-              <button type="button" className="btn danger" disabled={busy} onClick={() => setRemoving(p)}>Remove</button>
+              <button type="button" className="icon-btn danger" aria-label={`Remove ${p.name}`} title="Remove" disabled={busy} onClick={() => setRemoving(p)}><Icon name="trash" size={15} /></button>
             </div>
           </Row>
         ))}

@@ -76,7 +76,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Can I remove a profile?"}</h2>
-        <p>{"Yes. Select the profile under Profile for this chat, then select Remove next to its path. Removing a profile does not delete the folder or sign the account out."}</p>
+        <p>{"Yes. Select the profile under Profile for this chat, then select the trash icon (Remove) next to its path. Removing a profile does not delete the folder or sign the account out."}</p>
       </section>
       <section>
         <h2>{"Can I use profiles from the CLI?"}</h2>

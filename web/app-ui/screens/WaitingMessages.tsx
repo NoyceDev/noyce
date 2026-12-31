@@ -86,8 +86,8 @@ export function WaitingMessages({ source, chats, bubble, onSent, onToast }: { so
             {ask && <p className="queued-note" role="status">{ask.why}</p>}
             <div className="queued-foot">
               {!going && <div className="queued-actions" role="group" aria-label="Waiting message actions">
-                <button type="button" className="btn ghost sm" onClick={() => remove(it)}>Remove</button>
-                <button type="button" className="btn ghost sm" onClick={() => outbox.hold(it.id)}>Edit</button>
+                <button type="button" className="icon-btn danger" aria-label={`Remove message: ${it.text.slice(0, 60)}`} title="Remove" onClick={() => remove(it)}><Icon name="trash" size={15} /></button>
+                <button type="button" className="icon-btn" aria-label={`Edit message: ${it.text.slice(0, 60)}`} title="Edit" onClick={() => outbox.hold(it.id)}><Icon name="pencil" size={15} /></button>
                 {ask?.send && <button type="button" className="btn ghost sm" onClick={() => void outbox.agree(it.id)}>{ask.send}</button>}
               </div>}
               <span className="queued-when" key={going ? 'sending' : 'waiting'}><Icon name="clock" size={13} />{going ? 'Sending' : `Waiting since ${since(it.at)}`}</span>
@@ -124,7 +124,7 @@ export function WaitingBar({ source, open, listed, onOpen }: { source: Source; /
                 {listed(it.chatId) && <button type="button" className="btn sm outline" onClick={() => onOpen(it.chatId)}>Open chat</button>}
                 {ask.send && <button type="button" className="btn sm outline" onClick={() => void outbox.agree(it.id)}>{ask.send}</button>}
                 <CopyButton text={it.text} />
-                <button type="button" className="btn sm outline" onClick={() => void outbox.remove(it.id)}>Remove</button>
+                <button type="button" className="icon-btn danger" aria-label={`Remove message: ${it.text.slice(0, 60)}`} title="Remove" onClick={() => void outbox.remove(it.id)}><Icon name="trash" size={15} /></button>
               </div>
             </li>
           ))}

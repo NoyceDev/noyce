@@ -280,6 +280,15 @@ impl Database {
             .query_row("PRAGMA data_version", [], |row| row.get(0))?)
     }
 
+    /// Stays the same for as long as nothing in the database changes, by this connection or by
+    /// another one. It says nothing outside this connection.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the pragma cannot be read.
+    pub fn changes_mark(&self) -> Result<(i64, u64), Error> {
+        Ok((self.data_version()?, self.conn.total_changes()))
+    }
+
     /// Creates an in-memory SQLite database for unit tests.
     ///
     /// # Errors

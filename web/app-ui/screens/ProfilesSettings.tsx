@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { Icon } from '../ui/Icon';
 import { announceChange, useDataChanged } from '../data/changes';
 import {
   PROFILE_AGENTS,
@@ -413,15 +414,17 @@ export function ProfilesSettings({ source }: { source: Source }) {
                       {busyKey === `activate:${profile.id}` ? 'Activating...' : 'Activate'}
                     </button>
                   )}
-                  <button type="button" className="btn outline" onClick={() => openEdit(profile)}>Edit</button>
+                  <button type="button" className="icon-btn" aria-label={`Edit ${profile.name}`} title="Edit" onClick={() => openEdit(profile)}><Icon name="pencil" size={15} /></button>
                   {!profile.is_default && (
                     <button
                       type="button"
-                      className="btn outline danger"
+                      className="icon-btn danger"
+                      aria-label={`Delete ${profile.name}`}
+                      title="Delete"
                       disabled={busyKey !== ''}
                       onClick={() => { setDeleteIsolatedHomes(false); setConfirmDelete(profile); }}
                     >
-                      Delete
+                      <Icon name="trash" size={15} />
                     </button>
                   )}
                 </div>

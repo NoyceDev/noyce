@@ -472,7 +472,7 @@ function About({ source, state, run, onTick, busy, onClose, onCleared, onOpenSet
           {items.map((it) => (
             <li key={it.id}>
               <label className="jake-check" data-done={it.done_at ? true : undefined}><input type="checkbox" className="control-check" checked={Boolean(it.done_at)} onChange={(e) => onTick(it.id, e.target.checked)} /><span>{it.text}</span></label>
-              <button type="button" className="icon-btn" aria-label={`Remove ${it.text}`} onClick={() => void run(`l${it.id}`, 'tick', { id: it.id })}><Icon name="close" size={14} /></button>
+              <button type="button" className="icon-btn danger" aria-label={`Remove ${it.text}`} title="Remove" onClick={() => void run(`l${it.id}`, 'tick', { id: it.id })}><Icon name="trash" size={15} /></button>
             </li>
           ))}
         </Part>

@@ -1,3 +1,4 @@
+import { Icon } from '../ui/Icon';
 import { EmptyState, ListRow } from '../ui/Primitives';
 import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '../../lib/supabase';
@@ -72,8 +73,8 @@ export function AccountDevices({ source }: { source?: Source } = {}) {
         {dir.desktops.map((d) => {
           const online = now - Date.parse(d.last_seen_at) < ONLINE_MS;
           return (
-            <ListRow key={d.id} quiet title={d.name} meta={online ? 'Online now' : `Last seen ${since(d.last_seen_at)}`}
-              trail={<button type="button" className="btn danger sm" aria-label={`Remove ${d.name}`} disabled={busy} onClick={() => setPending({ kind: 'desktop', item: d })}>Remove</button>} />
+            <ListRow key={d.id} title={d.name} meta={online ? 'Online now' : `Last seen ${since(d.last_seen_at)}`}
+              trail={<button type="button" className="icon-btn danger" aria-label={`Remove ${d.name}`} title="Remove" disabled={busy} onClick={() => setPending({ kind: 'desktop', item: d })}><Icon name="trash" size={15} /></button>} />
           );
         })}
       </Group>
@@ -82,8 +83,8 @@ export function AccountDevices({ source }: { source?: Source } = {}) {
         {dir.devices.map((d) => dir.mine.has(d.id)
           ? <ListRow key={`${d.desktop_id}-${d.id}`} title={`${d.name} (this device)`} meta={`Paired with ${desktopName(d.desktop_id)}. Sign out under Account to remove it.`} />
           : (
-            <ListRow key={`${d.desktop_id}-${d.id}`} quiet title={d.name} meta={`Paired with ${desktopName(d.desktop_id)} ${since(d.created_at)}`}
-              trail={<button type="button" className="btn danger sm" aria-label={`Remove ${d.name}`} disabled={busy} onClick={() => setPending({ kind: 'device', item: d })}>Remove</button>} />
+            <ListRow key={`${d.desktop_id}-${d.id}`} title={d.name} meta={`Paired with ${desktopName(d.desktop_id)} ${since(d.created_at)}`}
+              trail={<button type="button" className="icon-btn danger" aria-label={`Remove ${d.name}`} title="Remove" disabled={busy} onClick={() => setPending({ kind: 'device', item: d })}><Icon name="trash" size={15} /></button>} />
           ))}
       </Group>
       {error && <p className="error" role="alert">{error}</p>}

@@ -492,7 +492,7 @@ function AgentEnded({ source, chat, onResumed, onError }: { source: Source; chat
   return (
     <div className="notice" role="status">
       <span className="grow">{describeExit(exit)}</span>
-      {exit.resumed ? <button type="button" className="btn" onClick={() => { try { sessionStorage.setItem(dismissKey, exit.at); } catch { /* unavailable storage */ } setSeen(exit.at); }}>Dismiss</button> : <button type="button" className="btn" disabled={busy} onClick={() => {
+      {exit.resumed ? <button type="button" className="icon-btn" aria-label="Dismiss" title="Dismiss" onClick={() => { try { sessionStorage.setItem(dismissKey, exit.at); } catch { /* unavailable storage */ } setSeen(exit.at); }}><Icon name="close" size={15} /></button> : <button type="button" className="btn" disabled={busy} onClick={() => {
         void resuming.run('resume', () => source.command({ type: 'resume_session', session_id: chat.id }, 'resume_session_ack')
           .then(() => { setExit(null); onResumed(); })
           .catch((e: Error) => onError(`Could not resume: ${e.message}`)));
@@ -1183,7 +1183,7 @@ function Conversation({ conv, source, chat, limits, onChanged, onOpenPreview, on
                   load(true);
                 });
               }}>Resend</button>
-              <button className="btn sm ghost" type="button" onClick={() => setPending((list) => list.filter((p) => p.id !== unseen.id))}>Dismiss</button>
+              <button className="icon-btn" type="button" aria-label="Dismiss" title="Dismiss" onClick={() => setPending((list) => list.filter((p) => p.id !== unseen.id))}><Icon name="close" size={15} /></button>
             </div>
           )}
           {approvals.map((a) => a.questions?.length ? (

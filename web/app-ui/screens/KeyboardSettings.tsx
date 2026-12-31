@@ -2,6 +2,7 @@
 // with a button each, and the ones that stay as they are. A change stays on this device.
 
 import { useEffect, useState } from 'react';
+import { Icon } from '../ui/Icon';
 import { useUndo } from '../ui/Confirm';
 import {
   clashes, chordOf, FIXED, hasModifier, keptBy, keyLabel, keysOf, recording, setKeys, SHORTCUTS, type Shortcut, type ShortcutId, useOverrides, writeOverrides,
@@ -78,7 +79,7 @@ export function KeyboardSettings() {
                 {reading === id ? <kbd className="keys-chord">Press keys</kbd> : chord ? <kbd className="keys-chord">{keyLabel(chord)}</kbd> : <span className="small faint">No key</span>}
                 <button type="button" className="btn sm" aria-label={reading === id ? `Stop changing ${name}` : `Change the keys for ${name}`} aria-pressed={reading === id}
                   onClick={() => { setSaid(reading === id ? '' : `Press the keys for ${name}.`); setReading(reading === id ? null : id); }}>{reading === id ? 'Cancel' : 'Change'}</button>
-                {overrides[id] !== undefined && <button type="button" className="btn ghost sm" aria-label={`Put back the default keys for ${name}`} onClick={() => reset(`${name} has its default keys again.`, id)}>Reset</button>}
+                {overrides[id] !== undefined && <button type="button" className="icon-btn" aria-label={`Put back the default keys for ${name}`} title="Reset" onClick={() => reset(`${name} has its default keys again.`, id)}><Icon name="undo" size={15} /></button>}
               </span>
             </Row>
           );

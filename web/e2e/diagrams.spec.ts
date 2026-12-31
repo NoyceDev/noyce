@@ -153,6 +153,8 @@ test('a formula is quoted as it was written, a diagram by its words or as a pict
   await words.locator('.diagram').first().getByRole('button', { name: 'Expand' }).click();
   const viewer = page.getByRole('dialog', { name: 'Diagram' });
   await expect(viewer.locator('img')).toBeVisible();
+  // The diagram itself, not the icon of a button beside it.
+  await expect(viewer.locator('img')).toHaveAttribute('src', /mermaid-flowchart/);
   await viewer.getByRole('button', { name: 'Select area' }).click();
   await viewer.getByRole('group', { name: /^Select an area of/ }).focus();
   await page.keyboard.press('Enter');
@@ -167,7 +169,7 @@ test('a diagram fits a phone, and a Markdown file draws it too', async ({ page, 
   await page.locator('.attachments').getByRole('button', { name: /plan\.md/ }).first().click();
   const file = page.getByRole('dialog', { name: 'plan.md' });
   await page.setViewportSize({ width: 320, height: 700 });
-  await expect(file.locator('.diagram.drawn svg')).toBeVisible({ timeout: 30_000 });
+  await expect(file.locator('.diagram.drawn .diagram-view svg')).toBeVisible({ timeout: 30_000 });
   await expect(file.locator('.math.drawn .katex')).toHaveCount(1);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
   const button = await file.getByRole('button', { name: 'Source' }).boundingBox();

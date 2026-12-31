@@ -154,7 +154,7 @@ export function JakeDevices({ source, computers: homes }: { source: Source; comp
       {listed.map((it) => (
         <Row key={it.id} title={name(it)} desc={<span role="status">{`${it.removing ? `${KINDS[it.kind] ?? 'Device'}. Being removed.` : where(it)}${listedAs(it.listed_as)}`}</span>}>
           {homes?.first(it)}
-          {may && <button type="button" className="icon-btn" aria-label={`Remove ${it.name}`} title="Remove" disabled={busy} onClick={() => void remove(it)}><Icon name="close" size={15} /></button>}
+          {may && <button type="button" className="icon-btn danger" aria-label={`Remove ${it.name}`} title="Remove" disabled={busy} onClick={() => void remove(it)}><Icon name="trash" size={15} /></button>}
         </Row>
       ))}
       {homes?.rest(listed.map((it) => it.id))}

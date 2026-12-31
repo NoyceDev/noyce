@@ -134,7 +134,7 @@ export function RunsTab({ source, runs, cliProfiles = [], error, onRetry, onChan
                         </div>
                         : <div className="auto-review-actions">
                           {rv.files.length > 0 && <button type="button" className="btn outline sm" onClick={() => setConfirm({ id: run.id, action: 'merge' })}>Merge into project</button>}
-                          <button type="button" className="btn ghost sm danger-text" onClick={() => setConfirm({ id: run.id, action: 'discard' })}>Discard</button>
+                          <button type="button" className="btn outline sm danger" onClick={() => setConfirm({ id: run.id, action: 'discard' })}>Discard</button>
                         </div>
                     )}
                   </div>

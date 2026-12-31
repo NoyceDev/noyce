@@ -9,7 +9,7 @@ const { botStatusWords } = await import('../app-ui/screens/automations/bot-statu
 const { runView, startedBy, timeoutOptions } = await import('../app-ui/screens/automations/scheduleForm.ts');
 const { widgetJake } = await import('../app-ui/data/jake.ts');
 const { agentName } = await import('../app-ui/ui/format.ts');
-const { chatWords, containersWords, podsWords } = await import('../app-ui/ui/running-words.ts');
+const { chatWords, containersWords, podsWords, taskWord } = await import('../app-ui/ui/running-words.ts');
 const { canStopPlanWorker } = await import('../app-ui/ui/workers.ts');
 
 test('a bot that waits for another computer never looks as if it answers', () => {
@@ -50,6 +50,10 @@ test('Running says what a container, a pod and a chat really do', () => {
   assert.equal(chatWords({ busy: false, ports: [{}], tasks: [{ state: 'running' }] }).text, 'Working');
   assert.deepEqual(chatWords({ busy: false, ports: [{}], tasks: [{ state: 'completed' }] }), { text: 'Port open', tone: 'muted' });
   assert.equal(chatWords({ busy: true, ports: [], tasks: [{ state: 'failed' }] }).text, '1 failed');
+  // A task the agent may only run with the person's permission.
+  assert.equal(chatWords({ busy: true, ports: [], tasks: [{ state: 'failed' }, { state: 'waiting' }] }).text, 'Waiting for you');
+  assert.equal(taskWord('waiting'), 'waiting for your permission');
+  assert.equal(taskWord('stopped'), 'stopped');
 });
 
 test('a plan worker that is starting can be stopped', () => {

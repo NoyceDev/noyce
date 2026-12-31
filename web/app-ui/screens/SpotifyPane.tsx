@@ -118,7 +118,7 @@ export function SpotifyPane({
 
           {results ? (
             <div className="sp-list">
-              <div className="sp-list-head"><span>Results</span><button type="button" className="btn ghost sp-link" onClick={() => { setQuery(''); setResults(null); }}>Clear</button></div>
+              <div className="sp-list-head"><span>Results</span><button type="button" className="icon-btn" aria-label="Clear results" title="Clear" onClick={() => { setQuery(''); setResults(null); }}><Icon name="close" size={14} /></button></div>
               {results.tracks.map((t) => <Row key={t.uri} source={source} art={t.art_url} title={t.name} sub={t.artist} meta={formatDurationMs(t.duration_ms)} onPlay={() => play({ uri: t.uri })} onQueue={() => enqueue(t.uri)} />)}
               {results.playlists.map((pl) => <Row key={pl.uri} source={source} art={pl.art_url} title={pl.name} sub={`Playlist${pl.owner ? ` by ${pl.owner}` : ''}`} onPlay={() => play({ context_uri: pl.uri })} />)}
               {results.tracks.length + results.playlists.length === 0 && <EmptyState size="inline" title="No songs or playlists match." />}

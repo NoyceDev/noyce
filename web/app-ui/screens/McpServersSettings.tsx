@@ -1,5 +1,6 @@
 // Settings > MCP servers: servers Noyce adds to the agents it starts in a chat, the servers the
 // agents already have in their own settings (read only, with Import), and a live Test.
+import { Icon } from '../ui/Icon';
 import { EmptyState } from '../ui/Primitives';
 import { useCallback, useEffect, useId, useState } from 'react';
 import type { DesktopApi } from '../data/source';
@@ -128,8 +129,8 @@ export function McpServersSettings({ api, source }: { api: DesktopApi; source?: 
                 <div className="slack-actions">
                   <Switch label={`Add ${s.name} to new chats`} on={s.enabled} disabled={busy === s.id} onChange={(on) => { void toggle(s, on); }} />
                   <button type="button" className="btn outline sm" disabled={tests[s.id]?.busy} onClick={() => { void runTest(s.id, { id: s.id }); }}>{tests[s.id]?.busy ? 'Testing...' : 'Test'}</button>
-                  <button type="button" className="btn outline sm" onClick={() => { setDraft(draftFromServer(s)); clearDraftTest(); setNotice(''); setError(''); }}>Edit</button>
-                  <button type="button" className="btn danger sm" disabled={busy === s.id} onClick={() => setRemoving(s)}>Remove</button>
+                  <button type="button" className="icon-btn" aria-label={`Edit ${s.name}`} title="Edit" onClick={() => { setDraft(draftFromServer(s)); clearDraftTest(); setNotice(''); setError(''); }}><Icon name="pencil" size={15} /></button>
+                  <button type="button" className="icon-btn danger" aria-label={`Remove ${s.name}`} title="Remove" disabled={busy === s.id} onClick={() => setRemoving(s)}><Icon name="trash" size={15} /></button>
                 </div>
               </Row>
               <TestResult state={tests[s.id]} />
@@ -253,10 +254,10 @@ function Editor({ api, list, initial, test, onTest, onCancel, onSaved }: { api: 
         <span className="mcp-label">{keyLabel}</span>
         <p className="set-desc">Values are kept in your system's secure storage and are never shown again. Leave a saved value empty to keep it.</p>
         {d.rows.map((row, i) => (
-          <div key={i} className="mcp-kv">
+          <div key={i} className="mcp-var">
             <input aria-label={`${d.kind === 'stdio' ? 'Variable' : 'Header'} ${i + 1} name`} value={row.key} onChange={(e) => setRow(i, { key: e.target.value, saved: false })} placeholder={d.kind === 'stdio' ? 'GITHUB_TOKEN' : 'Authorization'} autoComplete="off" spellCheck={false} />
             <PasswordInput aria-label={`${row.key || 'Entry'} value`} value={row.value} onChange={(e) => setRow(i, { value: e.target.value })} placeholder={row.saved ? 'Saved. Type to replace' : 'Value'} autoComplete="new-password" />
-            <button type="button" className="btn outline sm" onClick={() => set({ rows: d.rows.filter((_, j) => j !== i) })} aria-label={`Remove ${row.key || 'this entry'}`}>Remove</button>
+            <button type="button" className="icon-btn danger" onClick={() => set({ rows: d.rows.filter((_, j) => j !== i) })} aria-label={`Remove ${row.key || 'this entry'}`} title="Remove"><Icon name="trash" size={15} /></button>
           </div>
         ))}
         <button type="button" className="btn outline sm mcp-add" onClick={() => set({ rows: [...d.rows, { key: '', value: '', saved: false }] })}>{d.kind === 'stdio' ? 'Add variable' : 'Add header'}</button>

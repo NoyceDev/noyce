@@ -1,6 +1,7 @@
 // Spending limits for every chat: warn, or stop, when a chat's estimated cost passes an amount.
 // Shown in Insights next to cost and limits. Stored as the desktop's guardrail rules.
 import { type FormEvent, useCallback, useEffect, useState } from 'react';
+import { Icon } from '../../ui/Icon';
 import type { DesktopApi } from '../../data/source';
 import { type Rule, STOP_ID, WARN_ID, parseAmount, ruleText, spendingErrors } from './spending';
 import { useTransientNotice } from '../../ui/live';
@@ -85,7 +86,7 @@ export function SpendingRules({ api }: { api: DesktopApi }) {
           {others.map((rule) => (
             <div key={rule.id} className="spend-other">
               <span className="grow">{ruleText(rule)}</span>
-              <button type="button" className="btn ghost sm" disabled={busy} onClick={() => { setBusy(true); api.del(`rules/${encodeURIComponent(rule.id)}`).then(load).catch((e: Error) => setProblem(`Could not remove it: ${e.message || 'the desktop did not answer'}.`)).finally(() => setBusy(false)); }}>Remove</button>
+              <button type="button" className="icon-btn danger" aria-label={`Remove limit: ${ruleText(rule)}`} title="Remove" disabled={busy} onClick={() => { setBusy(true); api.del(`rules/${encodeURIComponent(rule.id)}`).then(load).catch((e: Error) => setProblem(`Could not remove it: ${e.message || 'the desktop did not answer'}.`)).finally(() => setBusy(false)); }}><Icon name="trash" size={15} /></button>
             </div>
           ))}
         </div>

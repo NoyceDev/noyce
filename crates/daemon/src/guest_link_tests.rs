@@ -7,13 +7,20 @@ use tokio::net::TcpListener;
 
 /// Everything that went through the relay, to look for words that must not be readable there.
 type Seen = Arc<StdMutex<Vec<u8>>>;
-type Ends = Arc<Mutex<HashMap<String, HashMap<String, mpsc::UnboundedSender<Message>>>>>;
+type Rooms = Arc<Mutex<HashMap<String, Room>>>;
+
+#[derive(Default)]
+struct Room {
+    ends: HashMap<String, mpsc::UnboundedSender<Message>>,
+    /// Browsers that left and whose computer has not said yet that it knows.
+    settling: u32,
+}
 
 /// A relay as `workers/remote-relay/fly/server.mjs` is one.
 async fn relay() -> (String, Seen) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
     let base = format!("ws://{}/relay", listener.local_addr().expect("address"));
-    let (seen, rooms) = (Seen::default(), Ends::default());
+    let (seen, rooms) = (Seen::default(), Rooms::default());
     let all = Arc::clone(&seen);
     tokio::spawn(async move {
         while let Ok((tcp, _)) = listener.accept().await {
@@ -45,12 +52,20 @@ async fn relay() -> (String, Seen) {
                 };
                 let (send, mut out) = mpsc::unbounded_channel();
                 let room = room.to_owned();
-                rooms
-                    .lock()
-                    .await
-                    .entry(room.clone())
-                    .or_default()
-                    .insert(role.to_owned(), send);
+                // Who comes back gets in once the connection before is gone, as in the real one.
+                loop {
+                    let mut rooms = rooms.lock().await;
+                    let it = rooms.entry(room.clone()).or_default();
+                    if !it.ends.contains_key(role) {
+                        it.ends.insert(role.to_owned(), send);
+                        if role == "desktop" {
+                            it.settling = 0;
+                        }
+                        break;
+                    }
+                    drop(rooms);
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
                 let (mut writer, mut reader) = socket.split();
                 loop {
                     tokio::select! {
@@ -62,22 +77,29 @@ async fn relay() -> (String, Seen) {
                             let Some(Ok(message)) = read else { break };
                             let Message::Binary(bytes) = &message else {
                                 if matches!(message, Message::Close(_)) { break; }
+                                if let (Message::Text(_), Some(it)) = (&message, rooms.lock().await.get_mut(&room)) {
+                                    it.settling = it.settling.saturating_sub(1);
+                                }
                                 continue;
                             };
                             assert!(bytes.len() <= MAX_FRAME, "the relay would end the link");
                             seen.lock().expect("seen").extend_from_slice(bytes);
                             let rooms = rooms.lock().await;
-                            if let Some(peer) = rooms.get(&room).and_then(|it| it.get(other)) {
+                            let Some(it) = rooms.get(&room) else { continue };
+                            // What was meant for the browser before is not for this one.
+                            if role == "desktop" && it.settling > 0 { continue; }
+                            if let Some(peer) = it.ends.get(other) {
                                 let _ = peer.send(message);
                             }
                         }
                     }
                 }
                 let mut rooms = rooms.lock().await;
-                if let Some(ends) = rooms.get_mut(&room) {
-                    ends.remove(role);
-                    if let Some(peer) = ends.get(other) {
+                if let Some(it) = rooms.get_mut(&room) {
+                    it.ends.remove(role);
+                    if let Some(peer) = it.ends.get(other) {
                         let left = if other == "desktop" {
+                            it.settling += 1;
                             Message::Text(crate::remote::PHONE_LEFT.into())
                         } else {
                             Message::Close(None)

@@ -2,6 +2,7 @@
 // single lines. The desktop rebuilds every patch from git's own diff and refuses a selection
 // made on a diff that has since changed.
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Icon } from './Icon';
 import type { Source } from '../data/source';
 import { commandReply } from '../data/source';
 import { Confirm } from './Confirm';
@@ -95,7 +96,7 @@ export function GitHunks({ source, chatId, path, disabled, onChanged, onToast }:
                 {side === 'unstaged' ? (
                   <>
                     <button type="button" className="btn sm" disabled={busy} onClick={() => void apply(side, 'stage', [{ index: hi }], 'Staging hunk...')}>Stage hunk</button>
-                    <button type="button" className="btn sm danger" disabled={busy} onClick={() => setDiscard({ side, hunks: [{ index: hi }], lines, wholeHunk: true })}>Discard hunk</button>
+                    <button type="button" className="icon-btn danger" aria-label={`Discard hunk ${hi + 1}`} title="Discard hunk" disabled={busy} onClick={() => setDiscard({ side, hunks: [{ index: hi }], lines, wholeHunk: true })}><Icon name="trash" size={15} /></button>
                   </>
                 ) : (
                   <button type="button" className="btn sm" disabled={busy} onClick={() => void apply(side, 'unstage', [{ index: hi }], 'Unstaging hunk...')}>Unstage hunk</button>
@@ -130,12 +131,12 @@ export function GitHunks({ source, chatId, path, disabled, onChanged, onToast }:
             {side === 'unstaged' ? (
               <>
                 <button type="button" className="btn primary sm" disabled={busy} onClick={() => void apply(side, 'stage', picks, 'Staging lines...')}>Stage lines</button>
-                <button type="button" className="btn sm danger" disabled={busy} onClick={() => setDiscard({ side, hunks: picks, lines: count, wholeHunk: false })}>Discard lines</button>
+                <button type="button" className="icon-btn danger" aria-label="Discard lines" title="Discard lines" disabled={busy} onClick={() => setDiscard({ side, hunks: picks, lines: count, wholeHunk: false })}><Icon name="trash" size={15} /></button>
               </>
             ) : (
               <button type="button" className="btn primary sm" disabled={busy} onClick={() => void apply(side, 'unstage', picks, 'Unstaging lines...')}>Unstage lines</button>
             )}
-            <button type="button" className="btn ghost sm" disabled={busy} onClick={() => setSelected((s) => ({ ...s, [side]: new Set() }))}>Clear</button>
+            <button type="button" className="icon-btn" aria-label="Clear selection" title="Clear selection" disabled={busy} onClick={() => setSelected((s) => ({ ...s, [side]: new Set() }))}><Icon name="close" size={15} /></button>
           </div>
         )}
       </div>

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { DesktopApi } from '../data/source';
-import { copyText } from '../ui/Copy';
+import { CopyButton } from '../ui/Copy';
 import { AskButton } from '../ui/Confirm';
 import { Icon } from '../ui/Icon';
 import { SkSettings } from '../ui/Skeleton';
@@ -14,7 +14,6 @@ export function SpotifySettings({ api }: { api: DesktopApi }) {
   const [loadError, setLoadError] = useState('');
   const [clientId, setClientId] = useState('');
   const [busy, setBusy] = useState<'' | 'save' | 'connect' | 'test' | 'disconnect'>('');
-  const [copied, setCopied] = useState(false);
   const toast = useTransientNotice();
   const [, setNotice] = toast;
   const [err, setErr] = useState('');
@@ -62,15 +61,6 @@ export function SpotifySettings({ api }: { api: DesktopApi }) {
     );
   }
   if (!cfg) return null;
-
-  const copyRedirectUri = async () => {
-    if (await copyText(cfg.redirect_uri)) {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
-    } else {
-      setErr('Copy failed. Select and copy the redirect URI manually.');
-    }
-  };
 
   const saveConfig = async (): Promise<SpotifyConfigPublic | null> => {
     setErr('');
@@ -184,9 +174,7 @@ export function SpotifySettings({ api }: { api: DesktopApi }) {
             </>
           }
         >
-          <button type="button" className="btn" onClick={() => void copyRedirectUri()}>
-            <Icon name="copy" size={14} /> {copied ? 'Copied' : 'Copy URI'}
-          </button>
+          <CopyButton text={cfg.redirect_uri} label="Copy redirect URI" />
         </Row>
         <Row
           title="3. Spotify Client ID"
@@ -213,8 +201,8 @@ export function SpotifySettings({ api }: { api: DesktopApi }) {
             <button type="button" className="btn primary" disabled={busy !== ''} onClick={() => void connect()}>
               {busy === 'connect' ? 'Opening...' : cfg.connected ? 'Reconnect' : 'Connect Spotify'}
             </button>
-            <button type="button" className="btn ghost" disabled={busy !== ''} onClick={() => void load()}>
-              Refresh status
+            <button type="button" className="icon-btn" aria-label="Refresh status" title="Refresh status" disabled={busy !== ''} onClick={() => void load()}>
+              <Icon name="refresh" size={16} />
             </button>
             {cfg.has_tokens && (
               <>

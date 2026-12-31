@@ -13,7 +13,8 @@ pub struct BackgroundTask {
     pub id: String,
     /// Short redacted description, never job output.
     pub label: String,
-    /// Observed running, completed, failed, stopped or unknown state.
+    /// Observed running, waiting (for the person's permission), completed, failed, stopped or
+    /// unknown state.
     pub state: String,
     /// First explicit launch timestamp, when present.
     pub started_at: Option<String>,
@@ -54,6 +55,11 @@ pub struct TaskMonitor {
     antigravity_timer_conditions: BTreeMap<String, String>,
     /// `TimerCondition` seen on the latest `schedule` tool call awaiting its background task ID.
     antigravity_pending_timer_condition: Option<String>,
+    /// The first line of each Antigravity job's command, as it was given.
+    antigravity_commands: BTreeMap<String, String>,
+    /// A job its sandbox refused, while Antigravity asks to run the command outside: the job, and
+    /// how it ended if nothing more comes.
+    antigravity_retry: Option<(String, &'static str)>,
 }
 
 /// Agents whose logs carry explicit background-job records that [`TaskMonitor`] reads.
@@ -202,6 +208,25 @@ fn normalize_timer_condition(raw: &str) -> Option<String> {
         return Some("any".to_owned());
     }
     extract_task_id_token(trimmed).map(str::to_owned)
+}
+
+/// An argument of an Antigravity tool call. One of its two logs writes each as JSON text.
+fn antigravity_arg(call: &Value, name: &str) -> Option<String> {
+    let plain = |value: &Value| match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Bool(flag) => Some(flag.to_string()),
+        _ => None,
+    };
+    let value = call.get("args")?.get(name)?;
+    value
+        .as_str()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .and_then(|inner| plain(&inner))
+        .or_else(|| plain(value))
+}
+
+fn first_line(command: &str) -> Option<&str> {
+    command.lines().map(str::trim).find(|line| !line.is_empty())
 }
 
 fn antigravity_exit_state(content: &str) -> &'static str {
@@ -578,20 +603,20 @@ impl TaskMonitor {
             .and_then(Value::as_str)
             .filter(|s| DateTime::parse_from_rfc3339(s).is_ok());
         match row.get("type").and_then(Value::as_str) {
+            Some("USER_INPUT") => self.antigravity_retry_over(timestamp),
             Some("PLANNER_RESPONSE") => {
+                self.antigravity_retry_over(timestamp);
                 if let Some(calls) = row.get("tool_calls").and_then(Value::as_array) {
-                    let command = calls
-                        .iter()
-                        .filter(|call| {
-                            call.get("name").and_then(Value::as_str) == Some("run_command")
-                        })
-                        .filter_map(|call| {
-                            call.pointer("/args/CommandLine").and_then(Value::as_str)
-                        })
-                        .filter_map(|cmd| cmd.lines().find(|line| !line.trim().is_empty()))
-                        .next_back();
-                    if let Some(command) = command {
-                        self.antigravity_command = Some(command.to_owned());
+                    for call in calls {
+                        if call.get("name").and_then(Value::as_str) == Some("run_command")
+                            && let Some(command) = antigravity_arg(call, "CommandLine")
+                            && let Some(command) = first_line(&command)
+                        {
+                            if antigravity_arg(call, "BypassSandbox").as_deref() == Some("true") {
+                                self.antigravity_asks_again(command, timestamp);
+                            }
+                            self.antigravity_command = Some(command.to_owned());
+                        }
                     }
                     if let Some(schedule_call) = calls
                         .iter()
@@ -609,12 +634,30 @@ impl TaskMonitor {
                     return;
                 };
                 let Some((_, rest)) = content.split_once(ANTIGRAVITY_BACKGROUND) else {
+                    if let Some((_, outcome)) = &mut self.antigravity_retry
+                        && content.contains("Command exited with code ")
+                    {
+                        *outcome = antigravity_exit_state(content);
+                    }
                     return;
                 };
                 let Some(id) = extract_task_id_token(rest) else {
                     return;
                 };
                 let fallback_cmd = self.antigravity_command.take();
+                let command = antigravity_task_description(content).or(fallback_cmd.as_deref());
+                if let Some(command) = command.map(str::to_owned) {
+                    if let Some((job, _)) = &self.antigravity_retry
+                        && self.antigravity_commands.get(job) == Some(&command)
+                    {
+                        // The same work goes on under a new name.
+                        self.jobs.remove(job);
+                        self.antigravity_retry = None;
+                    }
+                    if self.antigravity_commands.len() < 256 {
+                        self.antigravity_commands.insert(id.to_owned(), command);
+                    }
+                }
                 let label = antigravity_task_description(content)
                     .map(str::to_owned)
                     .or(fallback_cmd)
@@ -659,9 +702,10 @@ impl TaskMonitor {
                     let active_ids: Vec<String> = self
                         .jobs
                         .iter()
-                        .filter(|(_, task)| task.state == "running")
+                        .filter(|(_, task)| matches!(task.state.as_str(), "running" | "waiting"))
                         .map(|(id, _)| id.clone())
                         .collect();
+                    self.antigravity_retry = None;
                     for task_id in active_ids {
                         self.record(&task_id, "Background task", "stopped", ts_ref);
                     }
@@ -732,6 +776,35 @@ impl TaskMonitor {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Antigravity asks to run `command` outside its sandbox. The person may take long to answer,
+    /// and the log says nothing until then: a job that just failed at it is not over.
+    fn antigravity_asks_again(&mut self, command: &str, timestamp: Option<&str>) {
+        let refused = self
+            .jobs
+            .values_mut()
+            .filter(|job| job.state == "failed")
+            .filter(|job| {
+                self.antigravity_commands
+                    .get(&job.id)
+                    .is_some_and(|it| it == command)
+            })
+            .max_by(|a, b| a.updated_at.cmp(&b.updated_at));
+        if let Some(job) = refused {
+            job.state = "waiting".into();
+            job.updated_at = timestamp.map(str::to_owned);
+            job.elapsed_seconds = None;
+            job.trust = "unknown";
+            self.antigravity_retry = Some((job.id.clone(), "failed"));
+        }
+    }
+
+    /// The agent went on, so the person has answered.
+    fn antigravity_retry_over(&mut self, timestamp: Option<&str>) {
+        if let Some((id, outcome)) = self.antigravity_retry.take() {
+            self.record(&id, "Background command", outcome, timestamp);
         }
     }
 
@@ -915,7 +988,7 @@ impl TaskMonitor {
                     } else {
                         "unknown"
                     };
-                } else if age > 3600 {
+                } else if age > 3600 && task.state != "waiting" {
                     return None;
                 }
                 Some(task)
@@ -1393,6 +1466,63 @@ mod tests {
         assert_eq!(done[0].state, "stopped");
         assert_eq!(done[1].state, "completed");
         assert_eq!(done[2].state, "failed");
+    }
+
+    /// Issue #1009: the sandbox refused a command and Antigravity asked to run it outside. Noyce
+    /// said it failed, while it waited for the person.
+    #[test]
+    fn an_antigravity_command_the_sandbox_refused_waits_for_the_person_and_goes_on() {
+        let log = include_str!("../../../fixtures/antigravity/cli-1.6.7/transcript.jsonl");
+        let rows: Vec<Value> = log
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let after = |rows: &[Value]| {
+            let mut jobs = TaskMonitor::default();
+            for row in rows {
+                jobs.observe("antigravity", row);
+            }
+            jobs
+        };
+        let shown = |jobs: &TaskMonitor| -> Vec<(String, String)> {
+            let tasks = jobs.tasks().into_iter();
+            tasks.map(|task| (task.id, task.state)).collect()
+        };
+        let one = |id: &str, state: &str| vec![(id.to_owned(), state.to_owned())];
+        assert_eq!(shown(&after(&rows[..5])), one("task-2", "failed"));
+        let asked = after(&rows[..6]);
+        assert_eq!(shown(&asked), one("task-2", "waiting"));
+        // It waits as long as the person takes.
+        let task = asked.at("2026-12-31T06:00:00Z").remove(0);
+        assert_eq!(
+            (task.state.as_str(), task.elapsed_seconds),
+            ("waiting", None)
+        );
+        // Allowed: the same command runs, and is one task.
+        assert_eq!(shown(&after(&rows[..7])), one("task-6", "running"));
+        assert_eq!(shown(&after(&rows)), one("task-6", "completed"));
+        // The other log of the same chat writes each argument as JSON text.
+        let mut quoted = rows[..6].to_vec();
+        for name in ["CommandLine", "BypassSandbox"] {
+            let arg = &mut quoted[5]["tool_calls"][0]["args"][name];
+            *arg = json!(arg.to_string());
+        }
+        assert_eq!(shown(&after(&quoted)), one("task-2", "waiting"));
+        // Another command says nothing about this one.
+        let mut other = rows[..6].to_vec();
+        other[5]["tool_calls"][0]["args"]["CommandLine"] = json!("dir");
+        assert_eq!(shown(&after(&other)), one("task-2", "failed"));
+        // Not allowed, or over at once: the agent goes on, and the task has an end.
+        for (status, content, state) in [
+            ("ERROR", "The user denied permission", "failed"),
+            ("DONE", "Command exited with code 0.", "completed"),
+            ("DONE", "Command exited with code 3.", "failed"),
+        ] {
+            let mut rows = rows[..6].to_vec();
+            rows.push(json!({"type":"GENERIC","status":status,"created_at":"2026-12-30T23:47:25Z","content":content}));
+            rows.push(json!({"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-30T23:47:27Z","content":"ok"}));
+            assert_eq!(shown(&after(&rows)), one("task-2", state), "{content}");
+        }
     }
 
     #[test]

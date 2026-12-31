@@ -1,6 +1,7 @@
 // Compare: the same request given to two agents, each in its own worktree. Shows how each one is
 // doing and what it changed, then keeps one result (merge) and discards the other.
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Icon } from '../ui/Icon';
 import type { Change, Chat, Source } from '../data/source';
 import { Confirm } from '../ui/Confirm';
 import { reason } from '../ui/format';
@@ -79,7 +80,7 @@ export function Compare({ source, ids, chats, onOpenChat, onChanged, onDone }: {
           <h1 id="compare-title">Compare</h1>
           <span className="op-toolbar-meta">Same prompt in two isolated worktrees · keep one, discard the other</span>
           <span className="op-toolbar-spacer" />
-          <button type="button" className="btn sm outline" onClick={() => void load()}>Refresh</button>
+          <button type="button" className="btn sm outline icon-only" aria-label="Refresh" title="Refresh" onClick={() => void load()}><Icon name="refresh" size={14} /></button>
         </header>
         {note && <div className="op-attention-bar" role="alert"><span className="op-attention-msg">{note}</span></div>}
         {sides !== null && loadError && <div className="op-attention-bar" role="status"><span className="op-status warn"><span className="op-dot" aria-hidden="true" /></span><span className="op-attention-msg"><strong>Showing last result:</strong> {loadError}</span></div>}

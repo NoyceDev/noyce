@@ -28,7 +28,7 @@ export async function copyText(text: string, container: HTMLElement = document.b
 export function CopyButton({ text, label = 'Copy', role }: { text: string; label?: string; role?: 'menuitem' }) {
   const [state, setState] = useState<'idle' | 'done' | 'failed'>('idle');
   return (
-    <button type="button" role={role} className="icon-btn copy-btn" data-state={state} aria-label={state === 'done' ? 'Copied' : label} title={state === 'failed' ? 'Could not copy' : undefined}
+    <button type="button" role={role} className="icon-btn copy-btn" data-state={state} aria-label={state === 'done' ? 'Copied' : label} title={state === 'failed' ? 'Could not copy' : state === 'done' ? 'Copied' : label}
       onClick={() => copyText(text).then((ok) => { setState(ok ? 'done' : 'failed'); window.setTimeout(() => setState('idle'), 1600); })}>
       {state === 'done' ? <span className="copy-check"><Icon name="check" size={15} /></span> : <Icon name="copy" size={15} />}
     </button>

@@ -112,8 +112,8 @@ export function MobileHosts({
                       </button>
                     )}
                     {!host.online && forget && (
-                      <button type="button" className="btn danger sm" aria-label={`Remove ${host.name}`} onClick={() => setRemoving(host)}>
-                        Remove
+                      <button type="button" className="icon-btn danger" aria-label={`Remove ${host.name}`} title="Remove" onClick={() => setRemoving(host)}>
+                        <Icon name="trash" size={15} />
                       </button>
                     )}
                   </div>

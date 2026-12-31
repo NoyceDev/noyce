@@ -661,12 +661,7 @@ async fn remove_worktree(
             "this worktree record points outside the Noyce worktree folder".into(),
         ));
     }
-    let _ = run(
-        "git",
-        repo,
-        &["worktree", "remove", "--force", &record.path],
-    )
-    .await;
+    forget_entry(record).await;
     if path.exists() {
         std::fs::remove_dir_all(path).map_err(|error| {
             WorktreeError::Io(format!(
@@ -674,15 +669,35 @@ async fn remove_worktree(
                 record.path
             ))
         })?;
+        forget_entry(record).await;
     }
     if let Some(parent) = path.parent() {
         // The per-session folder only holds this checkout.
         let _ = std::fs::remove_dir(parent);
     }
-    let _ = run("git", repo, &["worktree", "prune"]).await;
     let flag = if delete_branch_hard { "-D" } else { "-d" };
     let _ = run("git", repo, &["branch", flag, &record.branch]).await;
     remove_record(root, &record.session_id).await
+}
+
+/// Removes the worktree as Git does it, or only its entry when the folder is gone already. Never
+/// `git worktree prune`: in a project used from Windows and WSL that drops every worktree of the
+/// other system too, as it finds no folder at their paths.
+async fn forget_entry(record: &WorktreeRecord) {
+    let (repo, path) = (Path::new(&record.repo), Path::new(&record.path));
+    let remove = async |it: &str| {
+        let ran = run("git", repo, &["worktree", "remove", "--force", it]).await;
+        ran.is_ok_and(|it| it.ok)
+    };
+    if remove(&record.path).await || path.exists() {
+        return;
+    }
+    // Git may know a folder that is gone by another spelling: a short name, or where a link goes.
+    // It also takes the end of a path, and these two names are of this chat only.
+    let mut names = path.iter().rev().filter_map(|it| it.to_str());
+    if let (Some(name), Some(own)) = (names.next(), names.next()) {
+        remove(&format!("{own}/{name}")).await;
+    }
 }
 
 /// Undoes a launch whose agent never started.
@@ -926,7 +941,7 @@ pub(crate) async fn cleanup_worker_worktree(
     let remove_res = if status.exists {
         remove_worktree(root, record, delete_branch_hard).await
     } else {
-        let _ = run("git", repo, &["worktree", "prune"]).await;
+        forget_entry(record).await;
         if record.branch != record.base_branch {
             let flag = if delete_branch_hard { "-D" } else { "-d" };
             let _ = run("git", repo, &["branch", flag, &record.branch]).await;
@@ -1119,7 +1134,7 @@ pub(crate) async fn recover(
 ) -> Result<Option<WorktreeRecord>, WorktreeError> {
     let path = Path::new(&record.path);
     if !path.is_dir() {
-        let _ = run("git", Path::new(&record.repo), &["worktree", "prune"]).await;
+        forget_entry(record).await;
         remove_record(root, &record.session_id).await?;
         return Ok(None);
     }
@@ -3457,6 +3472,67 @@ mod tests {
         discard(root.path(), &record).await.expect("discard");
         assert!(linked_path.is_dir());
         assert!(unrelated_path.is_dir());
+    }
+
+    /// A project used from Windows and from WSL has worktrees of both, and neither finds a folder
+    /// at the paths of the other. Removing one worktree made Git forget all of the other system.
+    #[tokio::test]
+    async fn removing_a_worktree_keeps_the_ones_another_system_made() {
+        let repo = repo();
+        let theirs = tempfile::tempdir().expect("theirs");
+        let folder = theirs.path().join("theirs").to_string_lossy().into_owned();
+        sh(repo.path(), &["worktree", "add", "-b", "theirs", &folder]);
+        let known = repo.path().join(".git/worktrees");
+        std::fs::write(
+            known.join("theirs/gitdir"),
+            "/on/another/system/theirs/.git\n",
+        )
+        .expect("their path");
+        let left = || {
+            let entries = std::fs::read_dir(&known).map(|it| it.flatten().collect());
+            let entries: Vec<std::fs::DirEntry> = entries.unwrap_or_default();
+            let names = entries.iter().map(|it| it.file_name());
+            names.collect::<Vec<_>>()
+        };
+        let root = tempfile::tempdir().expect("root");
+        let made = async |id: &str| {
+            let made = create(root.path(), repo.path(), id, None).await;
+            made.expect("create")
+        };
+        let gone = |record: &WorktreeRecord| {
+            let own = Path::new(&record.path).parent().expect("own folder");
+            std::fs::remove_dir_all(own).expect("deleted outside Noyce");
+        };
+
+        let record = made("discarded").await;
+        discard(root.path(), &record).await.expect("discard");
+        assert_eq!(left(), ["theirs"], "discarded");
+
+        let record = made("cleaned").await;
+        gone(&record);
+        let done = cleanup_worker_worktree(root.path(), &record, true).await;
+        assert!(done.expect("clean up").warning.is_none());
+        assert_eq!(
+            left(),
+            ["theirs"],
+            "cleaned up after its folder was deleted"
+        );
+
+        let record = made("recovered").await;
+        gone(&record);
+        let now = recover(root.path(), &record).await.expect("recover");
+        assert!(now.is_none());
+        assert_eq!(left(), ["theirs"], "looked at after its folder was deleted");
+
+        // Git resolved a link or a short name that Noyce kept.
+        let mut record = made("linked").await;
+        gone(&record);
+        let name = Path::new(&record.path).file_name().expect("name");
+        let linked = Path::new("/a link to").join("linked").join(name);
+        record.path = linked.to_string_lossy().into_owned();
+        let now = recover(root.path(), &record).await.expect("recover");
+        assert!(now.is_none());
+        assert_eq!(left(), ["theirs"], "known to Git by another path");
     }
 
     #[tokio::test]

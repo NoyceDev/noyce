@@ -710,8 +710,8 @@ export function DiffView({
         <div className="diff-comment-actions">
           {canOpen && <button type="button" className="btn ghost sm" onClick={() => showComment(comment, anchor)}>Open file</button>}
           <button type="button" className="btn sm" disabled={busy} onClick={() => void updateComments(setResolved(comments, comment.id, !comment.resolved))}>{comment.resolved ? 'Reopen' : 'Resolve'}</button>
-          {!readOnlyReason && <button type="button" className="btn ghost sm" disabled={busy} onClick={() => openDraft(comment, comment)}>Edit</button>}
-          <button type="button" className="btn ghost sm" disabled={busy} onClick={() => void updateComments(comments.filter((c) => c.id !== comment.id))}>Delete</button>
+          {!readOnlyReason && <button type="button" className="icon-btn" aria-label={`Edit comment: ${where}`} title="Edit" disabled={busy} onClick={() => openDraft(comment, comment)}><Icon name="pencil" size={15} /></button>}
+          <button type="button" className="icon-btn danger" aria-label={`Delete comment: ${where}`} title="Delete" disabled={busy} onClick={() => void updateComments(comments.filter((c) => c.id !== comment.id))}><Icon name="trash" size={15} /></button>
         </div>
       </article>
     );

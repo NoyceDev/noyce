@@ -494,11 +494,13 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
                 {settings.has_secret && (
                   <button
                     type="button"
-                    className="btn outline"
+                    className="icon-btn"
+                    aria-label="Refresh channels"
+                    title="Refresh channels"
                     disabled={channelsLoading || busy}
                     onClick={() => void loadChannels()}
                   >
-                    Refresh
+                    <Icon name="refresh" size={16} />
                   </button>
                 )}
               </div>
@@ -532,7 +534,9 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
                   />
                   <button
                     type="button"
-                    className="btn danger"
+                    className="icon-btn danger"
+                    aria-label={`Remove the channel for ${projectKey}`}
+                    title="Remove"
                     disabled={busy}
                     onClick={() => {
                       const next = { ...settings.project_channels };
@@ -540,7 +544,7 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
                       void persist({ ...settings, project_channels: next });
                     }}
                   >
-                    Remove
+                    <Icon name="trash" size={15} />
                   </button>
                 </div>
               </div>

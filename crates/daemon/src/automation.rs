@@ -841,6 +841,49 @@ pub(crate) fn provider(agent: &str) -> &str {
 pub(crate) struct Observations {
     quota_checkpoint: Arc<std::sync::Mutex<Option<Value>>>,
     engine: Arc<std::sync::Mutex<noyce_core::notifications::NotificationEngine>>,
+    watched: Arc<std::sync::Mutex<Option<Watched>>>,
+}
+
+/// What notifications are judged by. Reading it walks a thousand chats and every limit, which is
+/// most of what an idle Noyce would do if it did so every second.
+#[derive(Clone)]
+struct Watched {
+    mark: (i64, u64),
+    read: std::time::Instant,
+    managed_only: bool,
+    sessions: Arc<Vec<noyce_core::Session>>,
+    quotas: Arc<Vec<noyce_core::QuotaSnapshot>>,
+}
+
+/// The oldest a kept reading gets: whether an old limit error still counts depends on the time.
+const WATCHED_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The chats and limits, read again only when something in the database changed.
+fn watched(
+    db: &Database,
+    kept: Option<Watched>,
+    managed_only: bool,
+) -> Result<Watched, noyce_store::Error> {
+    // From before the reads: what is written meanwhile is read the next time.
+    let mark = db.changes_mark()?;
+    if let Some(kept) = kept
+        && kept.mark == mark
+        && kept.managed_only == managed_only
+        && kept.read.elapsed() < WATCHED_FOR
+    {
+        return Ok(kept);
+    }
+    let mut sessions = db.list_active_sessions(1000)?;
+    if managed_only {
+        sessions.retain(|session| db.conversation_launch(&session.id).ok().flatten().is_some());
+    }
+    Ok(Watched {
+        mark,
+        read: std::time::Instant::now(),
+        managed_only,
+        sessions: Arc::new(sessions),
+        quotas: Arc::new(db.get_latest_quota_snapshots()?),
+    })
 }
 
 impl Observations {
@@ -1085,18 +1128,17 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>, previous: &mut Observations)
         .await
         .unwrap_or_default();
     let managed_only = settings.managed_only;
-    let sessions = store(db, move |db| {
-        let mut sessions = db.list_active_sessions(1000)?;
-        if managed_only {
-            sessions.retain(|session| db.conversation_launch(&session.id).ok().flatten().is_some());
-        }
-        Ok(sessions)
-    })
-    .await
-    .unwrap_or_default();
-    let quotas = store(db, Database::get_latest_quota_snapshots)
+    let kept = previous.watched.lock().ok().and_then(|it| it.clone());
+    let now = store(db, move |db| watched(db, kept, managed_only))
         .await
+        .ok();
+    let (sessions, quotas) = now
+        .as_ref()
+        .map(|it| (Arc::clone(&it.sessions), Arc::clone(&it.quotas)))
         .unwrap_or_default();
+    if let Ok(mut kept) = previous.watched.lock() {
+        *kept = now;
+    }
     let needs_restore = previous
         .quota_checkpoint
         .lock()
@@ -2571,6 +2613,36 @@ async fn route_limited_with(db: &Arc<Mutex<Database>>, hosted: &[noyce_pty::Sess
 
 #[cfg(test)]
 mod tests {
+    /// Issue #1007: an idle Noyce read a thousand chats and every limit again each second.
+    #[test]
+    fn chats_and_limits_are_read_again_only_after_a_change() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("state.db");
+        let db = Database::open(&path).expect("db");
+        let other = Database::open_migrated(&path).expect("the ingester's own connection");
+        let look = |kept: &Watched, managed: bool| {
+            let now = watched(&db, Some(kept.clone()), managed).expect("read");
+            let again = !Arc::ptr_eq(&now.sessions, &kept.sessions);
+            assert_eq!(again, !Arc::ptr_eq(&now.quotas, &kept.quotas));
+            (now, again)
+        };
+        let first = watched(&db, None, false).expect("read");
+        let (same, again) = look(&first, false);
+        assert!(!again, "nothing changed");
+        other
+            .conn_execute_pref("a", "1")
+            .expect("written elsewhere");
+        let (next, again) = look(&same, false);
+        assert!(again, "another connection wrote");
+        db.conn_execute_pref("a", "2").expect("written here");
+        let (next, again) = look(&next, false);
+        assert!(again, "this connection wrote");
+        assert!(look(&next, true).1, "only chats Noyce started");
+        let mut old = next;
+        old.read -= WATCHED_FOR;
+        assert!(look(&old, false).1, "the clock counts too");
+    }
+
     #[test]
     fn a_desktop_that_collected_recently_keeps_the_system_helper_quiet() {
         assert!(!super::desktop_claimed_recently(0, 1_000));

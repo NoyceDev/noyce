@@ -42,7 +42,7 @@ fn read_jobs(path: &Path, agent: &str, monitor: &mut TaskMonitor) -> std::io::Re
 }
 
 /// One ingested log a chat's jobs are read from: its path, the size Noyce ingested and when it
-/// last read it, so an unchanged log is not read again and a quiet one is known without a stat.
+/// last read it.
 #[derive(Clone)]
 struct JobSource {
     path: String,
@@ -272,17 +272,31 @@ pub(crate) async fn jobs_running(
     read.await.unwrap_or_default()
 }
 
-/// Each log's jobs, kept between reads until Noyce ingests more of it.
+/// Each log's jobs with the size it had, kept until it has another one.
 type JobRead = (String, i64, TaskMonitor, bool);
 static JOB_READS: std::sync::Mutex<Vec<JobRead>> = std::sync::Mutex::new(Vec::new());
 const CACHED_LOGS: usize = 256;
 
-/// The jobs in `source`, read again only when Noyce has ingested more of it since the last read.
+/// How long the log is now. Noyce ingests it later, and an end that brings nothing else to
+/// ingest would be missed. Looking into WSL could start it, so there the ingested size counts.
+fn size_now(source: &JobSource) -> i64 {
+    let path = Path::new(&source.path);
+    if noyce_platform::wsl::is_wsl_path(path) {
+        return source.size;
+    }
+    std::fs::metadata(path)
+        .ok()
+        .and_then(|it| i64::try_from(it.len()).ok())
+        .unwrap_or(source.size)
+}
+
+/// The jobs in `source`, read again only when it has changed since the last read.
 fn read_cached(source: &JobSource, agent: &str) -> (TaskMonitor, bool) {
+    let now = size_now(source);
     if let Ok(reads) = JOB_READS.lock()
         && let Some((_, _, monitor, complete)) = reads
             .iter()
-            .find(|(path, size, ..)| path == &source.path && *size == source.size)
+            .find(|(path, size, ..)| path == &source.path && *size == now)
     {
         return (monitor.clone(), *complete);
     }
@@ -293,7 +307,7 @@ fn read_cached(source: &JobSource, agent: &str) -> (TaskMonitor, bool) {
         if reads.len() >= CACHED_LOGS {
             reads.remove(0);
         }
-        reads.push((source.path.clone(), source.size, monitor.clone(), complete));
+        reads.push((source.path.clone(), now, monitor.clone(), complete));
     }
     (monitor, complete)
 }
@@ -749,7 +763,9 @@ fn inspect_with_containers(
             .collect();
         // The full page lists what runs now: a chat working on a turn, one with a job running,
         // or one whose processes listen on a port. Finished jobs stay in a listed chat's details.
-        let running = tasks.iter().any(|task| task.state == "running");
+        let running = tasks
+            .iter()
+            .any(|task| matches!(task.state.as_str(), "running" | "waiting"));
         if all && !input.busy && !running && ports.is_empty() {
             continue;
         }
@@ -1112,6 +1128,62 @@ mod tests {
         let mut replacement = TaskMonitor::default();
         read_jobs(&path, "claude-code", &mut replacement).unwrap();
         assert!(replacement.tasks().is_empty());
+    }
+
+    /// Issue #1008: a task stayed "running" until Noyce had taken in more of the log.
+    #[test]
+    fn a_task_ends_when_its_log_says_so_and_not_when_the_log_is_ingested() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = chrono::Utc::now().to_rfc3339();
+        let codex =
+            |kind: &str, payload: Value| json!({"timestamp":now,"type":kind,"payload":payload});
+        let cases = [
+            (
+                "codex",
+                vec![
+                    codex(
+                        "response_item",
+                        json!({"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"npm test\"}","call_id":"call_a"}),
+                    ),
+                    codex(
+                        "response_item",
+                        json!({"type":"function_call_output","call_id":"call_a","output":"Process running with session ID 7\nOutput:\n"}),
+                    ),
+                ],
+                codex(
+                    "event_msg",
+                    json!({"type":"item_completed","item":{"type":"CommandExecution","process_id":"7","exit_code":0}}),
+                ),
+            ),
+            (
+                "claude-code",
+                vec![
+                    json!({"timestamp":now,"toolUseResult":{"isAsync":true,"backgroundTaskId":"j","description":"checks"}}),
+                ],
+                json!({"timestamp":now,"type":"user","message":{"content":"<task-notification><task-id>j</task-id><status>completed</status></task-notification>"}}),
+            ),
+        ];
+        for (agent, rows, end) in cases {
+            let path = dir.path().join(format!("{agent}.jsonl"));
+            let text: String = rows.iter().map(|row| format!("{row}\n")).collect();
+            std::fs::write(&path, &text).unwrap();
+            let ingested = log(&path);
+            let state = || {
+                let chat = ChatInput {
+                    id: agent.into(),
+                    agent: agent.into(),
+                    title: None,
+                    host: None,
+                    sources: vec![ingested.clone()],
+                    busy: false,
+                    place: ("computer".into(), String::new()),
+                };
+                inspect(vec![chat], false)["chats"][0]["tasks"][0]["state"].clone()
+            };
+            assert_eq!(state(), "running", "{agent}");
+            std::fs::write(&path, format!("{text}{end}\n")).unwrap();
+            assert_eq!(state(), "completed", "{agent}");
+        }
     }
 
     /// Issue: only Claude chats had their logs read, so other agents never showed a job.

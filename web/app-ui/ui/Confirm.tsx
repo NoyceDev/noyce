@@ -49,11 +49,11 @@ export function Confirm({ title, body, action, onConfirm, onCancel, tone = 'dang
 }
 
 /** A button for something that cannot be brought back: it says what goes, and asks first. */
-export function AskButton({ title, body, action, onConfirm, ...button }: { title: string; body: string; action: string; onConfirm: () => void | Promise<unknown> } & ButtonHTMLAttributes<HTMLButtonElement>) {
+export function AskButton({ title, body, action, tip, onConfirm, ...button }: { title: string; body: string; action: string; /** The tooltip of a button that shows only an icon. */ tip?: string; onConfirm: () => void | Promise<unknown> } & ButtonHTMLAttributes<HTMLButtonElement>) {
   const [asking, setAsking] = useState(false);
   return (
     <>
-      <button type="button" {...button} onClick={() => setAsking(true)} />
+      <button type="button" title={tip} {...button} onClick={() => setAsking(true)} />
       {asking && <Confirm title={title} body={body} action={action} onCancel={() => setAsking(false)} onConfirm={() => { setAsking(false); void onConfirm(); }} />}
     </>
   );

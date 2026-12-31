@@ -850,7 +850,7 @@ function Agents({ api }: { api: DesktopApi }) {
         {/* Folders an older version allowed everything in, from a held approval: removable only. */}
         {(approvals.value?.projects || []).map((path) => (
           <Row key={path} title={`${path.split(/[\\/]/).filter(Boolean).pop() || path} · allows all requests (older setting)`} desc={path}>
-            <button type="button" className="btn outline" onClick={() => approvals.save(() => api.del('approvals/projects', { path }).catch((e: unknown) => { throw new Error(`Could not remove ${path} from trusted projects: ${reason(e, 'the desktop did not answer')}. Try again, and restart Noyce if it keeps failing.`); }))}>Remove</button>
+            <button type="button" className="icon-btn danger" aria-label={`Remove ${path} from trusted projects`} title="Remove" onClick={() => approvals.save(() => api.del('approvals/projects', { path }).catch((e: unknown) => { throw new Error(`Could not remove ${path} from trusted projects: ${reason(e, 'the desktop did not answer')}. Try again, and restart Noyce if it keeps failing.`); }))}><Icon name="trash" size={15} /></button>
           </Row>
         ))}
         {approvals.error && <p className="error" role="alert">{approvals.error}</p>}
@@ -1190,12 +1190,12 @@ function QuickActions({ source }: { source: Source }) {
         {list === null && <SkRows n={3} icon={false} />}
         {list?.length === 0 && <EmptyState title="No quick actions yet" reason="Add one below, for example Review this change." />}
         {list?.map((a) => (
-          <ListRow key={a.id} quiet title={a.label} meta={a.prompt}
-            trail={<button type="button" className="btn danger sm" aria-label={`Delete ${a.label}`} onClick={() => {
+          <ListRow key={a.id} title={a.label} meta={a.prompt}
+            trail={<button type="button" className="icon-btn danger" aria-label={`Delete ${a.label}`} title="Delete" onClick={() => {
               const at = list.indexOf(a);
               void save((current) => current.filter((x) => x.id !== a.id), `delete ${a.label}`)
                 .then((ok) => { if (ok) undo.offer(`Deleted ${a.label}.`, () => void save((current) => [...current.slice(0, at), a, ...current.slice(at)], `bring back ${a.label}`)); });
-            }}>Delete</button>} />
+            }}><Icon name="trash" size={15} /></button>} />
         ))}
         {undo.line}
       </Group>
@@ -1275,8 +1275,8 @@ function Devices({ api, source, onOpenAccount }: { api: DesktopApi; source: Sour
       <Group title="Signed-in devices">
         {(d.value?.devices || []).length === 0 && <EmptyState title="No other devices yet" reason="Sign in on your phone with the same account." />}
         {(d.value?.devices || []).map((dev) => (
-          <ListRow key={dev.id} quiet title={dev.label || dev.name || 'Device'} meta={dev.last_seen_at ? `Last seen ${new Date(dev.last_seen_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}` : undefined}
-            trail={<AskButton className="btn danger sm" aria-label={`Remove ${dev.label || dev.name || 'device'}`} disabled={removing !== ''} title={`Remove ${dev.label || dev.name || 'this device'}?`} body="It is disconnected from this computer now. If it is still signed in to your account it connects again on its own: to keep it out, sign out on that device first." action="Remove" onConfirm={() => remove(dev.id)}>{removing === dev.id ? 'Removing...' : 'Remove'}</AskButton>} />
+          <ListRow key={dev.id} title={dev.label || dev.name || 'Device'} meta={dev.last_seen_at ? `Last seen ${new Date(dev.last_seen_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}` : undefined}
+            trail={<AskButton className="icon-btn danger" tip="Remove" aria-label={`Remove ${dev.label || dev.name || 'device'}`} disabled={removing !== ''} title={`Remove ${dev.label || dev.name || 'this device'}?`} body="It is disconnected from this computer now. If it is still signed in to your account it connects again on its own: to keep it out, sign out on that device first." action="Remove" onConfirm={() => remove(dev.id)}><Icon name="trash" size={15} /></AskButton>} />
         ))}
       </Group>
       {(d.value?.devices || []).length > 0 && <p className="set-desc">A phone or browser that is still signed in to your account reconnects on its own. To keep it out, sign out on that device first.</p>}
@@ -1515,7 +1515,7 @@ function ChatAttachments({ api }: { api: DesktopApi }) {
         <Row key={f.path} title={folderName(f.path)} desc={`${f.path} · ${fileCount(f.files)}, ${bytes(f.bytes)}`}>
           <div className="row-actions">
             <button type="button" className="btn outline" disabled={Boolean(working)} onClick={() => setAsking({ kind: 'move', folder: f })}>{working === f.path ? 'Working...' : 'Move to Noyce'}</button>
-            <button type="button" className="btn danger" disabled={Boolean(working)} onClick={() => setAsking({ kind: 'delete', folder: f })}>Delete</button>
+            <button type="button" className="icon-btn danger" aria-label={`Delete the attachments in ${folderName(f.path)}`} title="Delete" disabled={Boolean(working)} onClick={() => setAsking({ kind: 'delete', folder: f })}><Icon name="trash" size={15} /></button>
           </div>
         </Row>
       ))}
@@ -1619,7 +1619,7 @@ function RemoteAbout() {
         <Row title="Link ready" desc={fmt(summary.readyMs)} />
         <Row title="First data" desc={fmt(summary.firstDataMs)} />
         <Row title="Refresh view" desc="Stored in memory on this device only. Nothing is sent anywhere.">
-          <button type="button" className="btn outline" onClick={() => setSummary(remoteTiming.summary())}>Refresh</button>
+          <button type="button" className="icon-btn" aria-label="Refresh" title="Refresh" onClick={() => setSummary(remoteTiming.summary())}><Icon name="refresh" /></button>
         </Row>
       </Group>
       <Group title="Request round trip (last 100)">
@@ -1878,8 +1878,8 @@ function BitbucketSettings({ api }: { api: DesktopApi }) {
             Test connection
           </button>
           {value?.configured && (
-            <AskButton className="btn danger sm" disabled={busy} title="Remove the Bitbucket sign-in?" body="The saved API token is deleted from this computer. To connect again you need to paste it or make a new one." action="Remove" onConfirm={clearCredentials}>
-              Remove credentials
+            <AskButton className="icon-btn danger" aria-label="Remove credentials" tip="Remove credentials" disabled={busy} title="Remove the Bitbucket sign-in?" body="The saved API token is deleted from this computer. To connect again you need to paste it or make a new one." action="Remove" onConfirm={clearCredentials}>
+              <Icon name="trash" size={15} />
             </AskButton>
           )}
         </div>
@@ -1950,7 +1950,7 @@ function LinearSettings({ api, onKeyChanged }: { api: DesktopApi; onKeyChanged: 
       <div className="row-actions">
         <button type="button" className="btn primary" disabled={Boolean(busy) || !key.trim()} onClick={() => void act('save')}>{busy === 'save' ? 'Saving…' : 'Save key'}</button>
         <button type="button" className="btn outline" disabled={Boolean(busy) || !(saved || environmentKey) || Boolean(key.trim())} onClick={() => void act('test')}>{busy === 'test' ? 'Testing…' : 'Test connection'}</button>
-        {saved && <button type="button" className="btn danger" disabled={Boolean(busy)} onClick={() => setConfirmRemove(true)}>Remove key</button>}
+        {saved && <button type="button" className="icon-btn danger" aria-label="Remove key" title="Remove key" disabled={Boolean(busy)} onClick={() => setConfirmRemove(true)}><Icon name="trash" size={15} /></button>}
       </div>
       {problem && <p role="alert" className="error">{problem}</p>}
       <Toast of={toast} />
@@ -2071,7 +2071,7 @@ function GitLabSettings({ api }: { api: DesktopApi }) {
             Test connection
           </button>
           {value?.configured && (
-            <AskButton className="btn danger sm" disabled={busy} title="Remove the GitLab token?" body="The saved token is deleted from this computer. To connect again you need to paste it or make a new one." action="Remove" onConfirm={clearToken}>Remove token</AskButton>
+            <AskButton className="icon-btn danger" aria-label="Remove token" tip="Remove token" disabled={busy} title="Remove the GitLab token?" body="The saved token is deleted from this computer. To connect again you need to paste it or make a new one." action="Remove" onConfirm={clearToken}><Icon name="trash" size={15} /></AskButton>
           )}
         </IntegrationActions>
         {hostChanged && !token.trim() && (
@@ -2347,7 +2347,7 @@ function JiraSettings({ api, onOpenIssues }: { api: DesktopApi; onOpenIssues?: (
             title={key}
             desc={`On PR open: ${rule.on_pr_open ? transitionLabel(rule.on_pr_open) : 'nothing'} · On PR merge: ${rule.on_pr_merge ? transitionLabel(rule.on_pr_merge) : 'nothing'}`}
           >
-            <button type="button" className="btn outline" aria-label={`Remove the rule for ${key}`} onClick={() => { undo.offer(`Removed the rule for ${key}.`, () => void keepRules(transitions)); void removeRule(key); }}>Remove</button>
+            <button type="button" className="icon-btn danger" aria-label={`Remove the rule for ${key}`} title="Remove" onClick={() => { undo.offer(`Removed the rule for ${key}.`, () => void keepRules(transitions)); void removeRule(key); }}><Icon name="trash" size={15} /></button>
           </Row>
         ))}
         {undo.line}

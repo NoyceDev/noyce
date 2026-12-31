@@ -3,6 +3,7 @@
 // notifications. Works the same on the desktop and on a phone over Remote. The token goes
 // straight to the desktop's system credential store; Noyce only shows whether one is set.
 import { useCallback, useEffect, useState } from 'react';
+import { Icon } from '../ui/Icon';
 import type { Source } from '../data/source';
 import { PasswordInput } from '../ui/PasswordInput';
 import { GuideStep as Step } from '../ui/GuideStep';
@@ -195,7 +196,7 @@ export function DiscordSettings({ source }: { source: Source }) {
                 ) : (
                   <IntegrationActions>
                     <button type="button" className="btn outline" disabled={busy} onClick={() => { setEditing(true); setNotice(''); }}>Replace</button>
-                    <button type="button" className="btn danger" disabled={busy} onClick={() => setConfirmRemove(true)}>Remove</button>
+                    <button type="button" className="icon-btn danger" aria-label="Remove the bot token" title="Remove" disabled={busy} onClick={() => setConfirmRemove(true)}><Icon name="trash" size={15} /></button>
                   </IntegrationActions>
                 )}
               </>

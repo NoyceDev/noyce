@@ -654,13 +654,13 @@ export function GitPane({
                         </button>
                         <button
                           type="button"
-                          className="icon-btn git-discard-btn"
+                          className="icon-btn danger"
                           disabled={busy}
                           aria-label={`Discard changes to ${c.file}`}
                           title="Discard changes to this file"
                           onClick={() => setDiscardTarget(c)}
                         >
-                          <Icon name="trash" size={14} />
+                          <Icon name="trash" size={15} />
                         </button>
                       </div>
                       {linesOpen && (
@@ -681,12 +681,14 @@ export function GitPane({
           )}
           {hookFailure && (
             <div className="git-hook-fail" role="alert">
-              <strong className="small">{hookFailure.message}</strong>
-              <pre className="git-hook-output" tabIndex={0} aria-label={`Output of the ${hookFailure.hook} hook`}>{hookFailure.output}</pre>
-              <div className="row-actions">
-                {onSendFeedback && <button type="button" className="btn primary sm" disabled={busy} onClick={() => void fixHookWithAgent()}>Fix with agent</button>}
-                <button type="button" className="btn ghost sm" disabled={busy} onClick={() => { setHookFailure(null); setHookSent(false); }}>Dismiss</button>
+              <div className="git-section-head">
+                <strong className="small">{hookFailure.message}</strong>
+                <button type="button" className="icon-btn" aria-label="Dismiss" title="Dismiss" disabled={busy} onClick={() => { setHookFailure(null); setHookSent(false); }}><Icon name="close" size={15} /></button>
               </div>
+              <pre className="git-hook-output" tabIndex={0} aria-label={`Output of the ${hookFailure.hook} hook`}>{hookFailure.output}</pre>
+              {onSendFeedback && <div className="row-actions">
+                <button type="button" className="btn primary sm" disabled={busy} onClick={() => void fixHookWithAgent()}>Fix with agent</button>
+              </div>}
               {!onSendFeedback && <p className="small">This chat runs outside Noyce, so Noyce cannot send the hook output to its agent. Fix the problems yourself, or paste the output into the agent's own window, then commit again.</p>}
               {hookSent && <p className="small" role="status">Sent to the agent. When it says it is done, commit again.</p>}
             </div>
@@ -785,7 +787,10 @@ export function GitPane({
           {pushBlockedReason && <p id="git-push-hint-2" className="small faint">{pushBlockedReason}</p>}
           {pullResult && (
             <div className="git-pull-result" role="status">
-              <p className="small">{pullResult.message}</p>
+              <div className="git-section-head">
+                <p className="small">{pullResult.message}</p>
+                <button type="button" className="icon-btn" aria-label="Dismiss" title="Dismiss" onClick={() => setPullResult(null)}><Icon name="close" size={15} /></button>
+              </div>
               {pullResult.incoming.length > 0 && (
                 <ul className="git-incoming" aria-label="Commits that came in">
                   {pullResult.incoming.map((c) => (
@@ -796,7 +801,6 @@ export function GitPane({
                 </ul>
               )}
               {pullResult.incoming_count > pullResult.incoming.length && <p className="small faint">And {plural(pullResult.incoming_count - pullResult.incoming.length, 'more commit')}.</p>}
-              <button type="button" className="btn ghost sm" onClick={() => setPullResult(null)}>Dismiss</button>
             </div>
           )}
           {!pushBlockedReason && (

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { Icon } from '../ui/Icon';
 import type { Source } from '../data/source';
 
 export interface SetupStep {
@@ -349,11 +350,13 @@ export function WorktreeSetupPanel({
                   )}
                   <button
                     type="button"
-                    className="btn sm ghost"
+                    className="icon-btn"
+                    aria-label="Dismiss"
+                    title="Dismiss"
                     disabled={busy}
                     onClick={() => setDismissed(true)}
                   >
-                    Dismiss
+                    <Icon name="close" size={15} />
                   </button>
                 </>
               )}

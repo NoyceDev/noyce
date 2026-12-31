@@ -305,7 +305,7 @@ export function SetupWizard({ backend, source, state, onChange, onClose, onFinis
           <i className="meet-dawn" aria-hidden="true" /><i className="meet-stars" aria-hidden="true" /><i className="meet-moon" aria-hidden="true" />
           <JakeFace mood={checking ? 'working' : last ? 'done' : 'watching'} size={52} follow />
           <h1 id="setup-title" className="setup-title">Set up Noyce</h1>
-          <button type="button" className="btn" onClick={close} aria-label="Close setup. Your progress is saved.">Close</button>
+          <button type="button" className="icon-btn" onClick={close} aria-label="Close setup. Your progress is saved." title="Close. Your progress is saved."><Icon name="close" size={16} /></button>
         </div>
         <ol className="setup-progress" aria-label="Setup progress">
           {STEPS.map((s, i) => (

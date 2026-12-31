@@ -4,6 +4,11 @@
 
 import type MarkdownIt from 'markdown-it';
 
+// The same drawings as `copy` and `check` in Icon.tsx: this page is a string, not React.
+const icon = (path: string) => `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg>`;
+/** The copy button of a code block; MarkdownHtml.tsx answers it and shows the check. */
+export const SNIPPET_COPY = `<button type="button" class="icon-btn copy-btn snippet-copy" aria-label="Copy snippet" title="Copy snippet">${icon('M8 8h12v12H8zM4 16V4h12')}${icon('M5 12.5l4.5 4.5L19 7')}</button>`;
+
 /** The longest formula that is drawn; a longer one stays text. */
 export const MATH_LIMIT = 4000;
 const CLOSE: Record<string, string> = { $: '$', $$: '$$', '\\(': '\\)', '\\[': '\\]' };
@@ -105,7 +110,7 @@ export function richMarkdown(md: MarkdownIt): void {
       + '<div class="snippet-bar"><span class="diagram-note grow"></span>'
       + '<button type="button" class="btn diagram-source" aria-pressed="false" hidden>Source</button>'
       + '<button type="button" class="btn diagram-open" hidden>Expand</button>'
-      + '<button type="button" class="btn snippet-copy" aria-label="Copy snippet">Copy</button></div>'
+      + SNIPPET_COPY + '</div>'
       + '<div class="diagram-view" tabindex="0" role="region" aria-label="Diagram"></div>'
       + `<div class="rich-src"><pre tabindex="0"><code>${escape(token.content)}</code></pre></div></div>\n`;
   };

@@ -148,12 +148,12 @@ for (const scheme of ['light', 'dark'] as const) {
     await expect(list).toContainText('3 messages wait on this device for your computer');
     await expect(list.getByText(/^Waiting since \d/)).toHaveCount(3);
     const button = (name: string, nth: number) => list.getByRole('button', { name, exact: true }).nth(nth);
-    expect((await button('Edit', 0).boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    expect((await button('Edit message: one', 0).boundingBox())!.height).toBeGreaterThanOrEqual(44);
     expect(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)).toBe(false);
     if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/waiting-${scheme}.png` });
 
     // The keyboard changes one; another is removed.
-    await button('Edit', 0).focus();
+    await button('Edit message: one', 0).focus();
     await page.keyboard.press('Enter');
     const field = page.getByRole('textbox', { name: 'Edit queued message' });
     await expect(field).toBeFocused();
@@ -161,7 +161,7 @@ for (const scheme of ['light', 'dark'] as const) {
     await page.keyboard.press('Control+Enter');
     await expect(field).toHaveCount(0);
     await expect(list).toContainText('one, changed');
-    await list.locator('.queued', { hasText: 'two' }).getByRole('button', { name: 'Remove', exact: true }).click();
+    await list.locator('.queued', { hasText: 'two' }).getByRole('button', { name: 'Remove message: two', exact: true }).click();
     await expect(list).toContainText('2 messages wait');
 
     await link('ready');

@@ -35,8 +35,8 @@ export function MarkdownHtml({ html, className, picture, onClick }: { html: stri
   }, [inner]);
   /** The buttons of a code block and a diagram, which are part of the rendered page. */
   const press = (event: React.MouseEvent<HTMLDivElement>) => {
-    const target = event.target;
-    if (!(target instanceof HTMLButtonElement)) { onClick?.(event); return; }
+    const target = event.target instanceof Element ? event.target.closest('button') : null;
+    if (!target) { onClick?.(event); return; }
     const block = target.closest<HTMLElement>('.reply-snippet');
     if (target.classList.contains('diagram-source') && block) {
       target.setAttribute('aria-pressed', String(block.classList.toggle('show-source')));
@@ -47,13 +47,9 @@ export function MarkdownHtml({ html, className, picture, onClick }: { html: stri
       const code = block?.querySelector('pre > code');
       if (!code) return;
       void copyText(code.textContent ?? '').then((ok) => {
-        const label = ok ? 'Copied' : 'Could not copy';
-        target.textContent = label;
-        target.setAttribute('aria-label', label);
-        window.setTimeout(() => {
-          target.textContent = 'Copy';
-          target.setAttribute('aria-label', 'Copy snippet');
-        }, 1600);
+        const say = (state: string, label: string) => { target.dataset.state = state; target.title = label; target.setAttribute('aria-label', label); };
+        say(ok ? 'done' : 'failed', ok ? 'Copied' : 'Could not copy');
+        window.setTimeout(() => say('idle', 'Copy snippet'), 1600);
       });
     } else onClick?.(event);
   };
