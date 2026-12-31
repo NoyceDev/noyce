@@ -1,7 +1,7 @@
 // An owner shares a chat and a guest sees it: a real Noyce, the relay that is deployed, the console
 // and the guest's own page, each in a browser of its own.
 import { type ChildProcess, spawn } from 'node:child_process';
-import { appendFile, readFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { type AddressInfo, createServer } from 'node:net';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -10,8 +10,31 @@ import { componentFixture } from './component-fixture';
 import { type Daemon, startDaemon } from './daemon';
 import { AxeBuilder } from './fixtures';
 
-const CHAT = 'claude-code:11111111-1111-4111-8111-111111111111';
-const LOG = 'claude/projects/-work-console-demo/11111111-1111-4111-8111-111111111111.jsonl';
+const ID = '51515151-5151-4151-8151-515151515151';
+const CHAT = `claude-code:${ID}`;
+const LOG = `claude/projects/-work-shop/${ID}.jsonl`;
+/** A folder and a command that only the owner may see. */
+const FOLDER = '/home/owner-account/plans';
+const COMMAND = 'cat /etc/only-for-the-owner';
+
+let line = 0;
+/** One line of Claude Code's own log, as Claude Code writes it. */
+function logged(role: 'user' | 'assistant', content: unknown): string {
+  line += 1;
+  const message = role === 'user' ? { role, content }
+    : { id: `msg_${line}`, type: 'message', role, model: 'claude-sonnet-4-5', content, usage: { input_tokens: 1, output_tokens: 1 } };
+  return `${JSON.stringify({ type: role, uuid: `guest-${line}`, sessionId: ID, timestamp: new Date().toISOString(), cwd: '/work/shop', message })}\n`;
+}
+async function seedWith(home: string): Promise<void> {
+  await mkdir(path.dirname(path.join(home, LOG)), { recursive: true });
+  await writeFile(path.join(home, LOG), [
+    logged('user', `Add a dark theme to the shop\n\nAttached files:\n- ${FOLDER}/theme plan.md`),
+    logged('assistant', [{ type: 'text', text: 'I look at the styles first.' }]),
+    logged('assistant', [{ type: 'tool_use', id: 'toolu_1', name: 'Bash', input: { command: COMMAND } }]),
+    logged('user', [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'what-the-command-printed' }]),
+    logged('assistant', [{ type: 'text', text: 'The dark theme is **ready**.' }]),
+  ].join(''));
+}
 let relay: ChildProcess, relayUrl: string, desk: Daemon, page: string, fixture: Awaited<ReturnType<typeof componentFixture>>;
 
 test.beforeAll(async () => {
@@ -24,7 +47,7 @@ test.beforeAll(async () => {
   relayUrl = `ws://127.0.0.1:${port}/relay`;
   fixture = await componentFixture('fixtures/join-page.tsx');
   page = await readFile(fixture.script, 'utf8');
-  desk = await startDaemon({ env: { NOYCE_REMOTE_RELAY_URL: relayUrl } });
+  desk = await startDaemon({ seedWith, env: { NOYCE_REMOTE_RELAY_URL: relayUrl } });
 });
 test.afterAll(async () => { relay?.kill(); await desk?.stop(); await fixture?.dispose(); });
 test.beforeEach(async () => {
@@ -86,13 +109,17 @@ test('a guest sees nothing until the owner lets them in, then the chat as it goe
   const asks = dialog.getByRole('listitem').filter({ hasText: 'Mia asks to see this chat' });
   await expect(asks).toContainText(code);
   await asks.getByRole('button', { name: 'Let in' }).click();
-  await expect(at.locator('.reply').first()).toBeVisible();
+  await expect(at.locator('.reply', { hasText: 'The dark theme is ready.' })).toBeVisible();
+  // They see that a tool ran and which file was attached, not what the tool did or where the file is.
+  await expect(at.locator('.join-steps')).toHaveText('1 step: Bash');
+  await expect(at.locator('.bubble-wrap')).toContainText('theme plan.md');
+  for (const secret of [FOLDER, COMMAND, 'what-the-command-printed', '/work/shop']) expect(await at.content()).not.toContain(secret);
   await expect(at.getByText('You can read, until')).toBeVisible();
   await expect(at.getByRole('textbox')).toHaveCount(0);
   await expect(dialog.getByRole('listitem').filter({ hasText: 'Mia' })).toContainText('Here now');
 
   // What the agent says next shows by itself.
-  await appendFile(path.join(desk.home, LOG), `${JSON.stringify({ type: 'assistant', uuid: 'guest-new-1', sessionId: '11111111-1111-4111-8111-111111111111', timestamp: new Date().toISOString(), cwd: '/work/console-demo', message: { id: 'msg_guest_1', type: 'message', role: 'assistant', model: 'claude-sonnet-4-5', content: [{ type: 'text', text: 'All **green** for the guest.' }], usage: { input_tokens: 1, output_tokens: 1 } } })}\n`);
+  await appendFile(path.join(desk.home, LOG), logged('assistant', [{ type: 'text', text: 'All **green** for the guest.' }]));
   await expect(at.locator('.reply', { hasText: 'All green for the guest.' })).toBeVisible({ timeout: 20_000 });
 
   // The link is used up: whoever gets hold of it now learns nothing.
