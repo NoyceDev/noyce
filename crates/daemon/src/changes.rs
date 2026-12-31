@@ -30,7 +30,7 @@ pub(crate) const APPROVALS: &[&str] = &["approvals", "activity", "chats"];
 const ACTIVITY: &[&str] = &["activity"];
 const SETTINGS: &[&str] = &["settings"];
 const MCP: &[&str] = &["settings", "mcp"];
-pub(crate) const DEVICES: &[&str] = &["settings", "devices"];
+pub(crate) const DEVICES: &[&str] = &["devices"];
 const BOTS: &[&str] = &["bots", "automations"];
 const AUTOMATIONS: &[&str] = &["automations"];
 const PLUGINS: &[&str] = &["plugins", "settings"];
@@ -746,6 +746,12 @@ pub(crate) mod tests {
         assert!(request_topics("quick_actions", &read).is_empty());
         let saved = json!({"type":"quick_actions","action":"set","actions":[]});
         assert_eq!(request_topics("quick_actions", &saved), SETTINGS);
+    }
+
+    /// Phones come and go by themselves: with `settings` named, every view would read again.
+    #[test]
+    fn a_device_that_connects_is_no_changed_setting() {
+        assert_eq!(DEVICES, ["devices"]);
     }
 
     #[test]

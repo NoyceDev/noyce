@@ -42,6 +42,8 @@ test('every page is there at once when the person comes back', async ({ page, op
     await go(route);
     await expect(page.getByRole('heading', { name: title, level: 1 })).toBeVisible();
     await expect(loading(page, 'main'), title).toHaveCount(0);
+    // Left before its first answer, a page has nothing to come back to.
+    if (route === 'pulls' || route === 'tasks') await expect(page.getByText('Seen before').first(), title).toBeVisible();
     await page.waitForLoadState('networkidle');
   }
   const before = asked.filter((type) => type === 'tasks').length;
