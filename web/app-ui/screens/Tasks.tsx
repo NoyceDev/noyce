@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useListDetail } from '../ui/list-detail';
-import type { Chat, Model, Project, Source } from '../data/source';
+import { commandReply, type Chat, type Model, type Project, type Source } from '../data/source';
 import { BrandIcon } from '../ui/BrandIcon';
 import { Icon } from '../ui/Icon';
 import { MarkdownView } from '../ui/MarkdownView';
 import { EmptyState, StatusBadge } from '../ui/Primitives';
 import { Select, SelectOption } from '../ui/Select';
 import { LoadError, SkRows } from '../ui/Skeleton';
-import { announceChange } from '../data/changes';
+import { announceChange, useDataChanged } from '../data/changes';
+import { keptAge, useKept } from '../data/kept';
 import { onRovingKey } from '../ui/roving';
 import { explainServiceError } from '../ui/service-error';
 import { REMOTE_AGENTS, type Machine } from '../data/machines';
@@ -48,6 +49,12 @@ const PROVIDERS: Array<[Provider, string]> = [['github', 'GitHub'], ['linear', '
 const SETTINGS: Record<Provider, string> = { github: 'GitHub', linear: 'Linear', jira: 'Jira' };
 const AGENTS: Array<[string, string]> = REMOTE_AGENTS.map((a) => [a.agent, a.name]);
 const PAGE = 20;
+/** How long a list counts as up to date. An older one still shows while it is read again. */
+const FRESH_MS = 5 * 60_000;
+
+/** What a service answered for one source, filter and page. */
+interface Answer { items: Item[]; hasMore: boolean; stale?: string; unavailable?: string }
+const NOTHING: Item[] = [];
 const PROVIDER_KEY = 'noyce.tasks.provider';
 
 function safeUrl(url: string, provider: Provider): string {
@@ -107,12 +114,22 @@ export function Tasks({ source, projects: read, projectsFailed, chats, initialPr
   const [query, setQuery] = useState('');
   const [applied, setApplied] = useState('');
   const [page, setPage] = useState(0);
-  const [items, setItems] = useState<Item[] | null>(null);
-  const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
-  const [unavailable, setUnavailable] = useState('');
-  const [stale, setStale] = useState('');
+  const [failure, setFailure] = useState('');
+  // Only GitHub's issues are those of a project. For the others it is where the chat starts.
+  const repo = provider === 'github' ? folder : '';
+  const asked = `tasks ${JSON.stringify([provider, repo, stateFilter, mine, applied, page])}`;
+  const [kept, setAnswer] = useKept<Answer | null>(source, asked, null);
+  // Another filter of the same list: the one before stays until the new one is there.
+  const before = useRef<{ list: string; answer: Answer } | null>(null);
+  const list = `${provider} ${repo}`;
+  if (kept) before.current = { list, answer: kept };
+  const answer = kept ?? (!failure && before.current?.list === list ? before.current.answer : null);
+  const error = kept ? '' : failure;
+  const items = answer?.items ?? (error ? NOTHING : null);
+  const hasMore = answer?.hasMore ?? false;
+  const unavailable = answer?.unavailable ?? '';
+  const stale = answer?.stale || (kept ? failure : '');
   const [selected, setSelected] = useState<Item | null>(null);
   const detail = useListDetail(selected?.key ?? null);
   const closeIssue = detail.open;
@@ -156,43 +173,50 @@ export function Tasks({ source, projects: read, projectsFailed, chats, initialPr
     return () => { alive = false; };
   }, [source]);
 
-  // Only GitHub's issues are those of a project. For the others it is where the chat starts.
-  const repo = provider === 'github' ? folder : '';
   const load = useCallback(async () => {
     const ticket = ++request.current;
-    // A new source or filter never shows the previous list under its heading.
-    setLoading(true); setError(''); setUnavailable(''); setStale(''); setActionError('');
+    setLoading(true); setFailure(''); setActionError('');
     try {
       if (provider === 'jira') {
-        const issues = await searchJiraIssues(source, { q: applied, mine });
-        if (ticket !== request.current) return;
-        setItems(issues.map(fromJira));
-        setHasMore(false);
+        setAnswer({ items: (await searchJiraIssues(source, { q: applied, mine })).map(fromJira), hasMore: false });
         return;
       }
       // Said below: which of no project, still reading or not connected it is.
-      if (provider === 'github' && !repo) { setItems([]); setHasMore(false); return; }
+      if (provider === 'github' && !repo) { setAnswer({ items: [], hasMore: false }); return; }
       const reply = await source.command({
         type: 'tasks', provider, state: stateFilter, query: applied, page, page_size: PAGE, mine,
         ...(provider === 'github' ? { repo_path: repo } : {}),
       }, 'tasks', 20000);
-      if (ticket !== request.current) return;
-      if (typeof reply.unavailable === 'string' && reply.unavailable) { setItems([]); setHasMore(false); setUnavailable(reply.unavailable); return; }
-      if (typeof reply.error === 'string' && reply.error) { setItems([]); setHasMore(false); setError(reply.error); return; }
-      setItems(Array.isArray(reply.tasks) ? (reply.tasks as DaemonTask[]).map(fromDaemon) : []);
-      setHasMore(reply.has_more === true);
-      if (reply.stale === true) setStale(typeof reply.warning === 'string' ? reply.warning : 'Could not refresh.');
+      if (typeof reply.unavailable === 'string' && reply.unavailable) { setAnswer({ items: [], hasMore: false, unavailable: reply.unavailable }); return; }
+      if (typeof reply.error === 'string' && reply.error) {
+        // Signed out there: what it listed before is not shown any more.
+        if (reply.revoked === true) setAnswer(null);
+        if (ticket === request.current) setFailure(reply.error);
+        return;
+      }
+      setAnswer({
+        items: Array.isArray(reply.tasks) ? (reply.tasks as DaemonTask[]).map(fromDaemon) : [],
+        hasMore: reply.has_more === true,
+        ...(reply.stale === true ? { stale: typeof reply.warning === 'string' ? reply.warning : 'Could not refresh.' } : {}),
+      });
     } catch (e) {
-      if (ticket !== request.current) return;
-      setItems([]); setHasMore(false);
-      setError(explainServiceError(e, SETTINGS[provider], `${SETTINGS[provider]} did not answer.`).text);
+      if (provider === 'jira' && commandReply(e)?.code === 'jira_not_configured') { setAnswer({ items: [], hasMore: false, unavailable: (e as Error).message }); return; }
+      if (ticket === request.current) setFailure(explainServiceError(e, SETTINGS[provider], `${SETTINGS[provider]} did not answer.`).text);
     } finally {
       if (ticket === request.current) setLoading(false);
     }
-  }, [applied, mine, page, provider, repo, source, stateFilter]);
+  }, [applied, mine, page, provider, repo, setAnswer, source, stateFilter]);
 
-  useEffect(() => { setItems(null); setSelected(null); closeIssue(''); }, [closeIssue, provider, repo]);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { setSelected(null); closeIssue(''); }, [closeIssue, provider, repo]);
+  // What is not five minutes old is not asked for again, unless the person does.
+  useEffect(() => {
+    if (keptAge(source, asked) > FRESH_MS) void load();
+    else { request.current += 1; setLoading(false); setFailure(''); }
+    const timer = window.setInterval(() => { if (!document.hidden) void load(); }, FRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [asked, load, source]);
+  // Another profile, or an account connected in Settings: it is another list.
+  useDataChanged(source, ['profiles', 'settings'], () => void load(), 400);
   useEffect(() => {
     setSelected((prev) => (prev && items?.some((i) => i.key === prev.key) ? prev : items?.[0] ?? null));
   }, [items]);
@@ -343,7 +367,7 @@ export function Tasks({ source, projects: read, projectsFailed, chats, initialPr
           </div>
         )}
 
-        <div className="op-tasks-split" data-open={detail.isOpen || undefined}>
+        <div className="op-tasks-split" data-open={detail.isOpen || undefined} data-empty={(items?.length === 0 && !loading) || undefined}>
           <div className="op-tasks-list-col" aria-label={listLabel} aria-busy={loading}>
             <form className="op-tasks-search" onSubmit={(e) => { e.preventDefault(); setPage(0); setApplied(query.trim()); }}>
               <input type="search" className="input grow" aria-label={`Search ${listLabel}`} placeholder={provider === 'github' ? 'Search issues...' : provider === 'linear' ? 'Search by title or key (ENG-42)...' : 'Search by key or summary...'} value={query}

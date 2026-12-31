@@ -492,6 +492,8 @@ export interface InsightsComputer {
 
 /** The desktop's settings API. Local on the desktop; relayed over encrypted Remote elsewhere. */
 export interface DesktopApi {
+  /** The source this is the settings side of, when it has one. */
+  owner?: ChangeFeed;
   get<T>(path: string): Promise<T>;
   /** `timeoutMs` replaces the usual minute for work that takes longer, like a download. */
   post<T>(path: string, body?: unknown, timeoutMs?: number): Promise<T>;
@@ -501,6 +503,7 @@ export interface DesktopApi {
   file(path: string): Promise<Blob>;
 }
 
+import type { ChangeFeed } from './changes';
 import type { HostCapabilities, PairedHost, SwitchOffer } from './host-selection';
 import type { Place } from './new-chat-place';
 import type { Outbox } from './outbox';

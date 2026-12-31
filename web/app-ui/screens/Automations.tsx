@@ -3,6 +3,7 @@ import { onRovingKey } from '../ui/roving';
 import { useCallback, useEffect, useState } from 'react';
 import type { Source } from '../data/source';
 import { useDataChanged } from '../data/changes';
+import { useKept } from '../data/kept';
 import { BotsTab } from './automations/BotsTab';
 import { RunsTab } from './automations/RunsTab';
 import { ScheduledTasksTab } from './automations/ScheduledTasksTab';
@@ -13,9 +14,9 @@ const TABS: [Tab, string][] = [['tasks', 'Scheduled tasks'], ['bots', 'Bots'], [
 
 export function Automations({ source }: { source: Source }) {
   const [tab, setTab] = useState<Tab>('tasks');
-  const [runs, setRuns] = useState<Run[] | null>(null);
+  const [runs, setRuns] = useKept<Run[] | null>(source, 'automation runs', null);
   const [runsError, setRunsError] = useState('');
-  const [cliProfiles, setCliProfiles] = useState<CliProfile[]>([]);
+  const [cliProfiles, setCliProfiles] = useKept<CliProfile[]>(source, 'cli profiles', []);
 
   useEffect(() => {
     let alive = true;
@@ -25,11 +26,11 @@ export function Automations({ source }: { source: Source }) {
       })
       .catch(() => {});
     return () => { alive = false; };
-  }, [source]);
+  }, [source, setCliProfiles]);
 
   const refresh = useCallback(() => source.command({ type: 'automation_runs_list' }, 'automation_runs_list', 8000)
     .then((reply) => { setRuns(Array.isArray(reply.runs) ? (reply.runs as Run[]) : []); setRunsError(''); })
-    .catch((e: Error) => setRunsError(e.message || 'the desktop did not answer')), [source]);
+    .catch((e: Error) => setRunsError(e.message || 'the desktop did not answer')), [source, setRuns]);
   useEffect(() => {
     void refresh();
     const timer = window.setInterval(() => { if (!document.hidden) void refresh(); }, 3000);

@@ -1,36 +1,42 @@
 // Settings for lead chat workers: stop thresholds per provider, stall time, project checks.
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Source } from '../data/source';
+import { useKept } from '../data/kept';
 import { SkRows } from '../ui/Skeleton';
 import { limitLabel, parseBounded, type AgentChoice, type WorkerSettings } from '../ui/workers';
 import { useTransientNotice } from '../ui/live';
 import { Toast } from '../ui/Toast';
 
+const perAgentText = (s: WorkerSettings) => Object.fromEntries(Object.entries(s.stop_pct).map(([k, v]) => [k, String(v)]));
+
 export function WorkersSettings({ source }: { source: Source }) {
-  const [settings, setSettings] = useState<WorkerSettings | null>(null);
-  const [agents, setAgents] = useState<AgentChoice[]>([]);
-  const [stop, setStop] = useState('');
-  const [stall, setStall] = useState('');
-  const [checks, setChecks] = useState('');
-  const [perAgent, setPerAgent] = useState<Record<string, string>>({});
+  const [settings, setSettings] = useKept<WorkerSettings | null>(source, 'worker settings', null);
+  const [agents, setAgents] = useKept<AgentChoice[]>(source, 'worker agents', []);
+  const [stop, setStop] = useState(settings ? String(settings.default_stop_pct) : '');
+  const [stall, setStall] = useState(settings ? String(settings.stall_minutes) : '');
+  const [checks, setChecks] = useState(settings?.checks_command ?? '');
+  const [perAgent, setPerAgent] = useState<Record<string, string>>(settings ? perAgentText(settings) : {});
   const [error, setError] = useState('');
   const toast = useTransientNotice();
   const [, say] = toast;
   const [busy, setBusy] = useState(false);
 
-  const fill = (s: WorkerSettings) => {
+  // What is being typed is never replaced by an answer that was still on its way.
+  const typed = useRef(false);
+  const fill = useCallback((s: WorkerSettings) => {
     setSettings(s);
+    if (typed.current) return;
     setStop(String(s.default_stop_pct));
     setStall(String(s.stall_minutes));
     setChecks(s.checks_command);
-    setPerAgent(Object.fromEntries(Object.entries(s.stop_pct).map(([k, v]) => [k, String(v)])));
-  };
+    setPerAgent(perAgentText(s));
+  }, [setSettings]);
   const load = useCallback(() => {
     setError('');
     return source.command({ type: 'workers_settings' }, 'workers_settings', 15000)
       .then((r) => { fill(r.settings as WorkerSettings); setAgents(Array.isArray(r.agents) ? (r.agents as AgentChoice[]) : []); })
       .catch((e: Error) => setError(`Could not load worker settings: ${e.message || 'Noyce did not answer'}. Make sure the desktop app is running, then press Retry.`));
-  }, [source]);
+  }, [source, fill, setAgents]);
   useEffect(() => { void load(); }, [load]);
 
   const save = () => {
@@ -48,13 +54,13 @@ export function WorkersSettings({ source }: { source: Source }) {
     }
     setBusy(true); setError(''); say('');
     void source.command({ type: 'workers_settings_save', settings: { ...settings, default_stop_pct: defaultStop, stall_minutes: stallMinutes, checks_command: checks, stop_pct } }, 'workers_settings_save', 15000)
-      .then((r) => { fill(r.settings as WorkerSettings); say('Saved.'); })
+      .then((r) => { typed.current = false; fill(r.settings as WorkerSettings); say('Saved.'); })
       .catch((e: Error) => setError(e.message))
       .finally(() => setBusy(false));
   };
 
   return (
-    <section className="set-group" aria-label="Workers">
+    <section className="set-group" aria-label="Workers" onInput={() => { typed.current = true; }}>
       <h2>Workers</h2>
       <div className="set-card">
         {!settings && !error ? (

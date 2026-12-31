@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useKept } from '../data/kept';
 import type { Change, Chat, GitBranch, GitBranchDetail, GitLogEntry, GitStashEntry, Reply, Source } from '../data/source';
 import { commandReply } from '../data/source';
 import { Confirm } from './Confirm';
@@ -92,15 +93,15 @@ export function GitPane({
   // Branches starts collapsed: the list is long and most visits are for Changes or Push.
   const [branchesOpen, setBranchesOpen] = useState(false);
   const focusSearchOnOpen = useRef(false);
-  const [branches, setBranches] = useState<string[] | null>(null);
-  const [branchDetails, setBranchDetails] = useState<GitBranchDetail[]>([]);
+  const [branches, setBranches] = useKept<string[] | null>(source, `git branches ${chat.id}`, null);
+  const [branchDetails, setBranchDetails] = useKept<GitBranchDetail[]>(source, `git branch details ${chat.id}`, []);
   const [checkoutDirty, setCheckoutDirty] = useState<boolean | null>(null);
   const [branchQuery, setBranchQuery] = useState('');
   const [switchTarget, setSwitchTarget] = useState('');
   const [switchChoice, setSwitchChoice] = useState<(typeof dirtyChoices)[number] | null>(null);
   const [switchCommitMsg, setSwitchCommitMsg] = useState('');
-  const [stashes, setStashes] = useState<GitStashEntry[] | null>(null);
-  const [log, setCommits] = useState<GitLogEntry[] | null>(null);
+  const [stashes, setStashes] = useKept<GitStashEntry[] | null>(source, `git stashes ${chat.id}`, null);
+  const [log, setCommits] = useKept<GitLogEntry[] | null>(source, `git log ${chat.id}`, null);
   const commits = log ?? [];
   const [commitMsg, setCommitMsg] = useState('');
   const [dropTarget, setDropTarget] = useState<GitStashEntry | null>(null);
@@ -190,7 +191,7 @@ export function GitPane({
     } else {
       setLogError(`Could not load recent commits. ${lRes.status === 'rejected' && lRes.reason instanceof Error ? lRes.reason.message : 'The desktop returned no commit list.'} Use Refresh to retry.`);
     }
-  }, [source, chat.id, onStashesCount]);
+  }, [source, chat.id, onStashesCount, setBranches, setBranchDetails, setStashes, setCommits]);
 
   useEffect(() => {
     void loadAll();

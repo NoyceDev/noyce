@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useState, type FormEvent, type InputHTMLAttributes, type ReactNode } from 'react';
 import { askJake, type JakeAccount, type JakeMachines, type JakeState } from '../data/jake';
 import { announceChange, useDataChanged } from '../data/changes';
+import { useKept } from '../data/kept';
 import { NEEDS_KEY } from '../data/jake-sealed';
 import type { Model, Source } from '../data/source';
 import { AskButton, Confirm, useUndo } from '../ui/Confirm';
@@ -41,29 +42,32 @@ const KEEPS: [number, string][] = [[7, 'After a week'], [30, 'After a month'], [
 const AGENTS = ['codex', 'antigravity', 'opencode', 'claude-code'];
 const nameOf = (id: string) => TICKETS.find(([it]) => it === id)?.[1] ?? id;
 
+const NO_ACCOUNTS: JakeAccount[] = [];
+const NO_MACHINES: JakeMachines = {};
+
 export function JakeSettings({ source, connected, onOpen, onMeet }: { source: Source; /** Shows his introduction again. */ onMeet: () => void; /** Whether each service is signed in, by its page here. */ connected: Record<string, string | undefined>; onOpen: (section: 'Linear' | 'GitHub' | 'GitLab' | 'Bitbucket' | 'Jira' | 'Slack' | 'Discord') => void }) {
-  const [value, setValue] = useState<JakeSettings | null>(null);
+  const [state, take] = useKept<JakeState | null>(source, 'settings of jake', null);
   const [places, setPlaces] = useState<Place[]>([]);
-  const [accounts, setAccounts] = useState<JakeAccount[]>([]);
-  const [machines, setMachines] = useState<JakeMachines>({});
-  const [away, setAway] = useState('');
-  const [keyed, setKeyed] = useState(false);
   const [error, setError] = useState('');
   const [models, setModels] = useState<Model[]>([]);
   const [asking, setAsking] = useState<{ action: string; name: string } | null>(null);
   const undo = useUndo();
   const undoStart = useUndo();
-  const take = (state: JakeState) => { setValue(state.settings as unknown as JakeSettings); setAccounts(state.accounts ?? []); setMachines(state.machines ?? {}); setAway(state.away ?? ''); setKeyed(state.keyed === true); };
+  const value = (state?.settings ?? null) as unknown as JakeSettings | null;
+  const accounts = state?.accounts ?? NO_ACCOUNTS;
+  const machines = state?.machines ?? NO_MACHINES;
+  const away = state?.away ?? '';
+  const keyed = state?.keyed === true;
   const load = useCallback(() => {
     setError('');
     askJake(source, 'state', { looks: true }).then(take, (e: Error) => setError(e.message));
     source.projects().then((all) => setPlaces(all.flatMap((it) => (it.id ? [{ id: it.id, name: it.name }] : []))), () => undefined);
-  }, [source]);
+  }, [source, take]);
   useEffect(load, [load]);
   useEffect(() => { source.models().then(setModels, () => undefined); }, [source]);
   useDataChanged(source, ['jake'], load);
   const ask = (op: string, more: Record<string, unknown>) => { setError(''); return askJake(source, op, more).then(take, (e: Error) => setError(e.message)); };
-  const set = (patch: Partial<JakeSettings>) => { setValue((it) => it && { ...it, ...patch }); return ask('settings', { settings: patch }).then(() => undefined); };
+  const set = (patch: Partial<JakeSettings>) => { take((it) => it && { ...it, settings: { ...it.settings, ...patch } as JakeState['settings'] }); return ask('settings', { settings: patch }).then(() => undefined); };
   // A device without his key reads nothing of him. It can ask to be let in, and looks every few
   // seconds whether it was.
   const locked = !value && error === NEEDS_KEY;

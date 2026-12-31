@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type { DesktopApi, Source } from '../data/source';
+import { useKept } from '../data/kept';
 import { useDataChanged } from '../data/changes';
 import { Select, SelectOption } from '../ui/Select';
 import { AdvancedArea } from './Settings';
@@ -16,8 +17,8 @@ const blank: Profile = { id: '', name: '', command: '', args: [], directory: '',
 const lines = (value: string) => value ? value.split('\n') : [];
 
 export function GenericCliSettings({ api, source, onLaunched }: { api: DesktopApi; source: Source; onLaunched: (id: string) => void }) {
-  const [profiles, setProfiles] = useState<Profile[]>([]);
-  const [presets, setPresets] = useState<Preset[]>([]);
+  const [profiles, setProfiles] = useKept<Profile[]>(api, 'cli profile settings', []);
+  const [presets, setPresets] = useKept<Preset[]>(api, 'cli presets', []);
   const [profile, setProfile] = useState(blank);
   const [args, setArgs] = useState('');
   const [env, setEnv] = useState('');
@@ -38,7 +39,7 @@ export function GenericCliSettings({ api, source, onLaunched }: { api: DesktopAp
       if (active) { setProfiles(result.profiles); setPresets(result.presets); }
     }).catch(() => { if (active) setError('Could not load CLI profiles because the desktop did not answer. Reopen Settings and retry.'); });
     return () => { active = false; };
-  }, [api, heard]);
+  }, [api, heard, setProfiles, setPresets]);
 
   const edit = (item: Profile) => {
     setProfile(item);

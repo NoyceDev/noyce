@@ -6,6 +6,7 @@ import { EmptyState } from '../ui/Primitives';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { commandReply, type Source } from '../data/source';
 import { useDataChanged } from '../data/changes';
+import { useKept } from '../data/kept';
 import { pluginsChanged, readZip, toBase64, type InstalledPlugin, type ManifestProblem, type PluginReview } from '../data/plugins';
 import { Confirm } from '../ui/Confirm';
 import { LoadingState, SkRows } from '../ui/Skeleton';
@@ -153,7 +154,7 @@ function AddPlugin({ source, busy, onReview, onCancel }: { source: Source; busy:
 }
 
 export function PluginsPanel({ source }: { source: Source }) {
-  const [plugins, setPlugins] = useState<InstalledPlugin[] | null>(null);
+  const [plugins, setPlugins] = useKept<InstalledPlugin[] | null>(source, 'plugins', null);
   const [loadError, setLoadError] = useState('');
   const [failure, setFailure] = useState<Failure | null>(null);
   const [adding, setAdding] = useState(false);
@@ -168,7 +169,7 @@ export function PluginsPanel({ source }: { source: Source }) {
     source.command({ type: 'plugin_list' }, 'plugin_list', 8000)
       .then((r) => setPlugins(Array.isArray(r.plugins) ? (r.plugins as InstalledPlugin[]) : []))
       .catch((e: Error) => setLoadError(e.message || 'the desktop did not answer'));
-  }, [source]);
+  }, [source, setPlugins]);
   useEffect(load, [load]);
   // A plugin installed, turned off or removed on another device shows here at once.
   useDataChanged(source, ['plugins'], load);

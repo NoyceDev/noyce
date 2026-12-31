@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useKept } from '../data/kept';
 import type { Project, Source } from '../data/source';
 import { type PullRequest, type PullRequestPage, type State, type Whose, STATES, WHOSE, badges, isWhose, matching, numberOf, problems, projectsOf } from '../data/pull-requests';
 import { BrandIcon } from '../ui/BrandIcon';
@@ -94,7 +95,7 @@ export function PullRequests({ source, onOpenChat, onOpenTab, onStart, onOpenSet
   onStart: (pr: PullRequest, project: Project) => void;
   onOpenSettings: (section: 'GitHub' | 'GitLab' | 'Bitbucket') => void;
 }) {
-  const [page, setPage] = useState<PullRequestPage | null>(null);
+  const [page, setPage] = useKept<PullRequestPage | null>(source, 'pull requests', null);
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
   const [whose, setWhose] = useState<Whose>('all');
@@ -139,7 +140,7 @@ export function PullRequests({ source, onOpenChat, onOpenTab, onStart, onOpenSet
     document.addEventListener('visibilitychange', onVisible);
     void look();
     return () => { stopped = true; window.clearTimeout(timer); document.removeEventListener('visibilitychange', onVisible); };
-  }, [source, asked]);
+  }, [source, asked, setPage]);
 
   const again = () => { refresh.current = true; setNote(''); setAsked((n) => n + 1); };
   const all = page?.pull_requests ?? [];
@@ -181,7 +182,7 @@ export function PullRequests({ source, onOpenChat, onOpenTab, onStart, onOpenSet
             })}
           </div>
           <span className="op-toolbar-spacer" />
-          <input type="search" className="input" style={{ width: 'min(240px, 100%)' }} aria-label="Search pull requests" placeholder="Search title, repo, branch..." value={query} onChange={(e) => { setQuery(e.target.value); setCount(SHOWN); }} />
+          <input type="search" className="input" style={{ flex: '100 1 110px', maxWidth: 240 }} aria-label="Search pull requests" placeholder="Search title, repo, branch..." value={query} onChange={(e) => { setQuery(e.target.value); setCount(SHOWN); }} />
           <Select aria-label="Project" value={projects.some((p) => p.id === project) ? project : ''} onValueChange={(id) => { setProject(id); setCount(SHOWN); }}>
             <SelectOption value="">All projects</SelectOption>
             {projects.map((p) => <SelectOption key={p.id} value={p.id}>{p.name}</SelectOption>)}

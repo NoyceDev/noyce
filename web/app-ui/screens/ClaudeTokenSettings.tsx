@@ -7,6 +7,7 @@ import type { DesktopApi } from '../data/source';
 import { Confirm } from '../ui/Confirm';
 import { CopyButton } from '../ui/Copy';
 import { PasswordInput } from '../ui/PasswordInput';
+import { useKept } from '../data/kept';
 import { SkRows } from '../ui/Skeleton';
 import { reason } from '../ui/format';
 import { SETUP_COMMAND, savedLabel, statusLabel, testLine, tokenProblem, when, type ClaudeTokenState } from '../ui/claude-token';
@@ -19,10 +20,10 @@ const PATH = 'settings/claude-token';
 /** This computer's token, then one section per WSL distro with Claude Code. Each distro keeps
  * its own token (made with claude setup-token inside it); none is shared with another. */
 export function ClaudeTokenSettings({ api }: { api: DesktopApi }) {
-  const [distros, setDistros] = useState<string[]>([]);
+  const [distros, setDistros] = useKept<string[]>(api, 'claude token distros', []);
   useEffect(() => {
     api.get<{ distros: { distro: string }[] }>(`${PATH}/wsl`).then((r) => setDistros((r.distros || []).map((d) => d.distro))).catch(() => setDistros([]));
-  }, [api]);
+  }, [api, setDistros]);
   return (
     <>
       <TokenSection api={api} />
@@ -38,7 +39,7 @@ function TokenSection({ api, distro }: { api: DesktopApi; distro?: string }) {
   const heading = distro ? `Long-lived Claude token: WSL (${distro})` : 'Long-lived Claude token';
   const switchLabel = distro ? `Use a long-lived Claude token for Claude runs in WSL (${distro})` : 'Use a long-lived Claude token for every Claude run in Noyce';
   const command = distro ? `wsl -d ${distro} claude setup-token` : SETUP_COMMAND;
-  const [state, setState] = useState<ClaudeTokenState | null>(null);
+  const [state, setState] = useKept<ClaudeTokenState | null>(api, `claude token ${path}`, null);
   const [loadError, setLoadError] = useState('');
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState<'' | 'save' | 'test' | 'remove' | 'switch'>('');
@@ -52,7 +53,7 @@ function TokenSection({ api, distro }: { api: DesktopApi; distro?: string }) {
     api.get<ClaudeTokenState>(path).then(setState).catch((e: unknown) => {
       setLoadError(`Could not load the Claude token setting: ${reason(e, 'the desktop did not answer')}. Reopen Settings to try again.`);
     });
-  }, [api, path]);
+  }, [api, path, setState]);
   useEffect(load, [load]);
 
   const run = async (kind: typeof busy, work: () => Promise<ClaudeTokenState>, done?: (next: ClaudeTokenState) => string) => {

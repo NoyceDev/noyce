@@ -2,6 +2,7 @@
 // token xapp), with a pasted token or incoming webhook under "Other ways to connect". Then a
 // default channel, per-project overrides, and metadata-only events.
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useKept } from '../data/kept';
 import type { DesktopApi } from '../data/source';
 import { Icon } from '../ui/Icon';
 import { EmptyState } from '../ui/Primitives';
@@ -171,7 +172,7 @@ function ChannelPicker({
 }
 
 export function SlackSettings({ api }: { api: DesktopApi }) {
-  const [settings, setSettings] = useState<SlackSettingsState | null>(null);
+  const [settings, setSettings] = useKept<SlackSettingsState | null>(api, 'slack', null);
   const [secretInput, setSecretInput] = useState('');
   const [channels, setChannels] = useState<SlackChannel[]>([]);
   const [channelsLoading, setChannelsLoading] = useState(false);
@@ -213,7 +214,7 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
       setSettings(EMPTY_SETTINGS);
       failNotice(err, 'Could not load Slack settings from the desktop daemon.', 'connection', () => void loadSettings());
     }
-  }, [api, failNotice]);
+  }, [api, failNotice, setSettings]);
 
   const loadChannels = useCallback(async (): Promise<void> => {
     setChannelsLoading(true);

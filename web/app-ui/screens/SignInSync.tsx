@@ -5,6 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEve
 import { CommandError, type Source } from '../data/source';
 import { loadMachines, machineName, type SshTarget } from '../data/machines';
 import { Group, Row, Switch } from './Settings';
+import { useKept } from '../data/kept';
 import { SkSettings } from '../ui/Skeleton';
 
 type Agent = { id: string; name: string; on: boolean; available: boolean; note?: string | null };
@@ -102,7 +103,7 @@ function ApproveHost({ host, locked, onApprove }: { host: Host; locked: boolean;
 
 /** `host` names the computer the phone or website is connected to; the desktop leaves it out. */
 export function SignInSync({ source, host }: { source: Source; host?: string }) {
-  const [view, setView] = useState<View | null>(null);
+  const [view, setView] = useKept<View | null>(source, 'sign-in sync', null);
   const [targets, setTargets] = useState<SshTarget[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -148,7 +149,7 @@ export function SignInSync({ source, host }: { source: Source; host?: string }) 
     } finally {
       if (acting) { changing.current = false; setBusy(false); }
     }
-  }, [source]);
+  }, [source, setView]);
 
   useEffect(() => {
     if (unsupported) return undefined;

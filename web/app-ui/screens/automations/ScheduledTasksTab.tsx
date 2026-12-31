@@ -5,6 +5,7 @@ import { useListDetail } from '../../ui/list-detail';
 import { type FormEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { Model, Source } from '../../data/source';
 import { useDataChanged } from '../../data/changes';
+import { useKept } from '../../data/kept';
 import { Select, SelectOption } from '../../ui/Select';
 import { LoadingState, SkRows } from '../../ui/Skeleton';
 import { Switch } from '../Settings';
@@ -32,7 +33,7 @@ const WHEN_OPTIONS: [When, string][] = [
 const DOCS = 'https://noyce.dev/docs/automations';
 
 export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }: { source: Source; runs: Run[]; cliProfiles?: CliProfile[]; onShowRuns: () => void }) {
-  const [jobs, setJobs] = useState<Job[] | null>(null);
+  const [jobs, setJobs] = useKept<Job[] | null>(source, 'automation jobs', null);
   const [loadError, setLoadError] = useState('');
   const [editing, setEditing] = useState<'new' | string | null>(null);
   const [form, setForm] = useState<FormState>(defaultForm);
@@ -76,7 +77,7 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
     source.command({ type: 'automation_jobs_list' }, 'automation_jobs_list', 8000)
       .then((reply) => setJobs(Array.isArray(reply.jobs) ? (reply.jobs as Job[]) : []))
       .catch((e: Error) => setLoadError(e.message || 'the desktop did not answer'));
-  }, [source]);
+  }, [source, setJobs]);
   useEffect(load, [load]);
   // A task saved, paused or deleted in another window or on the phone shows here at once.
   useDataChanged(source, ['automations'], load);
@@ -199,7 +200,7 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
         <div className="op-spec-cell"><span className="op-spec-label">Active tasks</span><span className="op-spec-val">{activeCount} <span className="op-spec-sub">of {live.length} enabled</span></span></div>
         <div className="op-spec-cell"><span className="op-spec-label">Next scheduled run</span><span className="op-spec-val">{nextJob ? formatWhen(new Date(nextJob.next_run_at), now) : '-'} <span className="op-spec-sub">{nextJob ? nextJob.name : 'no upcoming run'}</span></span></div>
         <div className="op-spec-cell"><span className="op-spec-label">Needs approval</span><span className={`op-spec-val${needsApprovalCount > 0 ? ' warn' : ''}`}>{needsApprovalCount} <span className="op-spec-sub">{needsApprovalCount === 1 ? 'run waiting' : 'runs waiting'}</span></span></div>
-        <div className="op-spec-cell" style={{ flexFlow: 'row wrap', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+        <div className="op-spec-cell" style={{ flexFlow: 'row wrap', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
             <span className="op-spec-label">Last 24 hours</span>
             <span className="op-spec-val">{passed24h} <span className="op-spec-sub">passed{failed24h > 0 ? ` · ${failed24h} failed` : ''}</span></span>

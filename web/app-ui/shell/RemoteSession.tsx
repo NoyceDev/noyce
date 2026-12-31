@@ -11,6 +11,7 @@ import { Icon } from '../ui/Icon';
 import { CopyButton } from '../ui/Copy';
 import { Confirm } from '../ui/Confirm';
 import { InstallQuestion, type InstallKind } from '../ui/AgentInstall';
+import { useKept } from '../data/kept';
 import { SkRows } from '../ui/Skeleton';
 import { Select, SelectOption } from '../ui/Select';
 import { ago, reason } from '../ui/format';
@@ -254,12 +255,14 @@ interface AlwaysOnModal {
   syncAgents: string[];
 }
 
+const NONE = {};
+
 export function SshPanel({ source, refreshKey = 0, onLoading }: { source: Source; refreshKey?: number; onLoading?: (loading: boolean) => void }) {
   const uid = useId();
-  const [targets, setTargets] = useState<SshTarget[] | null>(null);
-  const [checks, setChecks] = useState<Record<string, SshCheck>>({});
-  const [alwaysOn, setAlwaysOn] = useState<Record<string, AlwaysOnStatus>>({});
-  const [tunnels, setTunnels] = useState<SshTunnel[]>([]);
+  const [targets, setTargets] = useKept<SshTarget[] | null>(source, 'ssh targets', null);
+  const [checks, setChecks] = useKept<Record<string, SshCheck>>(source, 'ssh checks', NONE);
+  const [alwaysOn, setAlwaysOn] = useKept<Record<string, AlwaysOnStatus>>(source, 'ssh always on', NONE);
+  const [tunnels, setTunnels] = useKept<SshTunnel[]>(source, 'ssh tunnels', []);
   const [testing, setTesting] = useState<string[]>([]);
   const [alwaysOnBusy, setAlwaysOnBusy] = useState<Record<string, string>>({});
   const [alwaysOnModal, setAlwaysOnModal] = useState<AlwaysOnModal | null>(null);
@@ -306,7 +309,7 @@ export function SshPanel({ source, refreshKey = 0, onLoading }: { source: Source
       .then((r) => { setTargets(r.targets); setChecks(r.checks); setAlwaysOn(r.alwaysOn); setTunnels(r.tunnels); setForwardTarget((v) => v || r.targets[0]?.id || ''); })
       .catch((e: Error) => { setError(`Could not load your machines: ${reason(e, 'no answer')}.`); setTargets((t) => t ?? []); })
       .finally(() => onLoading?.(false));
-  }, [source, onLoading]);
+  }, [source, onLoading, setTargets, setChecks, setAlwaysOn, setTunnels]);
   useEffect(() => { void load(); }, [load, refreshKey]);
   // A target saved or removed on another device shows here at once.
   useDataChanged(source, ['ssh'], () => void load());
