@@ -817,9 +817,11 @@ impl NoyceChat {
         ask(&self.endpoint, "GET", path, None).await
     }
 
-    /// The model calls of the chat. The last ones are read from the agent's log a moment later.
+    /// The model calls of the chat. The last ones are read from the agent's log a moment later,
+    /// so this waits until two readings a second apart agree.
     async fn tokens(&self) -> Option<SessionTokens> {
-        for _ in 0..10 {
+        let mut last: Option<SessionTokens> = None;
+        for _ in 0..30 {
             let hosted = ask(
                 &self.endpoint,
                 "GET",
@@ -839,12 +841,14 @@ impl NoyceChat {
                     .and_then(|db| db.session_token_totals(id))
                     .ok()
             });
-            if let Some(totals) = totals.filter(|totals| totals.calls > 0) {
-                return Some(totals);
+            let totals = totals.filter(|totals| totals.calls > 0);
+            if totals.is_some() && totals == last {
+                return totals;
             }
+            last = totals.or(last);
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
-        None
+        last
     }
 
     fn routines(&self) -> Result<Option<String>, Error> {
