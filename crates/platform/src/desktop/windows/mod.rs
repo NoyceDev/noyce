@@ -13,7 +13,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use noyce_core::desktop::{
-    Action, DesktopNode, DesktopTree, Rect, WindowInfo, WindowRef, is_navigation_key,
+    Action, DesktopNode, DesktopTree, KeyChord, Rect, WindowInfo, WindowRef, is_navigation_key,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, SAFEARRAY,
@@ -461,6 +461,26 @@ impl Worker {
                     .get(&window.0)
                     .and_then(|c| c.elements.get(handle as usize))
                     .ok_or(Error::DesktopElementGone)?;
+                if let Action::SetValue(text) = pattern
+                    && let Some(field) = act::combo_edit(&self.auto, element)
+                {
+                    front()?;
+                    act::act_pattern(&field, &Action::Focus)?;
+                    if secure() {
+                        return Err(Error::DesktopSecureFocus);
+                    }
+                    // Over what is there: select it all, clear it, type.
+                    for (ctrl, key) in [(true, "a"), (false, "delete")] {
+                        act::press_key(&KeyChord {
+                            ctrl,
+                            alt: false,
+                            shift: false,
+                            meta: false,
+                            key: key.to_owned(),
+                        })?;
+                    }
+                    return act::type_text(text);
+                }
                 act::act_pattern(element, pattern)
             }
         }

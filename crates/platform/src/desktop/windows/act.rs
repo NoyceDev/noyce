@@ -127,6 +127,37 @@ pub(super) fn act_pattern(el: &IUIAutomationElement, action: &Action) -> Result<
     }
 }
 
+/// The text field of an editable combo box, when `el` is that field or the combo box itself.
+/// Such a box keeps what was typed into it (the file name in a Save window) and does not notice
+/// a value written from outside, so its text has to be typed.
+pub(super) fn combo_edit(
+    auto: &IUIAutomation,
+    el: &IUIAutomationElement,
+) -> Option<IUIAutomationElement> {
+    // SAFETY: COM calls on this thread's automation object and live elements; every failure
+    // reads as "not such a field".
+    unsafe {
+        let walker = auto.ControlViewWalker().ok()?;
+        let kind = |e: &IUIAutomationElement| e.CurrentControlType().ok();
+        if kind(el) == Some(UIA_EditControlTypeId) {
+            let parent = walker.GetParentElement(el).ok()?;
+            return (kind(&parent) == Some(UIA_ComboBoxControlTypeId)).then(|| el.clone());
+        }
+        if kind(el) != Some(UIA_ComboBoxControlTypeId) {
+            return None;
+        }
+        let mut child = walker.GetFirstChildElement(el).ok();
+        for _ in 0..COMBO_PARTS {
+            let part = child?;
+            if kind(&part) == Some(UIA_EditControlTypeId) {
+                return Some(part);
+            }
+            child = walker.GetNextSiblingElement(&part).ok();
+        }
+        None
+    }
+}
+
 /// Whether the keyboard focus is in a secure field. Unknown reads as yes.
 pub(super) fn focus_is_password(auto: &IUIAutomation) -> bool {
     // Right after the focused thing went away (a deleted file, a closed menu) there is no
@@ -282,6 +313,9 @@ fn char_keys(c: char) -> (Vec<INPUT>, bool) {
         .collect();
     (packets, false)
 }
+
+/// How many parts of a combo box are looked at for its text field.
+const COMBO_PARTS: usize = 8;
 
 /// How often the focused element is asked for before the window with the keyboard is asked.
 const FOCUS_TRIES: u32 = 4;
