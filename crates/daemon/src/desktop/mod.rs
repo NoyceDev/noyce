@@ -878,15 +878,14 @@ async fn run_steps(
     let allowed = allow(db, chat, agent, &tree.window, wanted, &risky).await?;
 
     let pointer = show_pointer(&*db.lock().await);
-    let (stop_area, mut book) = {
+    let mut book = {
         let mut desk = desk();
-        let area = desk.stop_area;
         let session = desk
             .session
             .as_mut()
             .filter(|s| s.chat == chat)
             .ok_or(STOPPED)?;
-        (area, std::mem::take(&mut session.book))
+        std::mem::take(&mut session.book)
     };
     show_session(agent, chat, &tree.window);
     status::update(|s| s.pointer = pointer);
@@ -910,7 +909,7 @@ async fn run_steps(
                     }
                 },
                 lock: true,
-                stop_area,
+                stop_area: &|| desk().stop_area,
                 glide: if pointer { GLIDE } else { Duration::ZERO },
                 stopped: &|| STOPS.load(Ordering::SeqCst) != stops,
                 on_step: &|event| {

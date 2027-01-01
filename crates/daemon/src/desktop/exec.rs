@@ -44,8 +44,9 @@ pub(super) struct Ctx<'a> {
     pub(super) may_act: &'a (dyn Fn(&WindowInfo) -> Result<(), String> + Sync),
     /// Hold the person's input back while steps run.
     pub(super) lock: bool,
-    /// Where clicks still go through while it is held back.
-    pub(super) stop_area: Option<Rect>,
+    /// Where clicks still go through while it is held back, asked for each time the hold is
+    /// renewed: the Stop button is often drawn only after the first step began.
+    pub(super) stop_area: &'a (dyn Fn() -> Option<Rect> + Sync),
     /// How long the drawn pointer takes to reach a control; the step waits for it.
     pub(super) glide: Duration,
     /// Whether the person stopped the run from the app.
@@ -192,15 +193,17 @@ pub(super) fn run(
     book: &mut IdBook,
     ctx: &Ctx<'_>,
 ) -> Report {
-    let mode = if ctx.lock {
-        InputWatch::Lock {
-            stop_area: ctx.stop_area,
+    let mode = || {
+        if ctx.lock {
+            InputWatch::Lock {
+                stop_area: (ctx.stop_area)(),
+            }
+        } else {
+            InputWatch::Watch
         }
-    } else {
-        InputWatch::Watch
     };
     // Where nothing can be watched (no permission yet), the run still works, unguarded by Esc.
-    let mut held = backend.watch_input(mode).unwrap_or(false);
+    let mut held = backend.watch_input(mode()).unwrap_or(false);
     let _unwatch = Unwatch(backend);
     let stop_at = backend.input().stop;
     let mut seen = backend.input().user;
@@ -335,7 +338,7 @@ pub(super) fn run(
 
         // Ask for the hold again: it ends by itself when nobody does.
         if ctx.lock {
-            held = backend.watch_input(mode).unwrap_or(false);
+            held = backend.watch_input(mode()).unwrap_or(false);
         }
         let place = match &step.target {
             Some(Target::Point { x, y }) => Some(Rect {
@@ -367,7 +370,7 @@ pub(super) fn run(
         let mut stop = None;
         let mut between = || {
             if ctx.lock {
-                held = backend.watch_input(mode).unwrap_or(false);
+                held = backend.watch_input(mode()).unwrap_or(false);
             }
             stop = halted(held, seen);
             stop.is_none()
@@ -677,7 +680,7 @@ pub(super) mod tests {
             approved: &approved,
             may_act: &|_| Ok(()),
             lock: true,
-            stop_area: None,
+            stop_area: &|| None,
             glide: Duration::ZERO,
             stopped: &|| false,
             on_step: &|_| {},
@@ -738,7 +741,7 @@ pub(super) mod tests {
             approved: &[],
             may_act: &|_| Ok(()),
             lock: false,
-            stop_area: None,
+            stop_area: &|| None,
             glide: Duration::ZERO,
             stopped: &|| false,
             on_step: &|_| {},
@@ -753,6 +756,42 @@ pub(super) mod tests {
         ));
         // Not asked to hold input back: it only watched.
         assert_eq!(fake.watches.lock().expect("watches")[0], InputWatch::Watch);
+    }
+
+    #[test]
+    fn a_stop_button_drawn_after_the_batch_began_is_let_through() {
+        let fake = Fake::settings();
+        // The app draws Stop, and says where, only once the first step is under way.
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let area = Rect {
+            x: 1000,
+            y: 14,
+            w: 560,
+            h: 48,
+        };
+        let ctx = Ctx {
+            level: Level::Full,
+            approved: &[],
+            may_act: &|_| Ok(()),
+            lock: true,
+            stop_area: &|| {
+                (asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0).then_some(area)
+            },
+            glide: Duration::ZERO,
+            stopped: &|| false,
+            on_step: &|_| {},
+        };
+        let tick = step(Op::Invoke, by_name(Role::CheckBox, "Use a proxy"), None);
+        let report = run(&fake, &fake.info, &[tick], &mut IdBook::new(), &ctx);
+        assert_eq!(report.end, End::Done);
+        let watches = fake.watches.lock().expect("watches").clone();
+        assert_eq!(watches[0], InputWatch::Lock { stop_area: None });
+        assert!(
+            watches.contains(&InputWatch::Lock {
+                stop_area: Some(area)
+            }),
+            "{watches:?}"
+        );
     }
 
     #[test]
@@ -806,7 +845,7 @@ pub(super) mod tests {
             approved: &[],
             may_act: &|_| Err("This window can only be looked at.".to_owned()),
             lock: true,
-            stop_area: None,
+            stop_area: &|| None,
             glide: Duration::ZERO,
             stopped: &|| false,
             on_step: &|_| {},
@@ -869,7 +908,7 @@ pub(super) mod tests {
             approved: &[],
             may_act: &|_| Ok(()),
             lock: true,
-            stop_area: None,
+            stop_area: &|| None,
             glide: Duration::ZERO,
             stopped: &|| false,
             on_step: &|_| {},
@@ -894,7 +933,7 @@ pub(super) mod tests {
             approved: &[],
             may_act: &|_| Ok(()),
             lock: true,
-            stop_area: None,
+            stop_area: &|| None,
             glide: Duration::ZERO,
             // The person stops it once the first part is in.
             stopped: &|| !typed(&fake).is_empty(),
@@ -916,7 +955,7 @@ pub(super) mod tests {
             approved: &[],
             may_act: &|_| Ok(()),
             lock: true,
-            stop_area: None,
+            stop_area: &|| None,
             glide: Duration::ZERO,
             stopped: &|| false,
             // The person presses Esc while the pointer is on its way to the second control.
@@ -945,7 +984,7 @@ pub(super) mod tests {
             approved: &[],
             may_act: &|_| Ok(()),
             lock: true,
-            stop_area: None,
+            stop_area: &|| None,
             glide: Duration::ZERO,
             stopped: &|| true,
             on_step: &|_| {},
@@ -971,7 +1010,7 @@ pub(super) mod tests {
             approved: &[],
             may_act: &|_| Ok(()),
             lock: true,
-            stop_area: None,
+            stop_area: &|| None,
             glide: Duration::ZERO,
             stopped: &|| false,
             on_step: &|_| fake.input.lock().expect("input").user += 1,
