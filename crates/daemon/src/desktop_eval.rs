@@ -571,12 +571,20 @@ pub fn save_report(path: &Path, report: &DesktopEvalReport) -> Result<(), Error>
 /// Starts real agents through a `noyce daemon` of the benchmark's own, and uses the real system.
 pub struct NoyceLauncher {
     ended: watch::Receiver<bool>,
+    models: Vec<(String, String)>,
 }
 
 impl NoyceLauncher {
     /// A launcher that Ctrl+C ends. Needs a tokio runtime.
     #[must_use]
     pub fn new() -> Self {
+        Self::with_models(Vec::new())
+    }
+
+    /// [`NoyceLauncher::new`] where the agents of `models` (agent id, model) run that model
+    /// instead of their own default.
+    #[must_use]
+    pub fn with_models(models: Vec<(String, String)>) -> Self {
         let (end, ended) = watch::channel(false);
         tokio::spawn(async move {
             // Without the signal there is no Ctrl+C to end it; the sender stays either way.
@@ -585,7 +593,7 @@ impl NoyceLauncher {
             }
             end.closed().await;
         });
-        Self { ended }
+        Self { ended, models }
     }
 }
 
@@ -925,7 +933,15 @@ impl Launcher for NoyceLauncher {
             &chat.endpoint,
             "POST",
             "/api/v1/sessions/launch".to_owned(),
-            Some(json!({ "agent": start.agent, "repo_path": work })),
+            Some(json!({
+                "agent": start.agent,
+                "repo_path": work,
+                "model": self
+                    .models
+                    .iter()
+                    .find(|(agent, _)| agent == start.agent)
+                    .map(|(_, model)| model),
+            })),
         )
         .await
         .ok_or_else(|| {

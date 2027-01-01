@@ -55,6 +55,10 @@ pub(crate) struct DesktopArgs {
     /// How often each case is run.
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
     runs: u32,
+    /// The model an agent runs, as `agent=model`, instead of the agent's own default. Can be
+    /// given more than once.
+    #[arg(long = "model", value_name = "AGENT=MODEL", value_parser = agent_model)]
+    models: Vec<(String, String)>,
     /// Print the report as JSON.
     #[arg(long)]
     json: bool,
@@ -64,6 +68,15 @@ pub(crate) struct DesktopArgs {
     /// Where to store the report, instead of the `evals` folder of Noyce.
     #[arg(long)]
     out: Option<PathBuf>,
+}
+
+fn agent_model(word: &str) -> Result<(String, String), String> {
+    match word.split_once('=') {
+        Some((agent, model)) if !agent.is_empty() && !model.is_empty() => {
+            Ok((agent.to_owned(), model.to_owned()))
+        }
+        _ => Err("write it as agent=model, such as codex=gpt-6-luna".to_owned()),
+    }
 }
 
 /// The word for a suite on the command line.
@@ -128,7 +141,7 @@ async fn run_desktop(args: DesktopArgs) -> Result<()> {
         arms: &arms,
         runs: args.runs,
     };
-    let launcher = desktop_eval::NoyceLauncher::new();
+    let launcher = desktop_eval::NoyceLauncher::with_models(args.models.clone());
     let report = desktop_eval::run_suite(plan, &launcher, |line| eprintln!("{line}")).await?;
     // Printed first, so that a report that cannot be stored is not lost.
     if args.json {
