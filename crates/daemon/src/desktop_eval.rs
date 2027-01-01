@@ -878,7 +878,10 @@ impl Chat for NoyceChat {
                 answered,
             });
         };
-        working |= setup["busy"] == true || !setup["blocker"].is_null();
+        // An agent that waits at a question of its own in its terminal (to run a command, say)
+        // gets no answer here: that is not work, so the run ends after the quiet time instead of
+        // waiting out the longest one.
+        working |= setup["busy"] == true;
         if !working && let Some(limit) = setup["limit_message"].as_str() {
             return Err(Error::Agent(format!("The agent is out of usage: {limit}")));
         }

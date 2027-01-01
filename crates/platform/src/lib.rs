@@ -58,6 +58,9 @@ pub enum Error {
     /// The app did not answer in time.
     #[error("The app did not answer in time.")]
     DesktopTimeout,
+    /// Typing this key by key would take longer than one action may.
+    #[error("That is too much to type key by key. Use set_text, or type it in smaller parts.")]
+    DesktopTooMuchToType,
     /// Something that is not the app is at the point that would be clicked.
     #[error("Another window is in the way at that point, so Noyce did not click.")]
     DesktopCovered,

@@ -205,34 +205,105 @@ fn press(vk: VIRTUAL_KEY) -> [INPUT; 2] {
     ]
 }
 
-/// Types text as the keyboard would, any script.
-pub(super) fn type_text(text: &str) -> Result<(), Error> {
-    let mut inputs = Vec::new();
-    for c in text.chars() {
-        match c {
-            '\r' => {}
-            '\n' => inputs.extend(press(VK_RETURN)),
-            '\t' => inputs.extend(press(VK_TAB)),
-            c => {
-                let mut units = [0u16; 2];
-                for unit in c.encode_utf16(&mut units) {
-                    inputs.push(key_input(VIRTUAL_KEY(0), *unit, KEYEVENTF_UNICODE));
-                    inputs.push(key_input(
-                        VIRTUAL_KEY(0),
-                        *unit,
-                        KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
-                    ));
-                }
-            }
-        }
-        // Apps drop keys from one very large burst.
-        if inputs.len() >= 64 {
-            send(&inputs)?;
-            inputs.clear();
-            std::thread::sleep(Duration::from_millis(2));
+/// The keys for one character, and whether it has a key of its own on the current keyboard
+/// layout (with Shift when it needs it). One that has none is sent as a packet.
+fn char_keys(c: char) -> (Vec<INPUT>, bool) {
+    let mut units = [0u16; 2];
+    let units = c.encode_utf16(&mut units);
+    if let [unit] = *units {
+        // SAFETY: plain call.
+        let scan = unsafe { VkKeyScanW(unit) };
+        // Bit 0 of the high byte is Shift; Ctrl or Alt there would be a shortcut, not a letter.
+        if scan != -1 && (scan >> 8) & !1 == 0 {
+            let key = press(VIRTUAL_KEY((scan & 0xff) as u16));
+            let keys = if (scan >> 8) & 1 == 1 {
+                let mut keys = vec![key_input(VK_SHIFT, 0, KEYBD_EVENT_FLAGS(0))];
+                keys.extend(key);
+                keys.push(key_input(VK_SHIFT, 0, KEYEVENTF_KEYUP));
+                keys
+            } else {
+                key.to_vec()
+            };
+            return (keys, true);
         }
     }
-    send(&inputs)
+    let packets = units
+        .iter()
+        .flat_map(|unit| {
+            [
+                key_input(VIRTUAL_KEY(0), *unit, KEYEVENTF_UNICODE),
+                key_input(VIRTUAL_KEY(0), *unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
+            ]
+        })
+        .collect();
+    (packets, false)
+}
+
+/// How long an app gets to take one key before the next. Windows 11 Notepad drops keys that
+/// arrive faster, and takes a shortcut sent right after them for a letter.
+const KEY_GAP: Duration = Duration::from_millis(10);
+/// The same around a character sent as a packet, which that app mixes up with its neighbours
+/// for longer.
+const PACKET_GAP: Duration = Duration::from_millis(40);
+/// Between Shift and the key it is held for.
+const SHIFT_GAP: Duration = Duration::from_millis(5);
+/// The longest typing may take: well inside the time one action has, and inside the time the
+/// person's input is held back for.
+const TYPING_MAX: Duration = Duration::from_secs(6);
+
+/// Types text as the keyboard would, any script.
+pub(super) fn type_text(text: &str) -> Result<(), Error> {
+    let keys: Vec<(Vec<INPUT>, Duration)> = text
+        .chars()
+        .filter(|c| *c != '\r')
+        .map(|c| match c {
+            '\n' => (press(VK_RETURN).to_vec(), KEY_GAP),
+            '\t' => (press(VK_TAB).to_vec(), KEY_GAP),
+            c => {
+                let (keys, own) = char_keys(c);
+                (keys, if own { KEY_GAP } else { PACKET_GAP })
+            }
+        })
+        .collect();
+    // Past the time an action has, the typing would go on after the caller gave up.
+    let switches = keys
+        .windows(2)
+        .filter(|pair| pair[0].1 != pair[1].1)
+        .count() as u32;
+    let shifted = keys.iter().filter(|(keys, _)| keys.len() == 4).count() as u32;
+    let needed = keys.iter().map(|(_, gap)| *gap).sum::<Duration>()
+        + PACKET_GAP * 4 * switches
+        + SHIFT_GAP * 2 * shifted;
+    if needed > TYPING_MAX {
+        return Err(Error::DesktopTooMuchToType);
+    }
+    let mut after_packet = false;
+    for (keys, gap) in keys {
+        // Going from keys to packets and back, the app needs longer still: it loses the Shift
+        // of a key that comes soon after a packet.
+        if (gap == PACKET_GAP) != after_packet {
+            std::thread::sleep(PACKET_GAP * 4);
+        }
+        // Shift gets a moment of its own on each side: sent in one go with its key, the app now
+        // and then takes the key without it.
+        if let [shift, key @ .., unshift] = keys.as_slice()
+            && key.len() == 2
+            && gap == KEY_GAP
+        {
+            send(std::slice::from_ref(shift))?;
+            std::thread::sleep(SHIFT_GAP);
+            send(key)?;
+            std::thread::sleep(SHIFT_GAP);
+            send(std::slice::from_ref(unshift))?;
+        } else {
+            send(&keys)?;
+        }
+        std::thread::sleep(gap);
+        after_packet = gap == PACKET_GAP;
+    }
+    // The app is still taking the last keys.
+    std::thread::sleep(PACKET_GAP);
+    Ok(())
 }
 
 fn named_key(name: &str) -> Option<VIRTUAL_KEY> {
