@@ -1,0 +1,163 @@
+//! Computer use: reading and operating desktop apps through each system's accessibility
+//! interface. One sync trait, one implementation per operating system. Everything here that
+//! decides (what to show an agent, who may do what) lives in `noyce_core::desktop`.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use noyce_core::desktop::{Action, DesktopTree, Rect, WindowInfo, WindowRef};
+
+use crate::Error;
+
+#[cfg(target_os = "windows")]
+mod windows;
+
+/// Longest side of a screenshot handed to an agent.
+pub const SCREENSHOT_MAX_EDGE: u32 = 1_280;
+/// Changes closer together than this count as one.
+pub const EVENT_DEBOUNCE_MS: u64 = 50;
+/// A window nobody read for this long is forgotten.
+pub const CACHE_IDLE_SECS: u64 = 120;
+/// Most windows remembered at once.
+pub const MAX_CACHED_WINDOWS: usize = 3;
+/// Marks input Noyce itself sends, so it is never taken for the person's.
+pub const NOYCE_INPUT_MARK: usize = 0x4E4F_5943;
+
+/// Whether there is a desktop a person can see.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesktopSession {
+    /// Yes, and it is unlocked.
+    Available,
+    /// There is one, but it is locked or switched away.
+    Locked,
+    /// No: a server, a service session, or a system Noyce has no backend for.
+    Unavailable(&'static str),
+}
+
+/// Counters of what the person did since input watching began.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct InputSeq {
+    /// Goes up with every key press, click or mouse move by the person.
+    pub user: u64,
+    /// Goes up when the person pressed Esc: stop now.
+    pub stop: u64,
+}
+
+/// How long an input lock lasts unless it is asked for again. A daemon that hangs therefore
+/// gives the mouse and keyboard back by itself.
+pub const INPUT_LOCK_SECS: u64 = 10;
+
+/// What Noyce does with the person's own mouse and keyboard while an agent has the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputWatch {
+    /// Nothing: not watching.
+    Off,
+    /// Notice it (so the agent can pause), let it through.
+    Watch,
+    /// Hold back key presses, clicks and the wheel for [`INPUT_LOCK_SECS`]; ask again to
+    /// keep it. The pointer still moves, clicks inside `stop_area` (screen pixels; the Stop
+    /// button) go through, and Esc ends the lock at once and counts as stop. Where the
+    /// system cannot hold input back, this behaves as [`InputWatch::Watch`].
+    Lock {
+        /// Where clicks still go through.
+        stop_area: Option<Rect>,
+    },
+}
+
+/// A line of text read from a picture of a window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OcrLine {
+    /// The words.
+    pub text: String,
+    /// Where they are, from the window's top left corner.
+    pub bounds: Rect,
+}
+
+/// A picture of a window: 8-bit RGBA, row by row. Never written to disk.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Picture {
+    /// `width * height * 4` bytes.
+    pub rgba: Vec<u8>,
+    /// Pixels across.
+    pub width: u32,
+    /// Pixels down.
+    pub height: u32,
+}
+
+/// What a system can do for computer use. Every call may block for a short while; none is
+/// async. `handle` is [`noyce_core::desktop::DesktopNode::handle`] from the latest
+/// [`DesktopBackend::snapshot`] of that window; 0 is the window itself.
+pub trait DesktopBackend: Send + Sync {
+    /// The windows a person can see.
+    fn windows(&self) -> Result<Vec<WindowInfo>, Error>;
+    /// The controls of a window. Secure fields come without their value.
+    fn snapshot(&self, window: WindowRef) -> Result<DesktopTree, Error>;
+    /// Does one thing to one control.
+    fn act(&self, window: WindowRef, handle: u32, action: &Action) -> Result<(), Error>;
+    /// Waits until the window changed after `after_seq`; gives the new sequence number, or
+    /// [`Error::DesktopTimeout`].
+    fn wait_change(
+        &self,
+        window: WindowRef,
+        after_seq: u64,
+        timeout: Duration,
+    ) -> Result<u64, Error>;
+    /// A picture of the window, or of a part of it given from its top left corner.
+    fn capture(&self, window: WindowRef, region: Option<Rect>) -> Result<Picture, Error>;
+    /// The text in a picture of the window.
+    fn ocr(&self, window: WindowRef, region: Option<Rect>) -> Result<Vec<OcrLine>, Error>;
+    /// Puts the window in front, for steps that need the real mouse or keyboard.
+    fn bring_to_front(&self, window: WindowRef) -> Result<(), Error>;
+    /// Starts, changes or stops noticing (or holding back) the person's own mouse and
+    /// keyboard. Returns whether input is now held back.
+    fn watch_input(&self, mode: InputWatch) -> Result<bool, Error>;
+    /// What the person did since watching began.
+    fn input(&self) -> InputSeq;
+    /// Forgets a window: its controls and its change listeners.
+    fn release(&self, window: WindowRef);
+}
+
+/// Whether this computer has a desktop session computer use may run in.
+#[must_use]
+pub fn desktop_session() -> DesktopSession {
+    if noyce_core::env::var_os("HEADLESS").is_some_and(|v| v == "1") {
+        return DesktopSession::Unavailable("This machine runs Noyce without a desktop.");
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::session()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        DesktopSession::Unavailable("Using desktop apps is not available on this system yet.")
+    }
+}
+
+/// The backend of this system, started on first use.
+pub fn desktop_backend() -> Result<Arc<dyn DesktopBackend>, Error> {
+    #[cfg(target_os = "windows")]
+    {
+        windows::backend()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err(Error::DesktopUnsupported)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn desktop_backend_unsupported_off_windows() {
+        assert!(matches!(desktop_backend(), Err(Error::DesktopUnsupported)));
+        assert!(matches!(desktop_session(), DesktopSession::Unavailable(_)));
+    }
+
+    #[test]
+    fn input_seq_starts_at_zero() {
+        assert_eq!(InputSeq::default(), InputSeq { user: 0, stop: 0 });
+    }
+}
