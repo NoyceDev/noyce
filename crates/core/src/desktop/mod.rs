@@ -7,6 +7,7 @@ mod ids;
 mod node;
 mod plan;
 mod render;
+mod routine;
 mod selector;
 mod words;
 
@@ -26,6 +27,10 @@ pub use plan::{
 };
 pub use render::{
     Line, NAME_MAX_CHARS, SPARSE_INTERACTIVE, Snapshot, SnapshotDiff, VALUE_MAX_CHARS, diff, render,
+};
+pub use routine::{
+    MAX_ROUTINE_BYTES, MAX_ROUTINE_STEPS, MAX_ROUTINES, ROUTINE_VERSION, Routine, RoutineError,
+    RoutineStep, RoutineValue, bind, routine_from, routine_name_ok,
 };
 pub use selector::{Selector, find, selector_for};
 pub use words::{CONSEQUENTIAL_WORDS, names_consequence};
