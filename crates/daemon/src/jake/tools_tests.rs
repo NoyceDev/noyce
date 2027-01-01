@@ -622,7 +622,9 @@ fn every_command_of_the_app_is_his_or_kept_for_the_person() {
         changes export_chat orchestration_create orchestration_add orchestration_run \
         workers_message workers_read";
     // What cannot go through a conversation: passwords and keys, new code that runs in Noyce, and
-    // what only makes sense on the screen.
+    // what only makes sense on the screen. Which apps an agent may use on this computer is the
+    // person's to say (the desktop_ commands): Jake uses the computer himself, so he does not
+    // give or keep that permission.
     const THEIRS: &str = "\
              \
            \
@@ -651,7 +653,9 @@ fn every_command_of_the_app_is_his_or_kept_for_the_person() {
           dictation_transcribe folder_place  \
          lsp_cancel lsp_diagnostics pr_loop_draft pull_request_chat review_drafts  \
         switch_target \
-        chat_turns turn_diff chat_version go_back_look go_back go_back_undo";
+        chat_turns turn_diff chat_version go_back_look go_back go_back_undo \
+        desktop_access desktop_grant_remove desktop_pointer_set desktop_routine_delete \
+        desktop_sensitive_set desktop_status";
     let answers = include_str!("../remote.rs");
     // Of a line in a comparison, of the link to a phone, of a piece of a document, and an answer.
     const NO_COMMANDS: [&str; 10] = [
