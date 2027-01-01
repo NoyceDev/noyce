@@ -22,6 +22,9 @@ pub const CONSEQUENTIAL_WORDS: &[(&str, &[&str])] = &[
             "transfer",
             "erase",
             "discard",
+            // "Don't save": closing a document and throwing its changes away.
+            "don t save",
+            "dont save",
             "reset",
             "place order",
             "checkout",

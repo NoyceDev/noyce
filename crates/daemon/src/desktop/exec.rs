@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use noyce_core::desktop::{
     Action, DesktopNode, DesktopTree, IdBook, Level, Op, PlanError, Rect, STEP_TIMEOUT_MS, Step,
     Target, WindowInfo, WindowRef, answers_consequence, check, clicks_consequence, clicks_inside,
-    is_consequential, is_navigation_key, key_words, leaves_the_app, needed_level, parse_key,
-    resolve, selector_for, status_text, to_actions,
+    drops_on_consequence, is_consequential, is_navigation_key, key_words, leaves_the_app,
+    needed_level, parse_key, resolve, selector_for, status_text, to_actions,
 };
 use noyce_platform::desktop::{COMMAND_KEY, DesktopBackend, InputWatch};
 use serde::Serialize;
@@ -319,7 +319,8 @@ pub(super) fn run(
         // The yes was for this step as the person read it: the same place and the same words.
         let risky = is_consequential(step, node, focused)
             || clicks_consequence(&actions, node)
-            || answers_consequence(step, node, focused, &before.root);
+            || answers_consequence(step, node, focused, &before.root)
+            || drops_on_consequence(step, &before.window, &before.root);
         if risky
             && !ctx
                 .approved

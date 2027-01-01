@@ -22,8 +22,9 @@ use noyce_core::approval::Decider;
 use noyce_core::desktop::{
     Access, AppClass, AppGrant, AppId, CapReason, GrantScope, Grantee, IdBook, Level, Rect,
     Routine, SESSION_GRANT_MINUTES, SPARSE_INTERACTIVE, Snapshot, Step, WindowInfo, WindowRef,
-    answers_consequence, bind, classify_app, clicks_consequence, decide, diff, is_consequential,
-    needed_level, render, resolve, routine_from, status_text, to_actions, validate,
+    answers_consequence, bind, classify_app, clicks_consequence, decide, diff,
+    drops_on_consequence, is_consequential, needed_level, render, resolve, routine_from,
+    status_text, to_actions, validate,
 };
 use noyce_core::desktop_eval::Arm;
 use noyce_core::question::{Choice, Question};
@@ -861,7 +862,8 @@ async fn run_steps(
         if !moved
             && (clicks
                 || is_consequential(step, node, focused)
-                || answers_consequence(step, node, focused, &tree.root))
+                || answers_consequence(step, node, focused, &tree.root)
+                || drops_on_consequence(step, &tree.window, &tree.root))
         {
             // The words the step will have when it runs: with no target it acts where the
             // keyboard is.

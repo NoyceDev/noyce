@@ -875,12 +875,18 @@ fn says_consequence(node: &DesktopNode) -> bool {
             | Role::StatusBar
             | Role::Header
     );
-    !holds_things && names_consequence(&node.name)
+    // A custom control that can be pressed is a button, whatever kind it says it is.
+    let pressed = node
+        .actions
+        .iter()
+        .any(|a| matches!(a, ActionKind::Invoke | ActionKind::Toggle));
+    (!holds_things || pressed) && names_consequence(&node.name)
 }
 
 /// Whether the step must wait for the person's yes: it presses, chooses or confirms a control
 /// whose name says it sends, deletes, pays or the like, or the agent marked it itself.
-/// `node` is the step's target, `focused` the control that has the keyboard.
+/// `node` is the step's target, `focused` the control that has the keyboard. A key with a
+/// target goes to that target, which gets the keyboard first.
 // shortcut: Enter inside a text field (a chat box that sends on Enter) is not recognised;
 // upgrade by asking for Enter whenever the window has a consequential default button.
 #[must_use]
@@ -900,16 +906,18 @@ pub fn is_consequential(
         Op::Key => match step.value.as_deref().and_then(|v| parse_key(v).ok()) {
             // Sends the message in mail and chat apps. A bare surface (a canvas, a window's
             // own background) holds no message to send.
-            Some(k) if k.key == "enter" && (k.ctrl || k.meta) => {
-                !focused.is_some_and(|f| matches!(f.role, Role::Pane | Role::Window | Role::Image))
-            }
+            Some(k) if k.key == "enter" && (k.ctrl || k.meta) => !node
+                .or(focused)
+                .is_some_and(|f| matches!(f.role, Role::Pane | Role::Window | Role::Image)),
             // Deletes for good, past the bin, whatever is selected: Shift+Delete, and
             // Option+Command+Delete on a Mac. In a text field it only edits the text.
             Some(k)
                 if matches!(k.key.as_str(), "delete" | "backspace")
                     && (k.shift || (k.meta && k.alt)) =>
             {
-                !focused.is_some_and(|f| matches!(f.role, Role::Edit | Role::Document))
+                !node
+                    .or(focused)
+                    .is_some_and(|f| matches!(f.role, Role::Edit | Role::Document))
             }
             Some(k) if matches!(k.key.as_str(), "enter" | "space") => names(node.or(focused)),
             _ => false,
@@ -930,33 +938,20 @@ pub fn is_consequential(
 /// How many controls a window can hold and still be a question rather than a page.
 const QUESTION_CONTROLS: usize = 40;
 
-/// Whether the step presses a button in a small window that asks about something that cannot be
-/// taken back ("Are you sure you want to permanently delete this file?"): there the button is
-/// only called Yes or OK, and the consequence is in the question the window asks.
-#[must_use]
-pub fn answers_consequence(
-    step: &Step,
-    node: Option<&DesktopNode>,
-    focused: Option<&DesktopNode>,
-    root: &DesktopNode,
-) -> bool {
-    let presses = match step.op {
-        Op::Invoke | Op::Click => node.is_some_and(|n| n.role == Role::Button),
-        // Enter presses the window's default button when nothing is known to have the
-        // keyboard, so an unknown place counts as a button.
-        Op::Key => {
-            let confirms = step
-                .value
-                .as_deref()
-                .and_then(|v| parse_key(v).ok())
-                .is_some_and(|k| matches!(k.key.as_str(), "enter" | "space"));
-            confirms && node.or(focused).is_none_or(|n| n.role == Role::Button)
-        }
-        _ => false,
-    };
-    presses
-        && root.count() <= QUESTION_CONTROLS
-        && root
+/// The smallest window or dialog in the tree that holds `target`: a program's question is
+/// often listed inside the window it belongs to.
+fn window_around<'a>(root: &'a DesktopNode, target: &DesktopNode) -> Option<&'a DesktopNode> {
+    let inner = root.children.iter().find_map(|c| window_around(c, target));
+    inner.or_else(|| {
+        let holds = std::ptr::eq(root, target) || root.find(&|n| std::ptr::eq(n, target)).is_some();
+        (holds && matches!(root.role, Role::Window | Role::Dialog)).then_some(root)
+    })
+}
+
+/// Whether this window is a small one that asks about something that cannot be taken back.
+fn asks_consequence(window: &DesktopNode) -> bool {
+    window.count() <= QUESTION_CONTROLS
+        && window
             .find(&|n| {
                 // The question itself, not a file name or a label that holds such a word.
                 n.role == Role::Text
@@ -964,6 +959,70 @@ pub fn answers_consequence(
                     && names_consequence(&n.name)
             })
             .is_some()
+}
+
+/// Whether the step answers a small window that asks about something that cannot be taken back
+/// ("Are you sure you want to permanently delete this file?"): there the button is only called
+/// Yes or OK, and the consequence is in the question the window asks. Pressing a button counts,
+/// and so does every key that can press one: Enter wherever the keyboard is, Space on a button,
+/// and a letter, which is a button's shortcut there.
+#[must_use]
+pub fn answers_consequence(
+    step: &Step,
+    node: Option<&DesktopNode>,
+    focused: Option<&DesktopNode>,
+    root: &DesktopNode,
+) -> bool {
+    let at = node.or(focused.filter(|_| step.target.is_none()));
+    let on_button = at.is_none_or(|n| n.role == Role::Button);
+    let presses = match step.op {
+        // Choosing a button or giving it the keyboard is done with a click where it has no
+        // other way.
+        Op::Invoke | Op::Click | Op::Select | Op::Focus => {
+            node.is_some_and(|n| n.role == Role::Button)
+        }
+        Op::Key => step
+            .value
+            .as_deref()
+            .and_then(|v| parse_key(v).ok())
+            .is_some_and(|k| match k.key.as_str() {
+                // The window's default button takes Enter wherever the keyboard is.
+                // In a text field it is a line break or that field's own business.
+                "enter" => !at.is_some_and(|n| matches!(n.role, Role::Edit | Role::Document)),
+                "space" => on_button,
+                _ => !is_navigation_key(&k) && !k.ctrl && !k.meta && k.key.chars().count() == 1,
+            }),
+        // A line break in typed text is Enter, and a letter may be a button's shortcut.
+        Op::Type => {
+            on_button
+                || step
+                    .value
+                    .as_deref()
+                    .is_some_and(|v| v.contains(['\n', '\r']))
+        }
+        _ => false,
+    };
+    if !presses {
+        return false;
+    }
+    match at {
+        Some(at) => asks_consequence(window_around(root, at).unwrap_or(root)),
+        // Nothing is known to have the keyboard: any question on show may take the key.
+        None => root
+            .find(&|n| matches!(n.role, Role::Window | Role::Dialog) && asks_consequence(n))
+            .is_some(),
+    }
+}
+
+/// Whether the step drags something onto a control whose name says it deletes, sends or the
+/// like: the end of a drag decides what it does.
+#[must_use]
+pub fn drops_on_consequence(step: &Step, window: &WindowInfo, root: &DesktopNode) -> bool {
+    step.op == Op::Drag
+        && step.to.as_ref().is_some_and(|to| {
+            deepest_at(root, window.bounds.x + to.x, window.bounds.y + to.y)
+                .is_some_and(says_consequence)
+        })
 }
 
 /// Whether these actions click, with the real mouse, a control whose name says it sends, deletes,
@@ -1598,6 +1657,151 @@ mod tests {
             .collect();
         page.children.push(yes.clone());
         assert!(!answers_consequence(&press, Some(&yes), None, &page));
+    }
+
+    #[test]
+    fn every_way_to_press_yes_in_a_delete_question_waits_for_the_person() {
+        // The question is listed inside the big window it belongs to.
+        let mut ask = node(Role::Window, "Delete File", &[]);
+        ask.children = vec![
+            node(
+                Role::Text,
+                "Are you sure you want to permanently delete this file?",
+                &[],
+            ),
+            node(Role::Button, "Yes", &[ActionKind::Invoke]),
+        ];
+        let mut explorer = node(Role::Window, "Documents - File Explorer", &[]);
+        explorer.children = (0..QUESTION_CONTROLS * 3)
+            .map(|i| node(Role::ListItem, &format!("file {i}"), &[ActionKind::Select]))
+            .collect();
+        explorer.children.push(ask);
+        let dialog = explorer.children.last().expect("dialog");
+        let (text, yes) = (&dialog.children[0], &dialog.children[1]);
+        let file = &explorer.children[0];
+        let on = |op, value: Option<&str>| step(op, Some("d1"), value);
+        for pressing in [
+            on(Op::Invoke, None),
+            on(Op::Click, None),
+            on(Op::Select, None),
+            on(Op::Focus, None),
+            on(Op::Key, Some("space")),
+            on(Op::Key, Some("y")),
+            on(Op::Key, Some("alt+y")),
+            on(Op::Type, Some("y")),
+        ] {
+            assert!(
+                answers_consequence(&pressing, Some(yes), None, &explorer),
+                "{pressing:?}"
+            );
+        }
+        // Enter presses the default button from the question's text too, and so does a line
+        // break in typed text.
+        assert!(answers_consequence(
+            &on(Op::Key, Some("enter")),
+            Some(text),
+            None,
+            &explorer
+        ));
+        assert!(answers_consequence(
+            &on(Op::Type, Some("\n")),
+            Some(text),
+            None,
+            &explorer
+        ));
+        // With nothing known to have the keyboard, the question on show may take the key.
+        assert!(answers_consequence(
+            &step(Op::Key, None, Some("enter")),
+            None,
+            None,
+            &explorer
+        ));
+        // The same steps on a file of the window behind are not answers, and Escape never is.
+        assert!(!answers_consequence(
+            &on(Op::Select, None),
+            Some(file),
+            None,
+            &explorer
+        ));
+        assert!(!answers_consequence(
+            &on(Op::Key, Some("enter")),
+            Some(file),
+            None,
+            &explorer
+        ));
+        assert!(!answers_consequence(
+            &on(Op::Key, Some("escape")),
+            Some(yes),
+            None,
+            &explorer
+        ));
+    }
+
+    #[test]
+    fn a_key_with_a_target_is_judged_by_that_target() {
+        let search = node(Role::Edit, "Search", &[ActionKind::SetValue]);
+        let canvas = node(Role::Pane, "", &[]);
+        let file = node(Role::ListItem, "notes.txt", &[ActionKind::Select]);
+        let body = node(Role::Edit, "Message body", &[ActionKind::SetValue]);
+        let on = |value| step(Op::Key, Some("d1"), Some(value));
+        // The keyboard is in a search box, the step deletes a file.
+        assert!(is_consequential(
+            &on("shift+delete"),
+            Some(&file),
+            Some(&search)
+        ));
+        // The keyboard is on a bare pane, the step sends from the compose box.
+        assert!(is_consequential(
+            &on("ctrl+enter"),
+            Some(&body),
+            Some(&canvas)
+        ));
+        assert!(!is_consequential(
+            &on("shift+delete"),
+            Some(&search),
+            Some(&file)
+        ));
+    }
+
+    #[test]
+    fn custom_buttons_dont_save_and_a_drop_on_delete_wait_for_the_person() {
+        // A custom control says it is a pane; one that can be pressed is a button.
+        let custom = node(Role::Pane, "Delete", &[ActionKind::Invoke]);
+        let press = step(Op::Invoke, Some("d1"), None);
+        assert!(is_consequential(&press, Some(&custom), None));
+        let surface = node(Role::Pane, "Delete", &[]);
+        assert!(!is_consequential(&press, Some(&surface), None));
+        let discard = node(Role::Button, "Don't Save", &[ActionKind::Invoke]);
+        assert!(is_consequential(&press, Some(&discard), None));
+        let keep = node(Role::Button, "Save", &[ActionKind::Invoke]);
+        assert!(!is_consequential(&press, Some(&keep), None));
+
+        let window = window_info("Mail", "Mail");
+        let place = |x, y, w, h| {
+            Some(Rect {
+                x: window.bounds.x + x,
+                y: window.bounds.y + y,
+                w,
+                h,
+            })
+        };
+        let mut bin = node(Role::Button, "Delete", &[ActionKind::Invoke]);
+        bin.bounds = place(600, 10, 80, 40);
+        let mut folder = node(Role::ListItem, "Archive", &[ActionKind::Select]);
+        folder.bounds = place(10, 200, 200, 30);
+        let mut root = node(Role::Window, "Mail", &[]);
+        root.bounds = Some(window.bounds);
+        root.children = vec![bin, folder];
+        let drag = |x, y| Step {
+            op: Op::Drag,
+            target: Some(Target::Point { x: 300, y: 300 }),
+            value: None,
+            to: Some(Spot { x, y }),
+            expect: None,
+            consequential: false,
+        };
+        assert!(drops_on_consequence(&drag(620, 20), &window, &root));
+        assert!(!drops_on_consequence(&drag(50, 210), &window, &root));
     }
 
     #[test]
