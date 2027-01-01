@@ -58,6 +58,9 @@ pub enum Error {
     /// The app did not answer in time.
     #[error("The app did not answer in time.")]
     DesktopTimeout,
+    /// Something that is not the app is at the point that would be clicked.
+    #[error("Another window is in the way at that point, so Noyce did not click.")]
+    DesktopCovered,
     /// A permission of the system is missing.
     #[error("{0}")]
     DesktopPermission(&'static str),

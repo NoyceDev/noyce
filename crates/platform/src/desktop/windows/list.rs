@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use noyce_core::desktop::{AppId, Rect, WindowInfo, WindowRef};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
@@ -16,9 +16,10 @@ use windows::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GW_OWNER, GWL_EXSTYLE, GetForegroundWindow, GetWindow, GetWindowLongW,
-    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindow, IsWindowVisible, WS_EX_TOOLWINDOW,
+    EnumWindows, FindWindowExW, GA_ROOT, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetForegroundWindow,
+    GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, WS_EX_TOOLWINDOW,
+    WindowFromPoint,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -147,6 +148,41 @@ pub(super) fn bounds(hwnd: HWND) -> Rect {
     }
 }
 
+/// The system program whose windows show Store apps.
+const FRAME_HOST: &str = "ApplicationFrameHost.exe";
+
+/// The process of the app shown inside a Store app's frame window.
+fn hosted_pid(frame: HWND) -> Option<u32> {
+    // SAFETY: plain call that takes any value as a handle.
+    let inner = unsafe {
+        FindWindowExW(
+            Some(frame),
+            None,
+            windows::core::w!("Windows.UI.Core.CoreWindow"),
+            None,
+        )
+    }
+    .ok()?;
+    let mut pid = 0u32;
+    // SAFETY: `pid` is a writable local.
+    unsafe { GetWindowThreadProcessId(inner, Some(&mut pid)) };
+    (pid != 0).then_some(pid)
+}
+
+/// Whether the topmost window at a screen point is `target` or another window of its program,
+/// such as a menu it opened.
+pub(super) fn point_in_app(target: HWND, x: i32, y: i32) -> bool {
+    let pid_of = |hwnd: HWND| {
+        let mut pid = 0u32;
+        // SAFETY: `pid` is a writable local.
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        pid
+    };
+    // SAFETY: plain calls that take any value.
+    let top = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
+    top == target || (pid_of(top) != 0 && pid_of(top) == pid_of(target))
+}
+
 /// What Noyce knows about a window, or none when it is gone.
 pub(super) fn window_info(hwnd: HWND) -> Option<WindowInfo> {
     // SAFETY: plain calls that take any value as a handle.
@@ -157,14 +193,29 @@ pub(super) fn window_info(hwnd: HWND) -> Option<WindowInfo> {
     // SAFETY: `pid` is a writable local.
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
     let (path, elevated) = process(pid);
-    let file = Path::new(&path)
-        .file_name()
-        .map(|f| f.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let app_name = Path::new(&file)
-        .file_stem()
-        .map(|f| f.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let name_of = |path: &str| {
+        let file = Path::new(path)
+            .file_name()
+            .map(|f| f.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let stem = Path::new(&file)
+            .file_stem()
+            .map(|f| f.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        (file, stem)
+    };
+    let (mut file, mut app_name) = name_of(&path);
+    // Store apps all show in windows of one system program. The app is the program of the
+    // window inside; while that is away (a minimized app), the title tells them apart, so that
+    // a yes for Calculator is never a yes for Settings.
+    if file.eq_ignore_ascii_case(FRAME_HOST) {
+        let inner = hosted_pid(hwnd).filter(|inner| *inner != pid);
+        let title = title(hwnd);
+        (file, app_name) = match inner.map(|inner| name_of(&process(inner).0)) {
+            Some((file, stem)) if !file.is_empty() => (file, stem),
+            _ => (format!("{FRAME_HOST}:{title}"), title),
+        };
+    }
     Some(WindowInfo {
         window: window_ref(hwnd),
         app: AppId(file.to_lowercase()),

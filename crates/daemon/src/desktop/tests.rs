@@ -163,6 +163,28 @@ async fn a_run_nobody_watches_does_not_get_the_screen() {
 }
 
 #[tokio::test]
+async fn only_jakes_own_chat_is_jake() {
+    let bench = bench().await;
+    bench
+        .db
+        .lock()
+        .await
+        .jake_add_session("his-chat", None, "chat", "claude-code")
+        .expect("jake");
+    // Jake himself may work unattended; an agent that only names his chat is nobody.
+    let mut named = bench.request(
+        "his-chat",
+        json!({ "action": "routines", "unattended": true }),
+    );
+    let backend: Backend = bench.fake.clone();
+    let own = handle(&bench.db, &named, Some(Arc::clone(&backend))).await;
+    assert_eq!(own["type"], "desktop_ack", "{own}");
+    named["named"] = json!(true);
+    let reply = handle(&bench.db, &named, Some(backend)).await;
+    assert_eq!(reply["message"], NO_CHAT, "{reply}");
+}
+
+#[tokio::test]
 async fn a_chat_is_needed() {
     let bench = bench().await;
     let backend: Backend = bench.fake.clone();
@@ -270,7 +292,7 @@ async fn acting_runs_checks_and_says_what_changed() {
         asked[0].text
     );
     assert_eq!(bench.fake.acted(), vec![(1, Action::Toggle)]);
-    assert_eq!(reply["steps"][0]["result"], "done");
+    assert_eq!(reply["desktop_content"]["steps"][0]["result"], "done");
     let changes = reply["desktop_content"]["changes"]
         .as_str()
         .expect("changes");
@@ -414,7 +436,7 @@ async fn passwords_stay_out_of_what_the_agent_reads_and_types() {
     let reply = bench.call(act(fill)).await;
     assert_eq!(reply["ended"], "failed", "{reply}");
     assert!(
-        reply["steps"][0]["result"]
+        reply["desktop_content"]["steps"][0]["result"]
             .as_str()
             .expect("result")
             .contains("password field")
@@ -515,6 +537,13 @@ async fn stop_ends_the_run_and_takes_the_timed_yes_away() {
         .await;
     assert_eq!(reply["ended"], "done", "{reply}");
     assert_eq!(desk().timed.len(), 1);
+    // Ten minutes for another app, given earlier, go too.
+    {
+        let mut desk = desk();
+        let mut other = desk.timed[0].clone();
+        other.app = noyce_core::desktop::AppId("excel.exe".to_owned());
+        desk.timed.push(other);
+    }
 
     let backend: Backend = bench.fake.clone();
     stop_by_person(Some(backend)).await;

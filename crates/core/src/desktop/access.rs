@@ -219,7 +219,15 @@ pub fn classify_app(app: &AppId, title: &str, marked_sensitive: &[AppId]) -> App
     let stem = id.strip_suffix(".exe").unwrap_or(&id);
     let hay = format!("{stem} {}", title.to_lowercase());
     let is = |list: &[&str]| list.contains(&stem);
-    if is(NOYCE) || stem.starts_with("noyce-") || stem.starts_with("noyce ") {
+    // The console open in a browser (this computer's, or the one on noyce.dev) is Noyce too: its
+    // cards and settings are the person's.
+    let lower = title.trim().to_lowercase();
+    let console = lower == "noyce"
+        || lower.contains(" | noyce")
+        || ["noyce - ", "noyce \u{2013} ", "noyce \u{2014} "]
+            .iter()
+            .any(|start| lower.starts_with(start));
+    if console || is(NOYCE) || stem.starts_with("noyce-") || stem.starts_with("noyce ") {
         AppClass::Refused(RefuseReason::Noyce)
     } else if is(OS_SECURITY) || OS_SECURITY_WORDS.iter().any(|w| has_word(&hay, w)) {
         AppClass::Refused(RefuseReason::OsSecurity)
@@ -327,6 +335,22 @@ mod tests {
     #[test]
     fn classify_app_cases() {
         use AppClass::{CappedView, Normal, Refused};
+        // The console in a browser is Noyce.
+        for title in [
+            "Noyce",
+            "Noyce - Google Chrome",
+            "Noyce - Personal - Microsoft Edge",
+            "Noyce \u{2014} Mozilla Firefox",
+            "Remote | Noyce - Google Chrome",
+        ] {
+            assert_eq!(
+                class("chrome.exe", title),
+                Refused(RefuseReason::Noyce),
+                "{title}"
+            );
+        }
+        assert_eq!(class("chrome.exe", "Noyce pull requests - GitHub"), Normal);
+        assert_eq!(class("chrome.exe", "Robert Noyce - Wikipedia"), Normal);
         assert_eq!(
             class("bitwarden.exe", "Vault"),
             CappedView(CapReason::PasswordManager)

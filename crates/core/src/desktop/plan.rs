@@ -236,6 +236,15 @@ pub enum PlanError {
     /// Over [`MAX_TEXT_CHARS`].
     #[error("A step types at most 2000 characters.")]
     TextTooLong,
+    /// A Tab inside typed text would carry the rest into the next field, unchecked.
+    #[error("Text to type cannot hold a Tab. Send Tab as its own `key` step.")]
+    TabInText,
+    /// A key that acts on the whole computer, not on the app.
+    #[error("`{0}` acts on the whole computer, not on this app, so Noyce does not press it.")]
+    SystemKey(String),
+    /// A point that is not in the window.
+    #[error("That point is outside the window. Points count from the window's top left corner.")]
+    OutsideWindow,
     /// Not a key Noyce knows.
     #[error("`{0}` is not a key. Use names like enter, tab, escape, f5, ctrl+s, or one character.")]
     BadKey(String),
@@ -291,6 +300,41 @@ pub fn parse_key(raw: &str) -> Result<KeyChord, PlanError> {
     Ok(chord)
 }
 
+/// Whether the key combination acts on the whole computer instead of the app that has the
+/// keyboard: switching apps, the Start menu, the system's own shortcuts. `mac` says which
+/// system's keys are meant. A backend refuses these.
+#[must_use]
+pub fn leaves_the_app(chord: &KeyChord, mac: bool) -> bool {
+    let key = chord.key.as_str();
+    if mac {
+        // Cmd is the ordinary modifier there; only the system's own combinations count.
+        return (chord.meta && matches!(key, "tab" | "space"))
+            || (chord.meta && chord.alt && key == "escape")
+            || (chord.meta && (chord.ctrl || chord.shift) && key == "q");
+    }
+    chord.meta
+        || (chord.ctrl && key == "escape")
+        || (chord.alt && matches!(key, "tab" | "escape"))
+        || (chord.ctrl && chord.alt && key == "delete")
+}
+
+/// The combination in words, such as `ctrl+enter`.
+#[must_use]
+pub fn key_words(chord: &KeyChord) -> String {
+    let mut words = String::new();
+    for (on, name) in [
+        (chord.ctrl, "ctrl+"),
+        (chord.alt, "alt+"),
+        (chord.shift, "shift+"),
+        (chord.meta, "meta+"),
+    ] {
+        if on {
+            words.push_str(name);
+        }
+    }
+    words + &chord.key
+}
+
 /// Whether the key only moves around or confirms, which Click level allows.
 #[must_use]
 pub fn is_navigation_key(chord: &KeyChord) -> bool {
@@ -336,6 +380,9 @@ pub fn validate(steps: &[Step]) -> Result<(), PlanError> {
             .is_some_and(|v| v.chars().count() > MAX_TEXT_CHARS)
         {
             return Err(PlanError::TextTooLong);
+        }
+        if op == Op::Type && step.value.as_ref().is_some_and(|v| v.contains('\t')) {
+            return Err(PlanError::TabInText);
         }
         match op {
             Op::Key => drop(parse_key(step.value.as_deref().unwrap_or_default())?),
@@ -421,6 +468,9 @@ pub fn to_actions(
         ));
     }
     if let Some(Target::Point { x, y }) = &step.target {
+        if !(0..window.bounds.w).contains(x) || !(0..window.bounds.h).contains(y) {
+            return Err(PlanError::OutsideWindow);
+        }
         let at = Action::ClickAt {
             x: window.bounds.x + x,
             y: window.bounds.y + y,
@@ -645,20 +695,45 @@ pub fn is_consequential(
         return true;
     }
     let names = |n: Option<&DesktopNode>| n.is_some_and(|n| names_consequence(&n.name));
+    // A click on a point lands on whatever is there.
+    let on_point = matches!(step.target, Some(Target::Point { .. })) && names(node);
     match step.op {
         Op::Invoke | Op::Select => names(node),
-        Op::Key => {
-            let confirms = step
+        Op::Key => match step.value.as_deref().and_then(|v| parse_key(v).ok()) {
+            // Sends the message in mail and chat apps, wherever the keyboard is.
+            Some(k) if k.key == "enter" && (k.ctrl || k.meta) => true,
+            Some(k) if matches!(k.key.as_str(), "enter" | "space") => names(node.or(focused)),
+            _ => false,
+        },
+        // A line break in typed text is Enter.
+        Op::Type => {
+            let enters = step
                 .value
                 .as_deref()
-                .and_then(|v| parse_key(v).ok())
-                .is_some_and(|k| matches!(k.key.as_str(), "enter" | "space"));
-            confirms && names(node.or(focused))
+                .is_some_and(|v| v.contains(['\n', '\r']));
+            on_point || (enters && names(node.or(focused)))
         }
-        // A click on a point lands on whatever is there.
-        Op::Type | Op::Focus => matches!(step.target, Some(Target::Point { .. })) && names(node),
+        Op::Focus => on_point,
         Op::SetText | Op::Expand | Op::Scroll | Op::WaitFor => false,
     }
+}
+
+/// Whether these actions click, with the real mouse, a control whose name says it sends, deletes,
+/// pays or the like: a control without a way of its own to take the keyboard or to be pressed.
+#[must_use]
+pub fn clicks_consequence(actions: &[Action], node: Option<&DesktopNode>) -> bool {
+    actions.iter().any(|a| matches!(a, Action::ClickAt { .. }))
+        && node.is_some_and(|n| names_consequence(&n.name))
+}
+
+/// Whether every real click of these actions lands inside the window.
+#[must_use]
+pub fn clicks_inside(actions: &[Action], window: &WindowInfo) -> bool {
+    let b = window.bounds;
+    actions.iter().all(|a| match a {
+        Action::ClickAt { x, y } => (b.x..b.x + b.w).contains(x) && (b.y..b.y + b.h).contains(y),
+        _ => true,
+    })
 }
 
 /// What the person sees while the step runs. Never the text being typed.
@@ -675,7 +750,14 @@ pub fn status_text(step: &Step, node: Option<&DesktopNode>) -> String {
     match step.op {
         Op::Invoke => on("Clicking", "Clicking"),
         Op::SetText | Op::Type => on("Typing into", "Typing"),
-        Op::Key => "Pressing a key".to_string(),
+        Op::Key => {
+            let key = step.value.as_deref().and_then(|v| parse_key(v).ok());
+            match (key, &name) {
+                (Some(key), Some(name)) => format!("Pressing {} on {name}", key_words(&key)),
+                (Some(key), None) => format!("Pressing {}", key_words(&key)),
+                (None, _) => "Pressing a key".to_string(),
+            }
+        }
         Op::Select => on("Choosing", "Choosing"),
         Op::Expand => on("Opening", "Opening"),
         Op::Scroll => on("Scrolling", "Scrolling"),
@@ -1020,7 +1102,12 @@ mod tests {
         );
         assert_eq!(
             status_text(&step(Op::Key, None, Some("ctrl+v")), None),
-            "Pressing a key"
+            "Pressing ctrl+v"
+        );
+        let delete = node(Role::Button, "Delete account", &[ActionKind::Invoke]);
+        assert_eq!(
+            status_text(&step(Op::Key, None, Some("Return")), Some(&delete)),
+            "Pressing enter on Delete account"
         );
         assert_eq!(
             status_text(
@@ -1035,6 +1122,109 @@ mod tests {
                 root.find(&|n| n.name == "Wi-Fi")
             ),
             "Choosing Wi-Fi"
+        );
+    }
+
+    #[test]
+    fn a_point_outside_the_window_is_refused() {
+        let window = window_info("Notes", "Notepad");
+        let at = |x, y| Step {
+            op: Op::Invoke,
+            target: Some(Target::Point { x, y }),
+            value: None,
+            expect: None,
+            consequential: false,
+        };
+        assert!(to_actions(&at(10, 20), &window, None).is_ok());
+        for (x, y) in [(1500, 20), (10, -40), (800, 0), (0, 600)] {
+            assert_eq!(
+                to_actions(&at(x, y), &window, None),
+                Err(PlanError::OutsideWindow),
+                "{x},{y}"
+            );
+        }
+        let inside = [Action::ClickAt { x: 799, y: 599 }, Action::Invoke];
+        assert!(clicks_inside(&inside, &window));
+        assert!(!clicks_inside(
+            &[Action::ClickAt { x: 800, y: 10 }],
+            &window
+        ));
+    }
+
+    #[test]
+    fn typed_text_cannot_tab_into_the_next_field() {
+        let tabbed = step(Op::Type, Some("d1"), Some("alice\thunter2"));
+        assert_eq!(validate(&[tabbed]), Err(PlanError::TabInText));
+        assert!(validate(&[step(Op::Type, Some("d1"), Some("two\nlines"))]).is_ok());
+        assert!(validate(&[step(Op::Key, None, Some("tab"))]).is_ok());
+    }
+
+    #[test]
+    fn keys_that_send_or_confirm_wait_for_the_person() {
+        let delete = node(Role::Button, "Delete", &[ActionKind::Invoke]);
+        let body = node(Role::Edit, "Message body", &[ActionKind::SetValue]);
+        let key = |value| step(Op::Key, None, Some(value));
+        // Ctrl+Enter sends wherever the keyboard is.
+        assert!(is_consequential(&key("ctrl+enter"), None, Some(&body)));
+        assert!(!is_consequential(&key("enter"), None, Some(&body)));
+        assert!(is_consequential(&key("enter"), None, Some(&delete)));
+        // A line break in typed text is Enter.
+        let typed = |value| step(Op::Type, None, Some(value));
+        assert!(is_consequential(&typed("\n"), None, Some(&delete)));
+        assert!(!is_consequential(&typed("yes"), None, Some(&delete)));
+        assert!(!is_consequential(&typed("two\nlines"), None, Some(&body)));
+        // A real click on a control that has no way of its own to be pressed.
+        assert!(clicks_consequence(
+            &[Action::ClickAt { x: 1, y: 1 }],
+            Some(&delete)
+        ));
+        assert!(!clicks_consequence(&[Action::Focus], Some(&delete)));
+        assert!(!clicks_consequence(
+            &[Action::ClickAt { x: 1, y: 1 }],
+            Some(&body)
+        ));
+    }
+
+    #[test]
+    fn keys_for_the_whole_computer_are_told_apart() {
+        let leaves = |value: &str, mac| leaves_the_app(&parse_key(value).unwrap(), mac);
+        for key in [
+            "win+1",
+            "win+r",
+            "meta+d",
+            "ctrl+esc",
+            "ctrl+shift+esc",
+            "alt+tab",
+            "alt+esc",
+            "ctrl+alt+del",
+        ] {
+            assert!(leaves(key, false), "{key}");
+        }
+        for key in [
+            "ctrl+s",
+            "alt+f4",
+            "tab",
+            "ctrl+tab",
+            "escape",
+            "shift+delete",
+        ] {
+            assert!(!leaves(key, false), "{key}");
+        }
+        for key in [
+            "cmd+tab",
+            "cmd+space",
+            "cmd+option+esc",
+            "ctrl+cmd+q",
+            "cmd+shift+q",
+        ] {
+            assert!(leaves(key, true), "{key}");
+        }
+        for key in ["cmd+s", "cmd+q", "cmd+w", "ctrl+tab"] {
+            assert!(!leaves(key, true), "{key}");
+        }
+        assert_eq!(
+            key_words(&parse_key("Ctrl+Shift+Esc").unwrap()),
+            "ctrl+shift+escape"
         );
     }
 }

@@ -5,11 +5,12 @@
 use std::time::{Duration, Instant};
 
 use noyce_core::desktop::{
-    DesktopNode, DesktopTree, IdBook, Level, Op, Rect, STEP_TIMEOUT_MS, Step, Target, WindowInfo,
-    WindowRef, check, is_consequential, is_navigation_key, needed_level, parse_key, resolve,
-    selector_for, status_text, to_actions,
+    Action, DesktopNode, DesktopTree, IdBook, Level, Op, PlanError, Rect, STEP_TIMEOUT_MS, Step,
+    Target, WindowInfo, WindowRef, check, clicks_consequence, clicks_inside, is_consequential,
+    is_navigation_key, key_words, leaves_the_app, needed_level, parse_key, resolve, selector_for,
+    status_text, to_actions,
 };
-use noyce_platform::desktop::{DesktopBackend, InputWatch};
+use noyce_platform::desktop::{COMMAND_KEY, DesktopBackend, InputWatch};
 use serde::Serialize;
 
 /// How long a step without a check lets the app settle.
@@ -36,8 +37,11 @@ pub(super) struct StepEvent {
 pub(super) struct Ctx<'a> {
     /// How far the person allowed this app to be used.
     pub(super) level: Level,
-    /// Steps (from 0) the person allowed although they cannot be taken back.
-    pub(super) approved: &'a [usize],
+    /// Steps (from 0) the person allowed although they cannot be taken back, each with the words
+    /// they read for it.
+    pub(super) approved: &'a [(usize, String)],
+    /// Whether the window, as it is now, may still be acted on; else why not.
+    pub(super) may_act: &'a (dyn Fn(&WindowInfo) -> Result<(), String> + Sync),
     /// Hold the person's input back while steps run.
     pub(super) lock: bool,
     /// Where clicks still go through while it is held back.
@@ -217,7 +221,16 @@ pub(super) fn run(
             .target
             .as_ref()
             .and_then(|t| resolve(&before.window, &before.root, t));
-        let did = status_text(step, node);
+        let focused = before.root.find(&|n| n.states.focused);
+        // A step with no target acts where the keyboard is.
+        let did = status_text(step, node.or(focused.filter(|_| step.target.is_none())));
+        // The window may have become another page or app since the person said yes.
+        if step.op != Op::WaitFor
+            && let Err(why) = (ctx.may_act)(&before.window)
+        {
+            fail(&mut report, did, why);
+            break;
+        }
         if let Some(target) = &step.target
             && node.is_none()
             && !matches!(target, Target::Point { .. })
@@ -231,7 +244,6 @@ pub(super) fn run(
             );
             break;
         }
-        let focused = before.root.find(&|n| n.states.focused);
         // Typing with no target goes where the keyboard is: never into a secret.
         let types = match step.op {
             Op::Type => true,
@@ -250,10 +262,6 @@ pub(super) fn run(
             );
             break;
         }
-        if is_consequential(step, node, focused) && !ctx.approved.contains(&index) {
-            report.end = End::NeedsOk(index);
-            break;
-        }
         let actions = match to_actions(step, &before.window, node) {
             Ok(actions) => actions,
             Err(why) => {
@@ -261,6 +269,33 @@ pub(super) fn run(
                 break;
             }
         };
+        let system_key = actions.iter().find_map(|action| match action {
+            Action::Key(chord) if leaves_the_app(chord, COMMAND_KEY) => Some(key_words(chord)),
+            _ => None,
+        });
+        if let Some(key) = system_key {
+            fail(&mut report, did, PlanError::SystemKey(key).to_string());
+            break;
+        }
+        if !clicks_inside(&actions, &before.window) {
+            fail(
+                &mut report,
+                did,
+                "That control is outside the window. Scroll it into view first.".to_owned(),
+            );
+            break;
+        }
+        // The yes was for this step as the person read it: the same place and the same words.
+        let risky = is_consequential(step, node, focused) || clicks_consequence(&actions, node);
+        if risky
+            && !ctx
+                .approved
+                .iter()
+                .any(|(at, words)| *at == index && *words == did)
+        {
+            report.end = End::NeedsOk(index);
+            break;
+        }
         if let Some(needed) = actions.iter().map(needed_level).max()
             && needed > ctx.level
         {
@@ -360,6 +395,10 @@ pub(super) fn run(
                 break;
             }
         }
+    }
+    // Esc while the last step settled still counts.
+    if report.end == End::Done && matches!(halted(true, seen), Some(End::Stopped)) {
+        report.end = End::Stopped;
     }
     if report.tree.is_none() {
         report.tree = read(backend, window, book).ok();
@@ -570,10 +609,15 @@ pub(super) mod tests {
         }
     }
 
-    fn go(fake: &Fake, steps: &[Step], level: Level, approved: &[usize]) -> Report {
+    fn go(fake: &Fake, steps: &[Step], level: Level, approved: &[(usize, &str)]) -> Report {
+        let approved: Vec<(usize, String)> = approved
+            .iter()
+            .map(|(at, words)| (*at, (*words).to_owned()))
+            .collect();
         let ctx = Ctx {
             level,
-            approved,
+            approved: &approved,
+            may_act: &|_| Ok(()),
             lock: true,
             stop_area: None,
             glide: Duration::ZERO,
@@ -634,6 +678,7 @@ pub(super) mod tests {
         let ctx = Ctx {
             level: Level::Click,
             approved: &[],
+            may_act: &|_| Ok(()),
             lock: false,
             stop_area: None,
             glide: Duration::ZERO,
@@ -680,9 +725,38 @@ pub(super) mod tests {
         let report = go(&fake, std::slice::from_ref(&delete), Level::Full, &[]);
         assert_eq!(report.end, End::NeedsOk(0));
         assert!(fake.acted().is_empty());
-        let report = go(&fake, &[delete], Level::Full, &[0]);
+        // A yes for other words, such as for what the step was before the window changed.
+        let other = [(0, "Clicking Save")];
+        let report = go(&fake, std::slice::from_ref(&delete), Level::Full, &other);
+        assert_eq!(report.end, End::NeedsOk(0));
+        let report = go(
+            &fake,
+            &[delete],
+            Level::Full,
+            &[(0, "Clicking Delete account")],
+        );
         assert_eq!(report.end, End::Done);
         assert_eq!(fake.acted(), vec![(5, Action::Invoke)]);
+    }
+
+    #[test]
+    fn a_window_that_became_off_limits_stops_the_batch() {
+        let fake = Fake::settings();
+        let tick = step(Op::Invoke, by_name(Role::CheckBox, "Use a proxy"), None);
+        let ctx = Ctx {
+            level: Level::Full,
+            approved: &[],
+            may_act: &|_| Err("This window can only be looked at.".to_owned()),
+            lock: true,
+            stop_area: None,
+            glide: Duration::ZERO,
+            stopped: &|| false,
+            on_step: &|_| {},
+        };
+        let report = run(&fake, &fake.info, &[tick], &mut IdBook::new(), &ctx);
+        assert_eq!(report.end, End::Failed(0));
+        assert_eq!(report.steps[0].result, "This window can only be looked at.");
+        assert!(fake.acted().is_empty());
     }
 
     #[test]
@@ -725,6 +799,7 @@ pub(super) mod tests {
         let ctx = Ctx {
             level: Level::Full,
             approved: &[],
+            may_act: &|_| Ok(()),
             lock: true,
             stop_area: None,
             glide: Duration::ZERO,
@@ -753,6 +828,7 @@ pub(super) mod tests {
         let ctx = Ctx {
             level: Level::Full,
             approved: &[],
+            may_act: &|_| Ok(()),
             lock: true,
             stop_area: None,
             glide: Duration::ZERO,
@@ -778,6 +854,7 @@ pub(super) mod tests {
         let ctx = Ctx {
             level: Level::Full,
             approved: &[],
+            may_act: &|_| Ok(()),
             lock: true,
             stop_area: None,
             glide: Duration::ZERO,

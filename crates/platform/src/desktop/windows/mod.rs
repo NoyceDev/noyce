@@ -396,6 +396,10 @@ impl Worker {
         match action {
             Action::ClickAt { x, y } => {
                 front()?;
+                // A click goes to whatever is on top: it must be the app the person allowed.
+                if !list::point_in_app(hwnd(window), *x, *y) {
+                    return Err(Error::DesktopCovered);
+                }
                 act::click_at(*x, *y)
             }
             Action::TypeText(text) => {

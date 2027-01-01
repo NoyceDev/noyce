@@ -67,7 +67,11 @@ async fn save(db: &Arc<Mutex<Database>>, toggles: FeatureToggles) -> Result<(), 
 }
 
 /// Handles E2EE Remote `features.get` and `features.set` requests.
-pub(crate) async fn handle_remote(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
+pub(crate) async fn handle_remote(
+    db: &Arc<Mutex<Database>>,
+    request: &Value,
+    from_phone: bool,
+) -> Value {
     match request.get("type").and_then(Value::as_str) {
         Some("features.get") => match db.lock().await.get_feature_toggles() {
             Ok(toggles) => json!({ "type": "features", "features": toggles }),
@@ -79,9 +83,16 @@ pub(crate) async fn handle_remote(db: &Arc<Mutex<Database>>, request: &Value) ->
             let Some(raw) = request.get("features") else {
                 return json!({ "type": "error", "message": "Missing features payload" });
             };
-            let Ok(toggles) = serde_json::from_value::<FeatureToggles>(raw.clone()) else {
+            let Ok(mut toggles) = serde_json::from_value::<FeatureToggles>(raw.clone()) else {
                 return json!({ "type": "error", "message": "Invalid features payload" });
             };
+            // Letting agents use this computer's apps is turned on at this computer only. A
+            // phone can turn it off.
+            if from_phone && toggles.agent_desktop_control_enabled {
+                let on_here = db.lock().await.get_feature_toggles();
+                toggles.agent_desktop_control_enabled =
+                    on_here.is_ok_and(|now| now.agent_desktop_control_enabled);
+            }
             match save(db, toggles).await {
                 Ok(()) => json!({ "type": "features", "features": toggles }),
                 Err(err) => {
@@ -109,7 +120,7 @@ mod tests {
             Database::open(&dir.path().join("state.db")).expect("open db"),
         ));
 
-        let initial = handle_remote(&db, &json!({ "type": "features.get" })).await;
+        let initial = handle_remote(&db, &json!({ "type": "features.get" }), false).await;
         assert_eq!(initial["type"], "features");
         assert_eq!(initial["features"]["scheduled_messages_enabled"], true);
         assert_eq!(
@@ -148,7 +159,12 @@ mod tests {
             suggested_messages_enabled: false,
             turn_pictures_enabled: false,
         };
-        let stored = handle_remote(&db, &json!({ "type": "features.set", "features": off })).await;
+        let stored = handle_remote(
+            &db,
+            &json!({ "type": "features.set", "features": off }),
+            false,
+        )
+        .await;
         assert_eq!(stored["features"]["scheduled_messages_enabled"], false);
         assert_eq!(stored["features"]["agent_web_enabled"], false);
         assert!(
@@ -160,7 +176,7 @@ mod tests {
             "turning the web off is saved"
         );
         assert_eq!(
-            handle_remote(&db, &json!({ "type": "features.get" })).await["features"]["account_sync_enabled"],
+            handle_remote(&db, &json!({ "type": "features.get" }), false).await["features"]["account_sync_enabled"],
             false,
             "an explicit choice is never overwritten by the default"
         );
@@ -178,8 +194,61 @@ mod tests {
             suggested_messages_enabled: true,
             turn_pictures_enabled: true,
         };
-        let remote_set =
-            handle_remote(&db, &json!({ "type": "features.set", "features": updated })).await;
+        // A phone cannot turn on the use of this computer's apps; it can turn it off.
+        let off_here = FeatureToggles {
+            agent_desktop_control_enabled: false,
+            ..updated
+        };
+        handle_remote(
+            &db,
+            &json!({ "type": "features.set", "features": off_here }),
+            false,
+        )
+        .await;
+        let from_phone = handle_remote(
+            &db,
+            &json!({ "type": "features.set", "features": updated }),
+            true,
+        )
+        .await;
+        assert_eq!(
+            from_phone["features"]["agent_desktop_control_enabled"],
+            false
+        );
+        assert_eq!(from_phone["features"]["agent_web_enabled"], true);
+        let remote_set = handle_remote(
+            &db,
+            &json!({ "type": "features.set", "features": updated }),
+            false,
+        )
+        .await;
+        assert_eq!(
+            remote_set["features"]["agent_desktop_control_enabled"],
+            true
+        );
+        let still_on = handle_remote(
+            &db,
+            &json!({ "type": "features.set", "features": updated }),
+            true,
+        )
+        .await;
+        assert_eq!(still_on["features"]["agent_desktop_control_enabled"], true);
+        let phone_off = handle_remote(
+            &db,
+            &json!({ "type": "features.set", "features": off_here }),
+            true,
+        )
+        .await;
+        assert_eq!(
+            phone_off["features"]["agent_desktop_control_enabled"],
+            false
+        );
+        let remote_set = handle_remote(
+            &db,
+            &json!({ "type": "features.set", "features": updated }),
+            false,
+        )
+        .await;
         assert_eq!(remote_set["features"]["scheduled_messages_enabled"], true);
         assert_eq!(remote_set["features"]["account_sync_enabled"], true);
 

@@ -22,8 +22,8 @@ use noyce_core::approval::Decider;
 use noyce_core::desktop::{
     Access, AppClass, AppGrant, AppId, GrantScope, Grantee, IdBook, Level, Rect, Routine,
     SESSION_GRANT_MINUTES, SPARSE_INTERACTIVE, Snapshot, Step, WindowInfo, WindowRef, bind,
-    classify_app, decide, diff, is_consequential, needed_level, render, resolve, routine_from,
-    status_text, to_actions, validate,
+    classify_app, clicks_consequence, decide, diff, is_consequential, needed_level, render,
+    resolve, routine_from, status_text, to_actions, validate,
 };
 use noyce_core::desktop_eval::Arm;
 use noyce_core::question::{Choice, Question};
@@ -175,6 +175,10 @@ async fn caller(db: &Arc<Mutex<Database>>, request: &Value) -> Result<(String, S
         _ => raw.to_owned(),
     };
     let agent = if db.jake_speaks_in(&chat).unwrap_or(false) {
+        // Jake works unattended in the apps he was given: only his own chat may be him.
+        if request["named"] == true {
+            return Err(NO_CHAT.to_owned());
+        }
         "Jake".to_owned()
     } else {
         let agent = db
@@ -197,12 +201,17 @@ fn grantee(agent: &str) -> Grantee {
 }
 
 fn class_of(db: &Database, window: &WindowInfo) -> AppClass {
+    let sensitive: Vec<AppId> = pref(db, SENSITIVE_PREF);
+    class_with(window, &sensitive, desk().shell_pid)
+}
+
+/// [`class_of`] from what was read before, for where the database is out of reach.
+fn class_with(window: &WindowInfo, sensitive: &[AppId], shell: Option<u32>) -> AppClass {
     // Noyce never uses itself, whatever its window is called.
-    if window.pid == std::process::id() || desk().shell_pid == Some(window.pid) {
+    if window.pid == std::process::id() || shell == Some(window.pid) {
         return classify_app(&AppId("noyce".to_owned()), "", &[]);
     }
-    let sensitive: Vec<AppId> = pref(db, SENSITIVE_PREF);
-    classify_app(&window.app, &window.title, &sensitive)
+    classify_app(&window.app, &window.title, sensitive)
 }
 
 async fn find_window(backend: &Backend, window: WindowRef) -> Result<WindowInfo, String> {
@@ -249,8 +258,9 @@ async fn target_window(
 /// What the person allowed for this call.
 struct Allowed {
     level: Level,
-    /// Steps (from 0) that cannot be taken back and that the person allowed.
-    approved: Vec<usize>,
+    /// Steps (from 0) that cannot be taken back and that the person allowed, with the words they
+    /// read for each.
+    approved: Vec<(usize, String)>,
 }
 
 /// Decides from the person's permissions, and asks them when only they can say: for the app,
@@ -275,7 +285,7 @@ async fn allow(
         Access::Allowed(_) => false,
         Access::Ask => true,
     };
-    let approved: Vec<usize> = risky.iter().map(|(index, _)| *index).collect();
+    let approved = risky.to_vec();
     if !ask_app && risky.is_empty() {
         return Ok(Allowed {
             level: wanted,
@@ -480,16 +490,15 @@ fn end_when_idle(backend: &Backend) {
     });
 }
 
-/// The person stops computer use: the run ends, their input is theirs again, and the timed
-/// permission for that app is gone. A lasting one stays; Settings takes that back.
+/// The person stops computer use: the run ends, their input is theirs again, and every timed
+/// permission is gone. A lasting one stays; Settings takes that back.
 pub(crate) async fn stop_by_person(backend: Option<Backend>) {
     STOPS.fetch_add(1, Ordering::SeqCst);
     let session = {
         let mut desk = desk();
         let session = desk.session.take();
+        desk.timed.clear();
         if let Some(session) = &session {
-            let app = session.window.app.clone();
-            desk.timed.retain(|g| g.app != app);
             desk.stopped.insert(session.chat.clone());
         }
         session
@@ -658,11 +667,18 @@ async fn run_steps(
             .target
             .as_ref()
             .and_then(|t| resolve(&tree.window, &tree.root, t));
-        if is_consequential(step, node, focused) {
-            risky.push((index, status_text(step, node)));
-        }
         // A step whose control is not there yet is judged when its turn comes.
-        if let Ok(actions) = to_actions(step, &tree.window, node) {
+        let actions = to_actions(step, &tree.window, node);
+        let clicks = actions
+            .as_ref()
+            .is_ok_and(|actions| clicks_consequence(actions, node));
+        if clicks || is_consequential(step, node, focused) {
+            // The words the step will have when it runs: with no target it acts where the
+            // keyboard is.
+            let on = node.or(focused.filter(|_| step.target.is_none()));
+            risky.push((index, status_text(step, on)));
+        }
+        if let Ok(actions) = actions {
             needed = actions.iter().map(needed_level).fold(needed, Level::max);
         } else if step.target.is_none() {
             needed = needed.max(Level::Full);
@@ -685,12 +701,24 @@ async fn run_steps(
     show_session(agent, chat, &tree.window);
     status::update(|s| s.pointer = pointer);
     let stops = STOPS.load(Ordering::SeqCst);
+    let (sensitive, shell): (Vec<AppId>, Option<u32>) =
+        (pref(&*db.lock().await, SENSITIVE_PREF), desk().shell_pid);
     let report = {
         let (backend, window) = (Arc::clone(backend), tree.window.clone());
         tokio::task::spawn_blocking(move || {
             let ctx = exec::Ctx {
                 level: allowed.level,
                 approved: &allowed.approved,
+                may_act: &|now| match class_with(now, &sensitive, shell) {
+                    AppClass::Normal => Ok(()),
+                    AppClass::CappedView(_) => Err(
+                        "This window now shows something Noyce only looks at, so the step was not run."
+                            .to_owned(),
+                    ),
+                    AppClass::Refused(_) => {
+                        Err("This window is now one Noyce does not use, so the step was not run.".to_owned())
+                    }
+                },
                 lock: true,
                 stop_area,
                 glide: if pointer { GLIDE } else { Duration::ZERO },
@@ -787,7 +815,8 @@ async fn run_steps(
     reply["action"] = request["action"].clone();
     reply["ended"] = json!(ended);
     reply["message"] = json!(message);
-    reply["steps"] = json!(report.steps);
+    // What each step found is read from the screen, so it goes with the rest of that.
+    reply["desktop_content"]["steps"] = json!(report.steps);
     Ok(reply)
 }
 

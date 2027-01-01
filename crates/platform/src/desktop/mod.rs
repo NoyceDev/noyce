@@ -91,6 +91,10 @@ pub struct Picture {
     pub height: u32,
 }
 
+/// Whether the Command key is this system's ordinary modifier, as on a Mac. Says which key
+/// combinations act on the whole computer (`noyce_core::desktop::leaves_the_app`).
+pub const COMMAND_KEY: bool = cfg!(target_os = "macos");
+
 /// What a system can do for computer use. Every call may block for a short while; none is
 /// async. `handle` is [`noyce_core::desktop::DesktopNode::handle`] from the latest
 /// [`DesktopBackend::snapshot`] of that window; 0 is the window itself.

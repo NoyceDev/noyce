@@ -2611,7 +2611,9 @@ async fn dispatch_request(
                 }
             }
         }
-        Some("features.get" | "features.set") => crate::features::handle_remote(db, &request).await,
+        Some("features.get" | "features.set") => {
+            crate::features::handle_remote(db, &request, origin == CommandOrigin::Remote).await
+        }
         Some("prompt") => {
             let Some(session_id) = request.get("session_id").and_then(Value::as_str) else {
                 return json!({"type":"error","message":"Missing session"});

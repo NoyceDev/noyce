@@ -766,7 +766,9 @@ async fn call_tool(
             payload["type"] = json!("desktop_agent");
             // A run nobody watches does not get the person's screen; the daemon decides.
             payload["unattended"] = json!(std::env::var_os(noyce_pty::UNATTENDED_ENV).is_some());
-            payload["session_id"] = browser_session(args, host);
+            payload["session_id"] = desktop_session(args, host);
+            // A chat the agent only named is never taken for Jake's.
+            payload["named"] = json!(host.is_none());
             // The person may take a few minutes to answer the card.
             let mut reply = call_daemon_within(&endpoint, &payload, "computer use", 380).await;
             if let Some(content) = reply.get_mut("desktop_content")
@@ -1893,6 +1895,13 @@ fn local_page(url: &str) -> bool {
 
 /// The chat whose browser pane to use: the one asked for, else the chat host that started this
 /// agent (the pane is routed by host).
+/// The chat a `noyce_desktop` call is for. The chat Noyce started wins: an agent that named
+/// another chat would borrow its permissions, or get past the person's Stop.
+fn desktop_session(args: &Value, host: Option<&str>) -> Value {
+    host.or(requested_session(args))
+        .map_or(Value::Null, Value::from)
+}
+
 fn browser_session(args: &Value, host: Option<&str>) -> Value {
     requested_session(args)
         .or(host)
@@ -2177,6 +2186,15 @@ mod tests {
             "directory": "private-directory", "mcp_config_flag": "opaque-config"
         }));
         assert_eq!(profile, json!({"id": "cli-1", "name": "Custom Agent"}));
+    }
+
+    #[test]
+    fn an_agent_cannot_use_the_computer_as_another_chat() {
+        let named = json!({ "action": "windows", "session_id": "jake-chat" });
+        assert_eq!(desktop_session(&named, Some("my-chat")), "my-chat");
+        // Outside a chat Noyce started, the id says which chat asks.
+        assert_eq!(desktop_session(&named, None), "jake-chat");
+        assert_eq!(desktop_session(&json!({}), None), Value::Null);
     }
 
     /// Antigravity drops a tool whose schema has a field of two types or a schema for extra
