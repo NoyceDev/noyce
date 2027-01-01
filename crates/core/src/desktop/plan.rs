@@ -1,0 +1,1033 @@
+//! The steps an agent may ask for in one batch, what each does to the screen, and the checks
+//! that say whether it worked.
+
+use serde::{Deserialize, Serialize};
+
+use super::node::{ActionKind, DesktopNode, NodeId, WindowInfo};
+use super::selector::{self, Selector};
+use super::words::names_consequence;
+
+/// Most steps in one batch.
+pub const MAX_STEPS: usize = 20;
+/// Most characters one step may type.
+pub const MAX_TEXT_CHARS: usize = 2_000;
+/// How long a step waits for the app to react.
+pub const STEP_TIMEOUT_MS: u64 = 3_000;
+
+/// What a step does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Op {
+    /// Press a button, follow a link, choose a menu item.
+    Invoke,
+    /// Replace the text of a field.
+    SetText,
+    /// Type with the keyboard into the target, or where the focus is.
+    Type,
+    /// Press a key or a chord (`enter`, `ctrl+s`).
+    Key,
+    /// Select an item.
+    Select,
+    /// Open or close something that expands; `value` "collapse" closes.
+    Expand,
+    /// Scroll; `value` is up, down, left or right.
+    Scroll,
+    /// Move the keyboard focus.
+    Focus,
+    /// Do nothing but wait for `expect`.
+    WaitFor,
+}
+
+impl Op {
+    /// The word used in tool calls.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Invoke => "invoke",
+            Self::SetText => "set_text",
+            Self::Type => "type",
+            Self::Key => "key",
+            Self::Select => "select",
+            Self::Expand => "expand",
+            Self::Scroll => "scroll",
+            Self::Focus => "focus",
+            Self::WaitFor => "wait_for",
+        }
+    }
+}
+
+/// Which control a step means.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Target {
+    /// A short id from the last snapshot: `"d7"`.
+    Id(NodeId),
+    /// A point inside the window, from its top left corner.
+    Point {
+        /// Pixels from the left edge.
+        x: i32,
+        /// Pixels from the top edge.
+        y: i32,
+    },
+    /// A description that still holds in a later run.
+    Selector(Selector),
+}
+
+/// What must be true after a step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum Expect {
+    Exists { target: Target },
+    Gone { target: Target },
+    ValueIs { target: Target, value: String },
+    Checked { target: Target, on: bool },
+    Enabled { target: Target },
+    Focused { target: Target },
+    TitleContains { text: String },
+}
+
+impl Expect {
+    /// The control the check is about, if it is about one.
+    #[must_use]
+    pub fn target(&self) -> Option<&Target> {
+        match self {
+            Self::Exists { target }
+            | Self::Gone { target }
+            | Self::ValueIs { target, .. }
+            | Self::Checked { target, .. }
+            | Self::Enabled { target }
+            | Self::Focused { target } => Some(target),
+            Self::TitleContains { .. } => None,
+        }
+    }
+
+    /// The same check about another control.
+    #[must_use]
+    pub fn with_target(mut self, new: Target) -> Self {
+        match &mut self {
+            Self::Exists { target }
+            | Self::Gone { target }
+            | Self::ValueIs { target, .. }
+            | Self::Checked { target, .. }
+            | Self::Enabled { target }
+            | Self::Focused { target } => *target = new,
+            Self::TitleContains { .. } => {}
+        }
+        self
+    }
+}
+
+/// One step of a batch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Step {
+    /// What to do.
+    pub op: Op,
+    /// To which control.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<Target>,
+    /// The text, key, or direction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// What must be true afterwards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect: Option<Expect>,
+    /// The agent's own mark that this step cannot be taken back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub consequential: bool,
+}
+
+/// A direction to scroll in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub enum ScrollDir {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+/// Keys pressed together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyChord {
+    /// Control.
+    pub ctrl: bool,
+    /// Alt, or Option on a Mac.
+    pub alt: bool,
+    /// Shift.
+    pub shift: bool,
+    /// The Windows or Command key.
+    pub meta: bool,
+    /// The key: a name (`enter`, `f5`) or one character.
+    pub key: String,
+}
+
+/// The named keys a chord may end in.
+pub const KEY_NAMES: &[&str] = &[
+    "enter",
+    "tab",
+    "escape",
+    "space",
+    "backspace",
+    "delete",
+    "insert",
+    "up",
+    "down",
+    "left",
+    "right",
+    "home",
+    "end",
+    "pageup",
+    "pagedown",
+    "f1",
+    "f2",
+    "f3",
+    "f4",
+    "f5",
+    "f6",
+    "f7",
+    "f8",
+    "f9",
+    "f10",
+    "f11",
+    "f12",
+];
+
+const NAVIGATION_KEYS: &[&str] = &[
+    "tab", "enter", "escape", "up", "down", "left", "right", "home", "end", "pageup", "pagedown",
+    "space",
+];
+
+/// What the backend is asked to do. Points are in screen pixels here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub enum Action {
+    Invoke,
+    SetValue(String),
+    Toggle,
+    Select,
+    Expand(bool),
+    Scroll(ScrollDir),
+    Focus,
+    TypeText(String),
+    Key(KeyChord),
+    ClickAt { x: i32, y: i32 },
+}
+
+/// Why a batch or a step cannot run.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PlanError {
+    /// No steps.
+    #[error("The batch has no steps.")]
+    Empty,
+    /// Over [`MAX_STEPS`].
+    #[error("A batch holds at most 20 steps; send the rest in the next one.")]
+    TooManySteps,
+    /// The step needs a control.
+    #[error("Step `{}` needs a target.", .0.as_str())]
+    MissingTarget(Op),
+    /// The step needs a value.
+    #[error("Step `{}` needs a value.", .0.as_str())]
+    MissingValue(Op),
+    /// `wait_for` without a check.
+    #[error("Step `wait_for` needs an expect.")]
+    MissingExpect,
+    /// Over [`MAX_TEXT_CHARS`].
+    #[error("A step types at most 2000 characters.")]
+    TextTooLong,
+    /// Not a key Noyce knows.
+    #[error("`{0}` is not a key. Use names like enter, tab, escape, f5, ctrl+s, or one character.")]
+    BadKey(String),
+    /// Not a direction.
+    #[error("`{0}` is not a direction. Use up, down, left or right.")]
+    BadDirection(String),
+    /// The control is not in the window now.
+    #[error("{0} is not in the window now. Take a snapshot and use an id from it.")]
+    NotFound(String),
+    /// The control cannot do this.
+    #[error("{0}")]
+    NoAction(String),
+}
+
+/// Reads `ctrl+s`, `shift+tab`, `enter`, `f5`, `a`.
+pub fn parse_key(raw: &str) -> Result<KeyChord, PlanError> {
+    let bad = || PlanError::BadKey(raw.to_string());
+    let lower = raw.trim().to_lowercase();
+    let mut chord = KeyChord {
+        ctrl: false,
+        alt: false,
+        shift: false,
+        meta: false,
+        key: String::new(),
+    };
+    // A lone "+" is the plus key; otherwise the last part is the key.
+    let (mods, key) = match lower.as_str() {
+        "+" => ("", "+"),
+        s if s.ends_with("++") => (&s[..s.len() - 2], "+"),
+        s => s.rsplit_once('+').unwrap_or(("", s)),
+    };
+    for part in mods.split('+').filter(|p| !p.is_empty()) {
+        match part {
+            "ctrl" | "control" => chord.ctrl = true,
+            "alt" | "option" => chord.alt = true,
+            "shift" => chord.shift = true,
+            "meta" | "win" | "cmd" | "command" | "super" => chord.meta = true,
+            _ => return Err(bad()),
+        }
+    }
+    let key = match key {
+        "esc" => "escape",
+        "return" => "enter",
+        "del" => "delete",
+        "pgup" => "pageup",
+        "pgdn" => "pagedown",
+        k => k,
+    };
+    if !(KEY_NAMES.contains(&key) || key.chars().count() == 1) {
+        return Err(bad());
+    }
+    chord.key = key.to_string();
+    Ok(chord)
+}
+
+/// Whether the key only moves around or confirms, which Click level allows.
+#[must_use]
+pub fn is_navigation_key(chord: &KeyChord) -> bool {
+    !chord.ctrl && !chord.alt && !chord.meta && NAVIGATION_KEYS.contains(&chord.key.as_str())
+}
+
+fn direction(value: Option<&str>) -> Result<ScrollDir, PlanError> {
+    match value.unwrap_or("down").trim().to_lowercase().as_str() {
+        "up" => Ok(ScrollDir::Up),
+        "down" => Ok(ScrollDir::Down),
+        "left" => Ok(ScrollDir::Left),
+        "right" => Ok(ScrollDir::Right),
+        other => Err(PlanError::BadDirection(other.to_string())),
+    }
+}
+
+/// Checks a batch before anything touches the screen.
+pub fn validate(steps: &[Step]) -> Result<(), PlanError> {
+    if steps.is_empty() {
+        return Err(PlanError::Empty);
+    }
+    if steps.len() > MAX_STEPS {
+        return Err(PlanError::TooManySteps);
+    }
+    for step in steps {
+        let op = step.op;
+        let needs_target = matches!(
+            op,
+            Op::Invoke | Op::SetText | Op::Select | Op::Expand | Op::Scroll | Op::Focus
+        );
+        if needs_target && step.target.is_none() {
+            return Err(PlanError::MissingTarget(op));
+        }
+        if matches!(op, Op::SetText | Op::Type | Op::Key) && step.value.is_none() {
+            return Err(PlanError::MissingValue(op));
+        }
+        if op == Op::WaitFor && step.expect.is_none() {
+            return Err(PlanError::MissingExpect);
+        }
+        if step
+            .value
+            .as_ref()
+            .is_some_and(|v| v.chars().count() > MAX_TEXT_CHARS)
+        {
+            return Err(PlanError::TextTooLong);
+        }
+        match op {
+            Op::Key => drop(parse_key(step.value.as_deref().unwrap_or_default())?),
+            Op::Scroll => drop(direction(step.value.as_deref())?),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// The control a target means in this read of the window.
+#[must_use]
+pub fn resolve<'a>(
+    window: &WindowInfo,
+    root: &'a DesktopNode,
+    target: &Target,
+) -> Option<&'a DesktopNode> {
+    match target {
+        Target::Id(id) => root.find(&|n| n.id == Some(*id)),
+        Target::Selector(sel) => selector::find(root, sel),
+        Target::Point { x, y } => deepest_at(root, window.bounds.x + x, window.bounds.y + y),
+    }
+}
+
+fn deepest_at(node: &DesktopNode, x: i32, y: i32) -> Option<&DesktopNode> {
+    node.children
+        .iter()
+        .rev()
+        .find_map(|c| deepest_at(c, x, y))
+        .or_else(|| {
+            node.bounds
+                .is_some_and(|b| b.contains(x, y))
+                .then_some(node)
+        })
+}
+
+/// How an agent would name a target in words.
+#[must_use]
+pub fn target_words(target: &Target) -> String {
+    match target {
+        Target::Id(id) => id.to_string(),
+        Target::Point { x, y } => format!("the point {x},{y}"),
+        Target::Selector(sel) => match (&sel.role, sel.name.as_ref().or(sel.text.as_ref())) {
+            (Some(role), Some(name)) => format!("{} \"{name}\"", role.as_str()),
+            (Some(role), None) => format!("the {}", role.as_str()),
+            (None, Some(name)) => format!("\"{name}\""),
+            (None, None) => "the control".to_string(),
+        },
+    }
+}
+
+fn click(node: &DesktopNode, what: &str) -> Result<Action, PlanError> {
+    node.bounds
+        .filter(|b| b.w > 0 && b.h > 0)
+        .map(|b| {
+            let (x, y) = b.center();
+            Action::ClickAt { x, y }
+        })
+        .ok_or_else(|| {
+            PlanError::NoAction(format!(
+                "{} \"{}\" cannot {what} and has no place on screen to click.",
+                node.role.as_str(),
+                node.name
+            ))
+        })
+}
+
+/// What to ask of the backend for one step: the control's own way first, a click or the
+/// keyboard only when it has none. `node` is the resolved target, when the step has one.
+pub fn to_actions(
+    step: &Step,
+    window: &WindowInfo,
+    node: Option<&DesktopNode>,
+) -> Result<Vec<Action>, PlanError> {
+    let op = step.op;
+    let value = || step.value.clone().ok_or(PlanError::MissingValue(op));
+    let has = |n: &DesktopNode, kind: ActionKind| n.actions.contains(&kind);
+    if let Some(Target::Point { x, y }) = &step.target {
+        let at = Action::ClickAt {
+            x: window.bounds.x + x,
+            y: window.bounds.y + y,
+        };
+        return match op {
+            Op::Invoke | Op::Select | Op::Focus => Ok(vec![at]),
+            Op::Type => Ok(vec![at, Action::TypeText(value()?)]),
+            Op::Key => Ok(vec![at, Action::Key(parse_key(&value()?)?)]),
+            Op::WaitFor => Ok(Vec::new()),
+            Op::SetText | Op::Expand | Op::Scroll => Err(PlanError::NoAction(format!(
+                "`{}` needs a control, not a point. Click the point, then use type.",
+                op.as_str()
+            ))),
+        };
+    }
+    let needed = || node.ok_or(PlanError::MissingTarget(op));
+    // Put the keyboard where the typing should go.
+    let focus_first = |n: &DesktopNode| {
+        if n.states.focused {
+            Ok(None)
+        } else if has(n, ActionKind::Focus) {
+            Ok(Some(Action::Focus))
+        } else {
+            click(n, "take the keyboard focus").map(Some)
+        }
+    };
+    Ok(match op {
+        Op::Invoke => {
+            let n = needed()?;
+            vec![if has(n, ActionKind::Invoke) {
+                Action::Invoke
+            } else if has(n, ActionKind::Toggle) {
+                Action::Toggle
+            } else if has(n, ActionKind::Select) {
+                Action::Select
+            } else if has(n, ActionKind::ExpandCollapse) {
+                Action::Expand(n.states.expanded != Some(true))
+            } else {
+                click(n, "be pressed")?
+            }]
+        }
+        Op::Select => {
+            let n = needed()?;
+            vec![if has(n, ActionKind::Select) {
+                Action::Select
+            } else if has(n, ActionKind::Invoke) {
+                Action::Invoke
+            } else {
+                click(n, "be selected")?
+            }]
+        }
+        Op::SetText => {
+            let n = needed()?;
+            if !has(n, ActionKind::SetValue) {
+                return Err(PlanError::NoAction(format!(
+                    "{} \"{}\" does not take text directly. Use focus on it, then type.",
+                    n.role.as_str(),
+                    n.name
+                )));
+            }
+            vec![Action::SetValue(value()?)]
+        }
+        Op::Expand => {
+            let n = needed()?;
+            if !has(n, ActionKind::ExpandCollapse) {
+                return Err(PlanError::NoAction(format!(
+                    "{} \"{}\" does not open or close. Use invoke.",
+                    n.role.as_str(),
+                    n.name
+                )));
+            }
+            let open = !step
+                .value
+                .as_deref()
+                .is_some_and(|v| matches!(v.trim(), "collapse" | "close" | "false"));
+            vec![Action::Expand(open)]
+        }
+        Op::Scroll => {
+            let n = needed()?;
+            if !has(n, ActionKind::Scroll) {
+                return Err(PlanError::NoAction(format!(
+                    "{} \"{}\" does not scroll. Scroll the list or pane that holds it.",
+                    n.role.as_str(),
+                    n.name
+                )));
+            }
+            vec![Action::Scroll(direction(step.value.as_deref())?)]
+        }
+        Op::Focus => {
+            let n = needed()?;
+            vec![if has(n, ActionKind::Focus) {
+                Action::Focus
+            } else {
+                click(n, "take the keyboard focus")?
+            }]
+        }
+        Op::Type => {
+            let typed = Action::TypeText(value()?);
+            match node {
+                Some(n) => focus_first(n)?.into_iter().chain([typed]).collect(),
+                None => vec![typed],
+            }
+        }
+        Op::Key => {
+            let key = Action::Key(parse_key(&value()?)?);
+            match node {
+                Some(n) => focus_first(n)?.into_iter().chain([key]).collect(),
+                None => vec![key],
+            }
+        }
+        Op::WaitFor => Vec::new(),
+    })
+}
+
+/// Whether the action goes through the real mouse or keyboard, so the window must be in front.
+#[must_use]
+pub fn uses_cursor(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::TypeText(_) | Action::Key(_) | Action::ClickAt { .. }
+    )
+}
+
+/// A check that did not hold.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Mismatch {
+    /// What the step expected.
+    pub expected: String,
+    /// What is there instead.
+    pub found: String,
+}
+
+fn describe(node: &DesktopNode) -> String {
+    format!("{} \"{}\"", node.role.as_str(), node.name)
+}
+
+/// Whether `expect` holds in this read of the window.
+pub fn check(expect: &Expect, window: &WindowInfo, root: &DesktopNode) -> Result<(), Mismatch> {
+    let miss = |expected: String, found: String| Err(Mismatch { expected, found });
+    if let Expect::TitleContains { text } = expect {
+        return if window.title.to_lowercase().contains(&text.to_lowercase()) {
+            Ok(())
+        } else {
+            miss(
+                format!("a window title containing \"{text}\""),
+                format!("the title \"{}\"", window.title),
+            )
+        };
+    }
+    let Some(target) = expect.target() else {
+        return Ok(());
+    };
+    let words = target_words(target);
+    let node = resolve(window, root, target);
+    if let Expect::Gone { .. } = expect {
+        return match node {
+            None => Ok(()),
+            Some(n) => miss(
+                format!("{words} gone"),
+                format!("{} still there", describe(n)),
+            ),
+        };
+    }
+    let Some(node) = node else {
+        return miss(format!("{words} in the window"), "no such control".into());
+    };
+    match expect {
+        Expect::ValueIs { value, .. } => {
+            if node.states.password {
+                miss(
+                    format!("{words} with a value"),
+                    "a password field, which Noyce never reads".into(),
+                )
+            } else if node.value.as_deref().unwrap_or_default() == value {
+                Ok(())
+            } else {
+                miss(
+                    format!("{words} with value \"{value}\""),
+                    format!("value \"{}\"", node.value.as_deref().unwrap_or_default()),
+                )
+            }
+        }
+        Expect::Checked { on, .. } => {
+            let now = node.states.checked.or(node.states.selected.then_some(true));
+            if now == Some(*on) || (now.is_none() && !*on) {
+                Ok(())
+            } else {
+                let word = |b: bool| if b { "on" } else { "off" };
+                miss(
+                    format!("{words} {}", word(*on)),
+                    format!("{} {}", describe(node), word(!*on)),
+                )
+            }
+        }
+        Expect::Enabled { .. } if !node.states.enabled => miss(
+            format!("{words} enabled"),
+            format!("{} disabled", describe(node)),
+        ),
+        Expect::Focused { .. } if !node.states.focused => miss(
+            format!("{words} focused"),
+            match root.find(&|n| n.states.focused) {
+                Some(f) => format!("the focus on {}", describe(f)),
+                None => "no control focused".into(),
+            },
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// Whether the step must wait for the person's yes: it presses, chooses or confirms a control
+/// whose name says it sends, deletes, pays or the like, or the agent marked it itself.
+/// `node` is the step's target, `focused` the control that has the keyboard.
+// shortcut: Enter inside a text field (a chat box that sends on Enter) is not recognised;
+// upgrade by asking for Enter whenever the window has a consequential default button.
+#[must_use]
+pub fn is_consequential(
+    step: &Step,
+    node: Option<&DesktopNode>,
+    focused: Option<&DesktopNode>,
+) -> bool {
+    if step.consequential {
+        return true;
+    }
+    let names = |n: Option<&DesktopNode>| n.is_some_and(|n| names_consequence(&n.name));
+    match step.op {
+        Op::Invoke | Op::Select => names(node),
+        Op::Key => {
+            let confirms = step
+                .value
+                .as_deref()
+                .and_then(|v| parse_key(v).ok())
+                .is_some_and(|k| matches!(k.key.as_str(), "enter" | "space"));
+            confirms && names(node.or(focused))
+        }
+        // A click on a point lands on whatever is there.
+        Op::Type | Op::Focus => matches!(step.target, Some(Target::Point { .. })) && names(node),
+        Op::SetText | Op::Expand | Op::Scroll | Op::WaitFor => false,
+    }
+}
+
+/// What the person sees while the step runs. Never the text being typed.
+#[must_use]
+pub fn status_text(step: &Step, node: Option<&DesktopNode>) -> String {
+    let name = node
+        .map(|n| n.name.trim())
+        .filter(|n| !n.is_empty())
+        .map(|n| n.chars().take(40).collect::<String>());
+    let on = |verb: &str, bare: &str| match &name {
+        Some(name) => format!("{verb} {name}"),
+        None => bare.to_string(),
+    };
+    match step.op {
+        Op::Invoke => on("Clicking", "Clicking"),
+        Op::SetText | Op::Type => on("Typing into", "Typing"),
+        Op::Key => "Pressing a key".to_string(),
+        Op::Select => on("Choosing", "Choosing"),
+        Op::Expand => on("Opening", "Opening"),
+        Op::Scroll => on("Scrolling", "Scrolling"),
+        Op::Focus => on("Going to", "Moving the focus"),
+        Op::WaitFor => "Waiting for the app".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop::render::tests::{node, settings, window_info};
+    use crate::desktop::{IdBook, Rect, Role};
+
+    fn step(op: Op, target: Option<&str>, value: Option<&str>) -> Step {
+        Step {
+            op,
+            target: target.map(|t| Target::Id(t.parse().unwrap())),
+            value: value.map(str::to_string),
+            expect: None,
+            consequential: false,
+        }
+    }
+
+    fn fixture() -> (WindowInfo, DesktopNode) {
+        let mut root = settings();
+        let place = |n: &mut DesktopNode, x| {
+            n.bounds = Some(Rect {
+                x,
+                y: 100,
+                w: 80,
+                h: 30,
+            });
+        };
+        place(&mut root.children[4], 100);
+        place(&mut root.children[5], 200);
+        place(&mut root.children[6], 300);
+        root.bounds = Some(Rect {
+            x: 50,
+            y: 50,
+            w: 800,
+            h: 600,
+        });
+        IdBook::new().assign(&mut root);
+        let mut info = window_info("Settings - Network", "SystemSettings");
+        info.bounds = Rect {
+            x: 50,
+            y: 50,
+            w: 800,
+            h: 600,
+        };
+        (info, root)
+    }
+
+    #[test]
+    fn step_json_shapes() {
+        let steps: Vec<Step> = serde_json::from_str(
+            r#"[
+              {"op":"set_text","target":"d8","value":"10.0.0.1",
+               "expect":{"kind":"value_is","target":"d8","value":"10.0.0.1"}},
+              {"op":"invoke","target":{"x":10,"y":20}},
+              {"op":"invoke","target":{"role":"button","name":"Save"},"consequential":true},
+              {"op":"key","value":"ctrl+s"},
+              {"op":"wait_for","expect":{"kind":"title_contains","text":"Saved"}}
+            ]"#,
+        )
+        .unwrap();
+        assert_eq!(steps[0].target, Some(Target::Id(NodeId(8))));
+        assert_eq!(steps[1].target, Some(Target::Point { x: 10, y: 20 }));
+        assert!(matches!(steps[2].target, Some(Target::Selector(_))));
+        assert!(steps[2].consequential);
+        assert_eq!(validate(&steps), Ok(()));
+        let back = serde_json::to_value(&steps[0]).unwrap();
+        assert_eq!(back["target"], "d8");
+        assert_eq!(back["expect"]["kind"], "value_is");
+        assert!(serde_json::from_str::<Step>(r#"{"op":"invoke","grant":"full"}"#).is_err());
+    }
+
+    #[test]
+    fn validate_limits() {
+        let ok = step(Op::Invoke, Some("d1"), None);
+        assert_eq!(validate(&[]), Err(PlanError::Empty));
+        assert_eq!(validate(&vec![ok.clone(); 20]), Ok(()));
+        assert_eq!(validate(&vec![ok; 21]), Err(PlanError::TooManySteps));
+        assert_eq!(
+            validate(&[step(Op::SetText, Some("d1"), None)]),
+            Err(PlanError::MissingValue(Op::SetText))
+        );
+        assert_eq!(
+            validate(&[step(Op::Invoke, None, None)]),
+            Err(PlanError::MissingTarget(Op::Invoke))
+        );
+        assert_eq!(
+            validate(&[step(Op::WaitFor, None, None)]),
+            Err(PlanError::MissingExpect)
+        );
+        let long = "x".repeat(2_001);
+        assert_eq!(
+            validate(&[step(Op::Type, None, Some(&long))]),
+            Err(PlanError::TextTooLong)
+        );
+        assert_eq!(validate(&[step(Op::Type, None, Some(&long[1..]))]), Ok(()));
+        assert!(matches!(
+            validate(&[step(Op::Key, None, Some("ctrl+"))]),
+            Err(PlanError::BadKey(_))
+        ));
+        assert!(matches!(
+            validate(&[step(Op::Scroll, Some("d1"), Some("sideways"))]),
+            Err(PlanError::BadDirection(_))
+        ));
+    }
+
+    #[test]
+    fn parse_keys() {
+        let k = parse_key("ctrl+s").unwrap();
+        assert!(k.ctrl && !k.alt && k.key == "s");
+        let k = parse_key("Shift+Tab").unwrap();
+        assert!(k.shift && k.key == "tab");
+        let k = parse_key("ctrl+alt+del").unwrap();
+        assert!(k.ctrl && k.alt && k.key == "delete");
+        assert_eq!(parse_key("esc").unwrap().key, "escape");
+        assert_eq!(parse_key("f5").unwrap().key, "f5");
+        assert_eq!(parse_key("a").unwrap().key, "a");
+        assert_eq!(parse_key("+").unwrap().key, "+");
+        let k = parse_key("ctrl++").unwrap();
+        assert!(k.ctrl && k.key == "+");
+        for bad in ["ctrl+", "", "hyper+a", "enterr", "f13"] {
+            assert!(parse_key(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn navigation_keys() {
+        for yes in ["tab", "shift+tab", "enter", "down", "space"] {
+            assert!(is_navigation_key(&parse_key(yes).unwrap()), "{yes}");
+        }
+        for no in ["ctrl+v", "a", "alt+f4", "delete", "f5"] {
+            assert!(!is_navigation_key(&parse_key(no).unwrap()), "{no}");
+        }
+    }
+
+    #[test]
+    fn to_actions_prefers_patterns() {
+        let (info, root) = fixture();
+        let act = |s: &Step| {
+            let n = s.target.as_ref().and_then(|t| resolve(&info, &root, t));
+            to_actions(s, &info, n)
+        };
+        assert_eq!(
+            act(&step(Op::Invoke, Some("d10"), None)),
+            Ok(vec![Action::Invoke])
+        );
+        // A checkbox has no invoke: pressing it toggles it.
+        assert_eq!(
+            act(&step(Op::Invoke, Some("d9"), None)),
+            Ok(vec![Action::Toggle])
+        );
+        assert_eq!(
+            act(&step(Op::SetText, Some("d8"), Some("x"))),
+            Ok(vec![Action::SetValue("x".into())])
+        );
+        assert!(matches!(
+            act(&step(Op::SetText, Some("d10"), Some("x"))),
+            Err(PlanError::NoAction(_))
+        ));
+        // Typing into a control that cannot take the focus by itself clicks it first.
+        assert_eq!(
+            act(&step(Op::Type, Some("d8"), Some("hi"))),
+            Ok(vec![
+                Action::ClickAt { x: 140, y: 115 },
+                Action::TypeText("hi".into())
+            ])
+        );
+        assert_eq!(
+            act(&step(Op::Key, None, Some("enter"))),
+            Ok(vec![Action::Key(parse_key("enter").unwrap())])
+        );
+        // A point is from the window's corner; the action is in screen pixels.
+        let point = Step {
+            target: Some(Target::Point { x: 260, y: 60 }),
+            ..step(Op::Invoke, None, None)
+        };
+        assert_eq!(act(&point), Ok(vec![Action::ClickAt { x: 310, y: 110 }]));
+        assert_eq!(
+            resolve(&info, &root, point.target.as_ref().unwrap())
+                .unwrap()
+                .name,
+            "Save"
+        );
+        // No pattern and no place on screen: nothing to do.
+        assert!(matches!(
+            act(&step(Op::Invoke, Some("d5"), None)),
+            Err(PlanError::NoAction(_))
+        ));
+        assert!(uses_cursor(&Action::ClickAt { x: 1, y: 1 }));
+        assert!(!uses_cursor(&Action::Invoke));
+    }
+
+    #[test]
+    fn check_cases() {
+        let (info, mut root) = fixture();
+        let id = |s: &str| Target::Id(s.parse().unwrap());
+        let ok = |e: Expect, root: &DesktopNode| check(&e, &info, root);
+        assert_eq!(ok(Expect::Exists { target: id("d10") }, &root), Ok(()));
+        assert!(ok(Expect::Exists { target: id("d99") }, &root).is_err());
+        assert_eq!(ok(Expect::Gone { target: id("d99") }, &root), Ok(()));
+        let still = ok(Expect::Gone { target: id("d10") }, &root).unwrap_err();
+        assert_eq!(still.found, "button \"Save\" still there");
+        assert_eq!(
+            ok(
+                Expect::ValueIs {
+                    target: id("d8"),
+                    value: String::new()
+                },
+                &root
+            ),
+            Ok(())
+        );
+        let wrong = ok(
+            Expect::ValueIs {
+                target: id("d8"),
+                value: "x".into(),
+            },
+            &root,
+        )
+        .unwrap_err();
+        assert_eq!(wrong.found, "value \"\"");
+        assert_eq!(
+            ok(
+                Expect::Checked {
+                    target: id("d9"),
+                    on: false
+                },
+                &root
+            ),
+            Ok(())
+        );
+        let off = ok(
+            Expect::Checked {
+                target: id("d9"),
+                on: true,
+            },
+            &root,
+        )
+        .unwrap_err();
+        assert_eq!(off.found, "checkbox \"Use a proxy server\" off");
+        assert!(ok(Expect::Enabled { target: id("d10") }, &root).is_err());
+        assert_eq!(ok(Expect::Enabled { target: id("d9") }, &root), Ok(()));
+        let unfocused = ok(Expect::Focused { target: id("d8") }, &root).unwrap_err();
+        assert_eq!(unfocused.found, "no control focused");
+        root.children[4].states.focused = true;
+        assert_eq!(ok(Expect::Focused { target: id("d8") }, &root), Ok(()));
+        assert_eq!(
+            ok(
+                Expect::TitleContains {
+                    text: "network".into()
+                },
+                &root
+            ),
+            Ok(())
+        );
+        let title = ok(
+            Expect::TitleContains {
+                text: "Saved".into(),
+            },
+            &root,
+        )
+        .unwrap_err();
+        assert_eq!(title.found, "the title \"Settings - Network\"");
+        // A password field's value is never compared.
+        root.children[4].states.password = true;
+        assert!(
+            ok(
+                Expect::ValueIs {
+                    target: id("d8"),
+                    value: String::new()
+                },
+                &root
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn consequential_detection_cases() {
+        let send = node(Role::Button, "Send", &[ActionKind::Invoke]);
+        let delete = node(Role::MenuItem, "&Delete...", &[ActionKind::Invoke]);
+        let delete_file = node(Role::MenuItem, "Delete file", &[ActionKind::Invoke]);
+        let pay = node(Role::Button, "Pay", &[ActionKind::Invoke]);
+        let format = node(Role::Button, "Format", &[ActionKind::Invoke]);
+        let sender = node(Role::Edit, "Sender name", &[ActionKind::SetValue]);
+        let formatting = node(Role::TabItem, "Formatting", &[ActionKind::Select]);
+        let invoke = step(Op::Invoke, Some("d1"), None);
+        let enter = step(Op::Key, None, Some("enter"));
+        let point = Step {
+            target: Some(Target::Point { x: 1, y: 1 }),
+            ..step(Op::Invoke, None, None)
+        };
+        // Enter while the focus is on Send.
+        assert!(is_consequential(&enter, None, Some(&send)));
+        assert!(is_consequential(&invoke, Some(&delete), None));
+        assert!(is_consequential(&invoke, Some(&delete_file), None));
+        // A point inside the Pay button.
+        assert!(is_consequential(&point, Some(&pay), None));
+        assert!(is_consequential(&invoke, Some(&format), None));
+        assert!(!is_consequential(
+            &step(Op::SetText, Some("d1"), Some("x")),
+            Some(&sender),
+            None
+        ));
+        assert!(!is_consequential(
+            &step(Op::Select, Some("d1"), None),
+            Some(&formatting),
+            None
+        ));
+        assert!(!is_consequential(
+            &step(Op::Key, None, Some("tab")),
+            None,
+            Some(&send)
+        ));
+        assert!(!is_consequential(&enter, None, Some(&sender)));
+        assert!(!is_consequential(&invoke, None, None));
+        let marked = Step {
+            consequential: true,
+            ..step(Op::Key, None, Some("a"))
+        };
+        assert!(is_consequential(&marked, None, None));
+    }
+
+    #[test]
+    fn status_text_never_shows_value() {
+        let (_, root) = fixture();
+        let proxy = &root.children[4];
+        let typed = step(Op::SetText, Some("d8"), Some("hunter2"));
+        assert_eq!(
+            status_text(&typed, Some(proxy)),
+            "Typing into Proxy address"
+        );
+        assert_eq!(
+            status_text(&step(Op::Type, None, Some("hunter2")), None),
+            "Typing"
+        );
+        assert_eq!(
+            status_text(&step(Op::Key, None, Some("ctrl+v")), None),
+            "Pressing a key"
+        );
+        assert_eq!(
+            status_text(
+                &step(Op::Invoke, Some("d10"), None),
+                Some(&root.children[6])
+            ),
+            "Clicking Save"
+        );
+        assert_eq!(
+            status_text(
+                &step(Op::Select, Some("d3"), None),
+                root.find(&|n| n.name == "Wi-Fi")
+            ),
+            "Choosing Wi-Fi"
+        );
+    }
+}
