@@ -136,9 +136,13 @@ impl IUIAutomationEventHandler_Impl for Handler_Impl {
     }
 }
 
+// A control's value is not in this list on purpose: its change event carries the whole new
+// value, and for a text of more than about 16,000 characters (a long document in Notepad)
+// the process ended with a corrupted heap (0xC0000374) right after typing. A text that
+// changed is heard through `UIA_Text_TextChangedEventId`; other values are seen at the next
+// read.
 const WATCHED_PROPERTIES: &[UIA_PROPERTY_ID] = &[
     UIA_NamePropertyId,
-    UIA_ValueValuePropertyId,
     UIA_ToggleToggleStatePropertyId,
     UIA_ExpandCollapseExpandCollapseStatePropertyId,
     UIA_SelectionItemIsSelectedPropertyId,
