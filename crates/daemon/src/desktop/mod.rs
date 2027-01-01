@@ -974,6 +974,25 @@ async fn routine_run(
     run_steps(db, backend, chat, agent, &window, request, steps, false).await
 }
 
+/// The tool's schema gives every target as an object, because some models take no field of two
+/// types: `{"id": "d7"}` is the id `"d7"`.
+fn plain_targets(mut steps: Value) -> Value {
+    fn plain(target: &mut Value) {
+        if let Some(id) = target.get("id").and_then(Value::as_str) {
+            *target = json!(id);
+        }
+    }
+    for step in steps.as_array_mut().into_iter().flatten() {
+        if let Some(target) = step.get_mut("target") {
+            plain(target);
+        }
+        if let Some(target) = step.get_mut("expect").and_then(|e| e.get_mut("target")) {
+            plain(target);
+        }
+    }
+    steps
+}
+
 /// Handles one `noyce_desktop` call from an agent.
 pub(crate) async fn handle_agent_command(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
     handle(db, request, None).await
@@ -1058,7 +1077,7 @@ async fn call(
             screenshot(&backend, &window, request, region).await
         }
         "act" => {
-            let steps: Vec<Step> = serde_json::from_value(request["steps"].clone())
+            let steps: Vec<Step> = serde_json::from_value(plain_targets(request["steps"].clone()))
                 .map_err(|e| format!("steps could not be read: {e}"))?;
             let window = target_window(&backend, &chat, request).await?;
             run_steps(db, &backend, &chat, &agent, &window, request, steps, true).await

@@ -219,6 +219,31 @@ async fn looking_asks_once_then_for_ten_minutes() {
 }
 
 #[tokio::test]
+async fn an_id_is_taken_bare_or_in_an_object() {
+    let bench = bench().await;
+    let mut look = snapshot_of("w7");
+    look["access"] = json!("click");
+    let (reply, _) = bench
+        .call_answering(look, &[("app", "For 10 minutes")], Decider::Console)
+        .await;
+    let text = reply["desktop_content"]["text"].as_str().expect("text");
+    let id = text
+        .lines()
+        .find(|line| line.contains("checkbox \"Use a proxy\""))
+        .and_then(|line| line.split_whitespace().next())
+        .expect("id")
+        .to_owned();
+    let steps = json!([
+        { "op": "invoke", "target": { "id": id },
+          "expect": { "kind": "checked", "target": { "id": id }, "on": true } },
+        { "op": "invoke", "target": id }
+    ]);
+    let reply = bench.call(act(steps)).await;
+    assert_eq!(reply["ended"], "done", "{reply}");
+    assert_eq!(bench.fake.acted().len(), 2);
+}
+
+#[tokio::test]
 async fn saying_no_does_nothing() {
     let bench = bench().await;
     let (reply, _) = bench
