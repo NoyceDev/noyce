@@ -62,6 +62,10 @@ fn paste(
 ) {
     let x0 = left.clamp(0, width as i32);
     let x1 = (left + w as i32).clamp(x0, width as i32);
+    // Wholly to the left or right (a panel on another screen): nothing of it fits.
+    if x1 <= x0 {
+        return;
+    }
     for y in top.max(0)..(top + h as i32).min(height as i32) {
         let len = ((x1 - x0) * 4) as usize;
         let src = (((y - top) as u32 * w + (x0 - left) as u32) * 4) as usize;
@@ -257,6 +261,9 @@ mod tests {
         // Wholly outside: nothing changes, nothing panics.
         paste(&mut base, 4, 3, &[9u8; 4], 1, 1, 10, 10);
         paste(&mut base, 4, 3, &[9u8; 4], 1, 1, -5, -5);
+        // Beside it on the same rows, right and left.
+        paste(&mut base, 4, 3, &[9u8; 2 * 2 * 4], 2, 2, 10, 0);
+        paste(&mut base, 4, 3, &[9u8; 2 * 2 * 4], 2, 2, -10, 1);
         assert!(!base.contains(&9));
     }
 
