@@ -844,7 +844,7 @@ pub fn check(expect: &Expect, window: &WindowInfo, root: &DesktopNode) -> Result
         ),
         Expect::Focused { .. } if !node.states.focused => miss(
             format!("{words} focused"),
-            match root.find(&|n| n.states.focused) {
+            match root.focused() {
                 Some(f) => format!("the focus on {}", describe(f)),
                 None => "no control focused".into(),
             },
@@ -941,17 +941,21 @@ pub fn answers_consequence(
     title: &str,
     root: &DesktopNode,
 ) -> bool {
-    let pressed = match step.op {
-        Op::Invoke | Op::Click => node,
-        Op::Key => step
-            .value
-            .as_deref()
-            .and_then(|v| parse_key(v).ok())
-            .filter(|k| matches!(k.key.as_str(), "enter" | "space"))
-            .and(node.or(focused)),
-        _ => None,
+    let presses = match step.op {
+        Op::Invoke | Op::Click => node.is_some_and(|n| n.role == Role::Button),
+        // Enter presses the window's default button when nothing is known to have the
+        // keyboard, so an unknown place counts as a button.
+        Op::Key => {
+            let confirms = step
+                .value
+                .as_deref()
+                .and_then(|v| parse_key(v).ok())
+                .is_some_and(|k| matches!(k.key.as_str(), "enter" | "space"));
+            confirms && node.or(focused).is_none_or(|n| n.role == Role::Button)
+        }
+        _ => false,
     };
-    pressed.is_some_and(|n| n.role == Role::Button)
+    presses
         && root.count() <= QUESTION_CONTROLS
         && (names_consequence(title)
             || root
@@ -1564,6 +1568,14 @@ mod tests {
             &ask
         ));
         assert!(answers_consequence(&enter, None, Some(&yes), "", &ask));
+        assert!(answers_consequence(&enter, None, None, "", &ask));
+        // The window is marked focused as well as the button in it: the button has the keys.
+        ask.states.focused = true;
+        ask.children[1].states.focused = true;
+        assert_eq!(ask.focused().map(|n| n.name.as_str()), Some("Yes"));
+        assert!(answers_consequence(&enter, None, ask.focused(), "", &ask));
+        let field = node(Role::Edit, "Name", &[ActionKind::SetValue]);
+        assert!(!answers_consequence(&enter, None, Some(&field), "", &ask));
         // Typing, or a key that presses nothing, is not an answer.
         assert!(!answers_consequence(
             &step(Op::Key, None, Some("tab")),

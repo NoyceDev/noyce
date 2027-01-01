@@ -55,6 +55,9 @@ pub enum Error {
     /// The control cannot do what was asked.
     #[error("That control cannot do this.")]
     DesktopNoPattern,
+    /// The keyboard is in a secure field, or where it is cannot be told: nothing is typed.
+    #[error("The keyboard is in a password field, or it cannot be told where it is.")]
+    DesktopSecureFocus,
     /// The app did not answer in time.
     #[error("The app did not answer in time.")]
     DesktopTimeout,

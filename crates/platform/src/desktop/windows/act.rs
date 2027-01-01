@@ -12,9 +12,9 @@ use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId,
-    PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-    SW_RESTORE, SetForegroundWindow, ShowWindow, WM_CLOSE,
+    BringWindowToTop, GUITHREADINFO, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics,
+    GetWindowThreadProcessId, PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SetForegroundWindow, ShowWindow, WM_CLOSE,
 };
 use windows::core::{BSTR, Interface};
 
@@ -129,9 +129,37 @@ pub(super) fn act_pattern(el: &IUIAutomationElement, action: &Action) -> Result<
 
 /// Whether the keyboard focus is in a secure field. Unknown reads as yes.
 pub(super) fn focus_is_password(auto: &IUIAutomation) -> bool {
-    // SAFETY: COM calls on this thread's automation object; failures read as "yes".
+    // Right after the focused thing went away (a deleted file, a closed menu) there is no
+    // focused element for a moment.
+    for _ in 0..FOCUS_TRIES {
+        // SAFETY: COM calls on this thread's automation object.
+        let known = unsafe {
+            auto.GetFocusedElement()
+                .and_then(|el| el.CurrentIsPassword())
+        };
+        if let Ok(secure) = known {
+            return secure.as_bool();
+        }
+        std::thread::sleep(KEY_GAP * 5);
+    }
+    // No element has the focus: ask the window that has the keyboard instead.
+    let mut info = GUITHREADINFO {
+        cbSize: size_of::<GUITHREADINFO>() as u32,
+        ..GUITHREADINFO::default()
+    };
+    // SAFETY: `info` is a writable local of the size it states; the COM call is on this
+    // thread's automation object. Every failure reads as "yes".
     unsafe {
-        auto.GetFocusedElement()
+        let thread = GetWindowThreadProcessId(GetForegroundWindow(), None);
+        if GetGUIThreadInfo(thread, &mut info).is_err() {
+            return true;
+        }
+        let holder = if info.hwndFocus.is_invalid() {
+            info.hwndActive
+        } else {
+            info.hwndFocus
+        };
+        auto.ElementFromHandle(holder)
             .and_then(|el| el.CurrentIsPassword())
             .map(|b| b.as_bool())
             .unwrap_or(true)
@@ -254,6 +282,9 @@ fn char_keys(c: char) -> (Vec<INPUT>, bool) {
         .collect();
     (packets, false)
 }
+
+/// How often the focused element is asked for before the window with the keyboard is asked.
+const FOCUS_TRIES: u32 = 4;
 
 /// How long an app gets to take one key before the next. Windows 11 Notepad drops keys that
 /// arrive faster, and takes a shortcut sent right after them for a letter.

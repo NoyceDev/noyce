@@ -106,6 +106,7 @@ pub(super) fn words(error: &noyce_platform::Error) -> String {
             "The control is no longer there. Take a snapshot and use an id from it.".to_owned()
         }
         E::DesktopNoPattern => "The control cannot do that.".to_owned(),
+        E::DesktopSecureFocus => "The keyboard is in a password field, or Noyce cannot tell where it is, so nothing was typed. Click the control to type into first; a password is for the person to fill in.".to_owned(),
         E::DesktopTimeout => "The app did not answer in time.".to_owned(),
         other => other.to_string(),
     }
@@ -248,7 +249,7 @@ pub(super) fn run(
             .target
             .as_ref()
             .and_then(|t| resolve(&before.window, &before.root, t));
-        let focused = before.root.find(&|n| n.states.focused);
+        let focused = before.root.focused();
         // A step with no target acts where the keyboard is.
         let did = status_text(step, node.or(focused.filter(|_| step.target.is_none())));
         // The window may have become another page or app since the person said yes.

@@ -842,7 +842,7 @@ async fn run_steps(
     }
     let tree = tree?;
     let before = last.unwrap_or_else(|| render(&tree.window, &tree.root));
-    let focused = tree.root.find(&|n| n.states.focused);
+    let focused = tree.root.focused();
     let mut needed = Level::View;
     let mut risky = Vec::new();
     for (index, step) in steps.iter().enumerate() {
@@ -855,9 +855,13 @@ async fn run_steps(
         let clicks = actions
             .as_ref()
             .is_ok_and(|actions| clicks_consequence(actions, node));
-        if clicks
-            || is_consequential(step, node, focused)
-            || answers_consequence(step, node, focused, &tree.window.title, &tree.root)
+        // A later step with no target acts where the keyboard is by then, which an earlier
+        // step may have moved: it is judged, and asked about in its real words, at its turn.
+        let moved = index > 0 && step.target.is_none();
+        if !moved
+            && (clicks
+                || is_consequential(step, node, focused)
+                || answers_consequence(step, node, focused, &tree.window.title, &tree.root))
         {
             // The words the step will have when it runs: with no target it acts where the
             // keyboard is.

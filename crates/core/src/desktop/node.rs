@@ -238,6 +238,16 @@ impl DesktopNode {
         1 + self.children.iter().map(Self::count).sum::<usize>()
     }
 
+    /// The control that has the keyboard: the deepest one marked focused. A window that has the
+    /// focus is marked too, and so is what holds the control; neither is what a key goes to.
+    #[must_use]
+    pub fn focused(&self) -> Option<&DesktopNode> {
+        self.children
+            .iter()
+            .find_map(Self::focused)
+            .or_else(|| self.states.focused.then_some(self))
+    }
+
     /// The first node in the subtree, itself included, that `pred` accepts.
     pub fn find(&self, pred: &impl Fn(&DesktopNode) -> bool) -> Option<&DesktopNode> {
         if pred(self) {

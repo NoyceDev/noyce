@@ -444,14 +444,14 @@ impl Worker {
             Action::TypeText(text) => {
                 front()?;
                 if secure() {
-                    return Err(Error::DesktopNoPattern);
+                    return Err(Error::DesktopSecureFocus);
                 }
                 act::type_text(text)
             }
             Action::Key(chord) => {
                 front()?;
                 if !is_navigation_key(chord) && secure() {
-                    return Err(Error::DesktopNoPattern);
+                    return Err(Error::DesktopSecureFocus);
                 }
                 act::press_key(chord)
             }
