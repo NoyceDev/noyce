@@ -22,7 +22,8 @@ pub fn app_command(app: &str, args: &[String]) -> Command {
     let (program, first) = ("open", Some(app));
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let (program, first) = (app, None::<&str>);
-    let mut command = Command::new(program);
+    // No console window for the starter; the app's own window is not a console.
+    let mut command = crate::executables::background_command(program);
     #[cfg(target_os = "macos")]
     command.arg("-b");
     command.args(first).args(args);

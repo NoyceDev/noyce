@@ -286,7 +286,9 @@ fn text_of(path: &str) -> Option<String> {
 
 /// What a settings program prints for a value, without the quotes around a text.
 fn setting(program: &str, args: [&str; 3]) -> Result<String, Error> {
-    let out = Command::new(program).args(args).output()?;
+    let out = noyce_platform::executables::background_command(program)
+        .args(args)
+        .output()?;
     let text = String::from_utf8_lossy(&out.stdout);
     Ok(text.trim().trim_matches('\'').to_owned())
 }
