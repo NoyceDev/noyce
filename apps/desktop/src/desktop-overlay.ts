@@ -177,12 +177,16 @@ if(s.active)document.getElementById('say').textContent=s.text}`,
  * the daemon goes away; while it is away `on` gets null, so nothing stays drawn over a dead run.
  * `url` is read again at every try. Returns what ends it.
  */
-export function followDesktop(url: () => string, on: (status: DesktopStatus | null) => void, retryMs = 2000): () => void {
+export function followDesktop(url: () => string, on: (status: DesktopStatus | null) => void, retryMs = 2000, quiet = 45_000): () => void {
   let ended = false;
   let live: ReturnType<typeof get> | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
-  const later = (): void => {
-    if (ended || timer) return;
+  // The daemon says something at least every 15 seconds; a stream quiet for this long is dead
+  // (a daemon that was ended, or a port that takes the call and never answers).
+  const quietMs = quiet;
+  const later = (from?: ReturnType<typeof get>): void => {
+    // A try that was already given up says nothing about the one that replaced it.
+    if (ended || timer || (from && from !== live)) return;
     on(null);
     timer = setTimeout(() => { timer = null; connect(); }, retryMs);
   };
@@ -191,7 +195,7 @@ export function followDesktop(url: () => string, on: (status: DesktopStatus | nu
     let parsed: URL;
     try { parsed = new URL(url()); } catch { later(); return; }
     const request = get({ hostname: '127.0.0.1', port: parsed.port, path: '/api/v1/desktop/stream', headers: { Authorization: `Bearer ${parsed.searchParams.get('token')}`, Host: `127.0.0.1:${parsed.port}`, Accept: 'text/event-stream' } }, response => {
-      if (response.statusCode !== 200) { response.resume(); later(); return; }
+      if (response.statusCode !== 200) { response.resume(); later(request); return; }
       let buffer = '';
       response.setEncoding('utf8');
       response.on('data', (chunk: string) => {
@@ -203,10 +207,11 @@ export function followDesktop(url: () => string, on: (status: DesktopStatus | nu
           if (status) on(status);
         }
       });
-      response.on('end', later);
-      response.on('error', later);
+      for (const gone of ['end', 'error', 'close', 'aborted']) response.on(gone, () => later(request));
     });
-    request.on('error', later);
+    request.on('error', () => later(request));
+    request.on('close', () => later(request));
+    request.setTimeout(quietMs, () => request.destroy());
     live = request;
   };
   connect();

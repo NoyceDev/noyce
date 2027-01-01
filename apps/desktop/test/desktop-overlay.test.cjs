@@ -84,6 +84,16 @@ test('the stream is followed, and a daemon that goes away clears the screen', { 
   await until(() => seen.filter(Boolean).length === 2);
 });
 
+test('a stream that goes silent is given up and followed again', { timeout: 10000 }, async t => {
+  const { url } = await daemon(t, () => {});
+  const seen = [];
+  const stop = followDesktop(() => url, it => seen.push(it), 50, 150);
+  t.after(stop);
+  // The fake daemon says one thing per call and then nothing, with the call left open.
+  for (let i = 0; i < 300 && seen.filter(Boolean).length < 2; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.ok(seen.includes(null) && seen.filter(Boolean).length >= 2, JSON.stringify(seen));
+});
+
 test('a command reaches the daemon with its token, and a wrong address is only a no', async t => {
   const got = [];
   const { url } = await daemon(t, command => got.push(command));
