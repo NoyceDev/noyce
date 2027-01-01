@@ -182,6 +182,29 @@ A saved default that is no longer installed falls back to the platform default. 
 - Media controls in the status bar need `playerctl` (MPRIS). Without it the player stays hidden. Cover art is shown only when the player gives a local file, never fetched from the web.
 
 
+### Using desktop apps (Linux)
+
+Noyce reads and uses the windows of other apps through the accessibility service every large desktop has (AT-SPI). What works depends on the display:
+
+| | X11 | Wayland |
+| :--- | :--- | :--- |
+| List windows | Yes, every window | Only windows of apps that describe themselves; no positions |
+| Read a window, press its buttons, set its fields, choose, scroll | Yes | Yes, except scrolling a pane without a scroll bar of its own |
+| Type, press keys, click at a point, bring a window to the front | Yes (XTest) | No: Noyce says so |
+| Picture of a window, and the text in it | Yes, also where another window covers it | No: Noyce says so |
+| Pause when you use the mouse or keyboard | Yes | GNOME only, within about a fifth of a second; other desktops do not tell |
+| Hold your keys and clicks back while an agent works | Yes | No. Wayland lets no program do this, so Noyce only watches |
+| Esc stops the agent | Yes | No: use Stop in Noyce |
+
+- **Apps that say nothing:** Chromium, Electron and Qt apps may describe themselves only when the accessibility setting of the desktop is on (`gsettings set org.gnome.desktop.interface toolkit-accessibility true`, then start the app again). Noyce does not change that setting. Until then their windows are listed and, on X11, can be pictured, but have no controls, and Noyce does not type into them, because it cannot rule out a password field.
+- **Password fields** are never read and never typed into.
+- **Apps of another user** (run with `sudo`, for example) are refused.
+- **The hold on X11** ends at once with Esc, by itself after ten seconds unless it is asked for again, and when Noyce ends for any reason. The pointer still moves and Stop can still be clicked. If a mouse or keyboard cannot be held, none is, and Noyce only watches.
+- **Remote desktops on X11** that pass your input on as a program does (x11vnc, for example) are noticed but cannot be held back.
+- **Characters your keyboard does not have** are typed by lending them an unused key for a moment.
+- **Text in pictures** needs Tesseract (`sudo apt install tesseract-ocr`, or `sudo dnf install tesseract`). Noyce brings none of its own. The picture goes to it through a pipe and is not written to disk.
+- **No desktop:** without a display, on a locked screen, and with `NOYCE_HEADLESS=1`, desktop apps cannot be used and Noyce says why.
+
 ## Running monitor
 
 The Running page (sidebar, or Running in the command palette) shows the whole computer: each chat's background jobs, processes and ports, then Docker containers and Kubernetes pods, then the containers and pods of each saved SSH machine or VM that has had a chat. Each chat's live activity pill shows that chat's jobs. Desktop and encrypted Remote phones get the same page. Snapshots refresh every 10 seconds while the page is open and visible; a failed read says so above the last snapshot, which stays until a read works again. Container ages read as created (or, for pods, started) so many minutes, hours or days ago, next to Docker's own status. There are no process controls, and no command lines, environments or process output are collected or persisted.
