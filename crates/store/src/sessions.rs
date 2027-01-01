@@ -15,6 +15,19 @@ pub struct FinishedMessage {
     pub at: DateTime<Utc>,
 }
 
+/// What a session's model calls used in total.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionTokens {
+    /// Usage rows, one per model call.
+    pub calls: u32,
+    /// Input tokens, those read from the cache included and those written to it not.
+    pub input: u64,
+    /// Output tokens.
+    pub output: u64,
+    /// The weakest label among the rows; unknown without any.
+    pub trust: TrustLevel,
+}
+
 /// Enriched session item for UI list with project name and clean state.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SessionListItem {
@@ -330,6 +343,31 @@ impl Database {
             (None, TrustLevel::Unknown)
         } else {
             (Some(total), TrustLevel::Estimated)
+        })
+    }
+
+    /// The model calls of a session and their tokens. A row has one trust label, `cost_basis`.
+    ///
+    /// # Errors
+    /// Returns an error when usage records cannot be read.
+    pub fn session_token_totals(&self, id: &str) -> Result<SessionTokens, Error> {
+        let (calls, input, output, weakest): (i64, i64, i64, i64) = self.conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(input_tokens + cache_read_tokens), 0), COALESCE(SUM(output_tokens), 0),
+                COALESCE(MIN(CASE cost_basis WHEN 'exact' THEN 3 WHEN 'api' THEN 2 WHEN 'estimated' THEN 1 ELSE 0 END), 0)
+             FROM usage_record WHERE session_id=?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+        Ok(SessionTokens {
+            calls: u32::try_from(calls).unwrap_or(u32::MAX),
+            input: u64::try_from(input).unwrap_or(0),
+            output: u64::try_from(output).unwrap_or(0),
+            trust: match weakest {
+                3 => TrustLevel::Exact,
+                2 => TrustLevel::Api,
+                1 => TrustLevel::Estimated,
+                _ => TrustLevel::Unknown,
+            },
         })
     }
 
@@ -1323,6 +1361,45 @@ mod tests {
             .expect("named");
         assert_eq!(named.len(), 1);
         assert_eq!(named[0].id, "codex:old");
+    }
+
+    #[test]
+    fn session_token_totals_sums_and_counts() {
+        let db = Database::open_in_memory().expect("db");
+        db.conn
+            .execute_batch(
+                "INSERT INTO project(id,canonical_key,repo_root,name) VALUES ('p','p','/w','w');
+                 INSERT INTO session(id,agent,surface,project_id,state,started_at,last_event_at) VALUES
+                   ('codex:a','codex','cli','p','idle','2026-12-16T10:00:00Z','2026-12-16T10:00:00Z'),
+                   ('codex:b','codex','cli','p','idle','2026-12-16T10:00:00Z','2026-12-16T10:00:00Z');",
+            )
+            .expect("seed");
+        let add = |key: &str, session: &str, input: i64, cached: i64, output: i64, basis: &str| {
+            db.conn
+                .execute(
+                    "INSERT INTO usage_record(dedup_key,session_id,timestamp,model,input_tokens,output_tokens,reasoning_tokens,cache_read_tokens,cache_write_5m_tokens,cache_write_1h_tokens,context_tokens,cost_usd,cache_savings_usd,cost_basis,pricing_version)
+                     VALUES (?1,?2,'2026-12-16T10:00:00Z','m',?3,?4,0,?5,7,0,0,0,0,?6,'v')",
+                    params![key, session, input, output, cached, basis],
+                )
+                .expect("usage");
+        };
+        add("1", "codex:a", 100, 0, 10, "exact");
+        add("2", "codex:a", 20, 100, 5, "estimated");
+        add("3", "codex:a", 30, 120, 1, "api");
+        add("4", "codex:b", 9, 9, 9, "unknown");
+        let totals = |id| db.session_token_totals(id).expect("totals");
+        assert_eq!(
+            totals("codex:a"),
+            SessionTokens {
+                calls: 3,
+                input: 370,
+                output: 16,
+                trust: TrustLevel::Estimated
+            }
+        );
+        assert_eq!(totals("codex:b").trust, TrustLevel::Unknown);
+        let none = totals("codex:missing");
+        assert_eq!((none.calls, none.trust), (0, TrustLevel::Unknown));
     }
 
     #[test]

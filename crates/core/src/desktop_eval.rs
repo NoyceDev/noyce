@@ -281,6 +281,19 @@ pub struct DesktopRun {
     pub metrics: RunMetrics,
 }
 
+/// A run that did not take place, or broke before it could be measured. Never a failed run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkippedRun {
+    /// [`DesktopCase::id`].
+    pub case: String,
+    /// The arm it was for.
+    pub arm: Arm,
+    /// Agent id.
+    pub agent: String,
+    /// Why, in plain words.
+    pub reason: String,
+}
+
 /// The runs of one agent in one arm of one suite.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ArmSummary {
@@ -319,6 +332,9 @@ pub struct DesktopEvalReport {
     pub runs: Vec<DesktopRun>,
     /// One entry per suite, arm and agent.
     pub summary: Vec<ArmSummary>,
+    /// What was not run. Not part of any success rate.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<SkippedRun>,
 }
 
 /// A run with its case's human step count.
@@ -416,6 +432,7 @@ pub fn build_desktop_report(
         machine: machine.to_owned(),
         runs,
         summary,
+        skipped: Vec::new(),
     }
 }
 
@@ -459,6 +476,19 @@ pub fn render_markdown(report: &DesktopEvalReport) -> String {
             seconds(row.median_idle_gap_ms),
             row.steps_vs_human
                 .map_or_else(missing, |n| format!("{n:.2}x")),
+        );
+    }
+    if !report.skipped.is_empty() {
+        out.push_str("\n## Not run\n\n");
+    }
+    for it in &report.skipped {
+        let _ = writeln!(
+            out,
+            "- {}, {}, {}: {}",
+            it.case,
+            it.arm.as_str(),
+            it.agent,
+            it.reason
         );
     }
     out
