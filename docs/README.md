@@ -19,6 +19,10 @@ Public documentation for Noyce. The project's engineering rules are in [AGENTS.m
 
 Detailed design notes, the full specification, the remaining ADRs and dated session records are kept in the maintainers' untracked `localdocs/` tree.
 
+## Computer use and `noyce_desktop`
+
+Turn on **Computer use** in Settings to let an agent use another app on this computer. It is off until you do. The agent asks before it touches an app, and you answer once, for 10 minutes or always; a step that cannot be taken back is asked about again. While the agent works, the screen edges glow green, its window is outlined and a bar at the top says what it does. Your mouse and keyboard are held back for those seconds so that nothing collides; press Esc or Stop and the agent stops and loses its timed permissions. Password managers, banking apps and terminals can only be looked at, and passwords are never read or typed. What each system supports is in [PLATFORMS.md](PLATFORMS.md).
+
 ## Device pane and `noyce_device`
 
 Open the **Device** row in Overview to view and drive an Android device (USB or Wi-Fi wireless debugging) or an iOS Simulator (macOS) beside your chat. Bind a target package name or bundle ID to scope `install`, `launch`, `stop`, and `clear_data` to your app. **Launch app** opens it on the device, and **Setup** lists what is missing and how to connect a device over USB or Wi-Fi (pair with a QR code, or with a pairing code where the network blocks mDNS), even before one is connected; a Wi-Fi device can be disconnected there. Agents access the bound device through the `noyce_device` MCP tool, governed by **Settings > Agents > Let agents control devices** (off leaves only the read-only actions: list, status, screenshot, UI tree, logs and crash check). The guide is [Test on devices](https://noyce.dev/docs/devices-and-targets), and the tool's actions are in [MCP-SERVER.md](MCP-SERVER.md).

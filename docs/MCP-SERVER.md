@@ -31,6 +31,20 @@ The server exposes the Noyce tools below, plus one typed tool for each connected
 - `noyce_device`: Sees and drives the Android device or iOS Simulator bound to the chat's Device
   pane (screenshot, UI tree, taps, text, keys, install, launch, logs and crash checks). Install,
   launch, stop and clear data act only on the bound app.
+- `noyce_desktop`: Uses another app on this computer for the chat, when the person turned on
+  Computer use in Settings (off by default). `windows` lists the apps that are open, `snapshot`
+  reads one window's controls as text, `act` runs a list of steps (`invoke`, `set_text`, `select`,
+  `toggle`, `focus`, `click`, `type`, `key`, `scroll`, `wait_for`), each with an optional check of
+  what must be true afterwards, and `screenshot` returns a picture of the window, with its text
+  when asked. `routine_save` keeps the steps that just worked under a name, `routine_run` replays
+  them and `routines` lists them. The person is asked for each app (once, for 10 minutes or
+  always; from a phone for 10 minutes at most) and again for every step marked as one that cannot
+  be taken back. Password managers, banking apps, terminals and other agents' apps can be looked
+  at only; Noyce itself and windows that run as administrator are refused, and passwords are
+  neither read nor typed. One chat uses the computer at a time. While steps run, the person's
+  mouse and keyboard are held back where the system allows it; Esc or Stop ends the run and takes
+  timed permissions away. A chat that runs unattended cannot use it. See
+  [platform support](PLATFORMS.md).
 - `noyce_worker`: Hands work to other agents, each in its own git worktree and chat (`list`,
   `status`, `create`, `run`, `cancel`, `message`, `read`, `stop`, `add`, `pause`, `resume`, `step`).
   `create` takes either a single-task `prompt` or a `workers` array

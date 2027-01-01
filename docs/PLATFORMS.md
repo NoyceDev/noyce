@@ -70,6 +70,18 @@ What this does not cover:
 - The Rust test suite and console e2e run on Windows x64 only; on ARM64, CI builds and install-tests the desktop app.
 - Media controls in the status bar use the system media sessions through one PowerShell helper that stays open while the player is shown. System media sessions do not offer volume, so OS fallback has no volume slider; connecting Spotify in Settings > Integrations > Spotify enables Spotify Connect playback, volume, devices, queue, and library browsing. With nothing playing, Play starts the Spotify app on this computer and plays there; its window comes to the front.
 
+### Computer use on Windows
+
+Tested live on Windows 11 with Claude Code, Codex and Antigravity.
+
+- **Reading and acting.** Through UI Automation: a window's controls are read as text and acted on through their own patterns (invoke, value, selection, toggle, scroll), without moving the pointer. Password fields are never read or written.
+- **Real mouse and keyboard.** Only when a control offers no pattern, or for a click at a point, typing where the keyboard is, and shortcuts.
+- **Input lock.** While a list of steps runs, low-level mouse and keyboard hooks hold back the person's input and let Noyce's own pass. Esc ends the run. Ctrl+Alt+Del and the lock screen always work, because Windows does not let an app hold them back. When the daemon ends, the hooks end with it.
+- **What is shown.** The glow at the screen edges, the outline around the window, the drawn pointer and the bar with Stop are drawn by the desktop app. With the daemon alone (`noyce daemon`), computer use works and Esc stops it, but nothing is drawn.
+- **Refused.** Windows of a program that runs as administrator (Windows does not let a normal program act on them), the secure desktop of a UAC prompt, the lock screen, and Noyce's own windows.
+- **Pictures and text.** A window's picture is drawn by the window itself at Noyce's request, so it is right when another window covers it, and its text comes from the system's own text recognition in the languages installed.
+- **Known gaps.** A classic Win32 dropdown list stops answering reads while it is open; choose in it with `set_text` or `select` on the combo box instead of opening it. Not tested: a UAC prompt in the middle of a run, and more than one screen with different scaling.
+
 ## WSL on Windows
 
 - Distros come from `HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss`. Only running distros are read, and discovery never boots one.
