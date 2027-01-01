@@ -21,7 +21,7 @@ import { formatTrayMenu, formatTrayTooltip, parseJake, type TrayAction, type Tra
 import {lookingAt,retainNotification,repairNotificationShortcut} from './notifications';
 import { helperArguments, parseUpdateStatus, startUpdateHelper, verifyStagedInstaller, type DesktopUpdateStatus, type InstallerLaunch } from './updater';
 import { getLoginItemEnabled, setLoginItemEnabled } from './autostart';
-import { desktopOverlay, followDesktop, type Box } from './desktop-overlay';
+import { desktopOverlay, followDesktop, openLayer, type Box } from './desktop-overlay';
 
 let window: BrowserWindow | null = null;
 /** Where the console's own storage lives; the name is older than Noyce and stays, so nothing kept there is lost. */
@@ -756,18 +756,7 @@ async function start(): Promise<void> {
       // Windows says where things are in real pixels; Electron finds displays in points.
       return screen.getDisplayMatching(process.platform === 'win32' ? screen.screenToDipRect(null, rect) : rect);
     },
-    open: (bounds, clickThrough) => {
-      const layer = new BrowserWindow({
-        ...bounds, show: false, frame: false, transparent: true, resizable: false, movable: false, minimizable: false, maximizable: false,
-        fullscreenable: false, skipTaskbar: true, focusable: false, hasShadow: false, roundedCorners: false, title: 'Noyce',
-        webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, devTools: false, partition: 'noyce-overlay' },
-      });
-      layer.setAlwaysOnTop(true, 'screen-saver');
-      layer.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-      if (clickThrough) layer.setIgnoreMouseEvents(true);
-      layer.once('ready-to-show', () => { if (!layer.isDestroyed()) layer.showInactive(); });
-      return layer;
-    },
+    open: (bounds, clickThrough) => openLayer(BrowserWindow, bounds, clickThrough),
   });
   const unfollowDesktop = followDesktop(() => currentDaemonUrl, status => overlay.update(status));
   app.once('will-quit', () => { unfollowDesktop(); overlay.close(); });

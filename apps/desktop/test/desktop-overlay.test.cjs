@@ -1,6 +1,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const { windowFolder } = require('./window-folder.cjs');
 const { desktopOverlay, followDesktop, glowPage, parseStatus, pillPage, pillPlace, pillText, STOP_ADDRESS, takeEvents, tellDaemon, toPixels, toPoints } = require('../dist/desktop-overlay.js');
 
 const status = { active: true, locked: true, chat: 'c1', agent: 'Claude', app: 'Settings', window: { x: 200, y: 100, w: 800, h: 600 }, step: 'Press "Save"', target: { x: 300, y: 200, w: 80, h: 30 }, op: 'invoke', pointer: true, seq: 7 };
@@ -146,4 +149,17 @@ test('the overlay draws on the display of the app, tells the daemon where Stop i
   assert.ok(glow.gone && pill.gone);
   await until(() => got.some(command => command.type === 'desktop_overlay' && command.stop_area === null));
   overlay.update(null);
+});
+
+test('the overlay shows in real windows that stay above, take no focus, and Stop works', { timeout: 40000 }, async t => {
+  // No display, no overlay: the daemon still stops with Esc.
+  if (process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) { t.skip('needs a display'); return; }
+  const args = [...(process.platform === 'linux' ? ['--no-sandbox'] : []), path.join(__dirname, 'overlay-electron.cjs'), windowFolder(t)];
+  const child = spawn(require('electron'), args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  let output = '';
+  child.stdout.on('data', data => { output += data; });
+  child.stderr.on('data', data => { output += data; });
+  const code = await new Promise((resolve, reject) => { child.on('error', reject); child.on('exit', resolve); });
+  assert.equal(code, 0, output);
+  assert.match(output, /PASS: the overlay/);
 });

@@ -112,9 +112,9 @@ export function glowPage(): string {
 #glow{position:fixed;inset:0;opacity:0;transition:opacity 320ms cubic-bezier(.2,.8,.2,1)}
 #glow.on{opacity:1}
 #glow i{position:absolute;inset:0}
-#glow i:nth-child(1){box-shadow:inset 0 0 0 1px rgba(187,247,208,.5),inset 0 0 18px 1px rgba(74,222,128,.5)}
-#glow i:nth-child(2){box-shadow:inset 0 0 64px 6px rgba(52,211,113,.34)}
-#glow i:nth-child(3){box-shadow:inset 0 0 180px 24px rgba(22,163,74,.22);opacity:.35}
+#glow i:nth-child(1){box-shadow:inset 0 0 0 1px rgba(187,247,208,.55),inset 0 0 22px 2px rgba(74,222,128,.6)}
+#glow i:nth-child(2){box-shadow:inset 0 0 90px 10px rgba(52,211,113,.42)}
+#glow i:nth-child(3){box-shadow:inset 0 0 220px 36px rgba(22,163,74,.3);opacity:.35}
 #frame{position:fixed;border-radius:10px;opacity:0;box-shadow:0 0 0 1.5px rgba(134,239,172,.85),0 0 22px 2px rgba(74,222,128,.35);transition:opacity 240ms ease-out,left 180ms cubic-bezier(.2,.8,.2,1),top 180ms cubic-bezier(.2,.8,.2,1),width 180ms cubic-bezier(.2,.8,.2,1),height 180ms cubic-bezier(.2,.8,.2,1)}
 #frame.on{opacity:.55}#frame.on.busy{opacity:1}
 #pointer{position:fixed;left:0;top:0;width:26px;height:26px;margin:-3px 0 0 -5px;opacity:0;filter:drop-shadow(0 1px 2px rgba(0,0,0,.45)) drop-shadow(0 0 7px rgba(74,222,128,.75));transition:transform 150ms cubic-bezier(.2,.8,.2,1),opacity 200ms ease-out}
@@ -232,6 +232,25 @@ export function tellDaemon(url: string, command: Record<string, unknown>): Promi
     request.on('error', () => resolve(false));
     request.end(body);
   });
+}
+
+/**
+ * A frameless, see-through window above everything that never takes the focus or shows in the
+ * taskbar. `Window` is Electron's `BrowserWindow`, passed in so this file loads without Electron.
+ */
+export function openLayer(Window: typeof BrowserWindow, bounds: { x: number; y: number; width: number; height: number }, clickThrough: boolean): BrowserWindow {
+  const layer = new Window({
+    // Resizable, because Windows keeps a window that is not inside the area above the taskbar.
+    ...bounds, show: false, frame: false, transparent: true, resizable: true, movable: false, minimizable: false, maximizable: false,
+    fullscreenable: false, skipTaskbar: true, focusable: false, hasShadow: false, roundedCorners: false, title: 'Noyce',
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, devTools: false, partition: 'noyce-overlay' },
+  });
+  layer.setAlwaysOnTop(true, 'screen-saver');
+  layer.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  if (clickThrough) layer.setIgnoreMouseEvents(true);
+  layer.setBounds(bounds);
+  layer.once('ready-to-show', () => { if (!layer.isDestroyed()) layer.showInactive(); });
+  return layer;
 }
 
 /** The parts of Electron the overlay needs; the shell passes the real ones. */
