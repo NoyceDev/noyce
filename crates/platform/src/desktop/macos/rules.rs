@@ -440,20 +440,41 @@ pub(super) const APP_LEVELS: std::ops::RangeInclusive<i32> = 0..=8;
 /// The level of menus.
 const MENU_LEVEL: i32 = 101;
 
+/// From this level up a window is an overlay that takes no clicks: Noyce's own edge light and
+/// Stop bar, the pointer.
+const OVERLAY_LEVEL: i32 = 1000;
+
 /// Whether a click at a point reaches the app `pid`. `stack` is the windows on the screen, front
 /// to back: owner, level and bounds.
+///
+/// The system keeps windows above every app: the Dock, the menu bar, a notification. One that
+/// spans the whole window under the point (the Dock's layer over the screen) lets clicks through
+/// where it shows nothing; a smaller one (the Dock itself, a notification banner) takes them.
 pub(super) fn app_takes_click(
     stack: impl IntoIterator<Item = (u32, i32, Rect)>,
     pid: u32,
     x: i32,
     y: i32,
 ) -> bool {
-    stack
-        .into_iter()
-        .find(|(_, level, bounds)| {
-            (APP_LEVELS.contains(level) || *level == MENU_LEVEL) && bounds.contains(x, y)
-        })
-        .is_some_and(|(owner, ..)| owner == pid)
+    let spans = |outer: &Rect, inner: &Rect| {
+        outer.x <= inner.x
+            && outer.y <= inner.y
+            && outer.x + outer.w >= inner.x + inner.w
+            && outer.y + outer.h >= inner.y + inner.h
+    };
+    let mut above: Vec<Rect> = Vec::new();
+    for (owner, level, bounds) in stack {
+        if !bounds.contains(x, y) {
+            continue;
+        }
+        if APP_LEVELS.contains(&level) || level == MENU_LEVEL {
+            return owner == pid && above.iter().all(|over| spans(over, &bounds));
+        }
+        if level < OVERLAY_LEVEL && owner != pid {
+            above.push(bounds);
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -745,5 +766,12 @@ mod tests {
         assert!(ok(&[(7, 101, other.2), other], 120));
         // The Dock keeps a window over the whole screen.
         assert!(ok(&[(9, 20, at(0, 0, 999, 999)), mine], 10));
+        // The Dock itself, or a notification, lies over a part of the window and takes the
+        // click there; beside it the app still does.
+        let banner = (9, 21, at(0, 0, 40, 40));
+        assert!(!ok(&[banner, mine], 10));
+        assert!(ok(&[banner, mine], 45));
+        // Noyce's own edge light and Stop bar take no clicks.
+        assert!(ok(&[(5, 1000, at(0, 0, 40, 40)), mine], 10));
     }
 }
