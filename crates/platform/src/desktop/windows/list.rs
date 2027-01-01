@@ -262,6 +262,33 @@ extern "system" fn collect(hwnd: HWND, list: LPARAM) -> BOOL {
     true.into()
 }
 
+/// The other windows a program shows on top of `target`: its dialogs, menus, lists and floating
+/// panels, which are not windows to switch to. Back to front.
+pub(super) fn on_top_of(target: HWND) -> Vec<HWND> {
+    let pid_of = |hwnd: HWND| {
+        let mut pid = 0u32;
+        // SAFETY: `pid` is a writable local.
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        pid
+    };
+    let pid = pid_of(target);
+    let mut found: Vec<HWND> = Vec::new();
+    // SAFETY: `collect` only uses the pointer during this call, while `found` is alive.
+    let _ = unsafe { EnumWindows(Some(collect), LPARAM((&raw mut found) as isize)) };
+    let mut over: Vec<HWND> = found
+        .into_iter()
+        // What is listed behind the target in this front-to-back order lies under it.
+        .take_while(|h| *h != target)
+        .filter(|h| {
+            // SAFETY: plain calls on a handle EnumWindows just gave.
+            let shown = unsafe { IsWindowVisible(*h).as_bool() && !IsIconic(*h).as_bool() };
+            shown && pid != 0 && pid_of(*h) == pid && !listed(*h)
+        })
+        .collect();
+    over.reverse();
+    over
+}
+
 /// Every window a person can see and switch to, front to back.
 pub(super) fn list_windows() -> Vec<WindowInfo> {
     let mut found: Vec<HWND> = Vec::new();

@@ -12,7 +12,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 
-use super::list::{bounds, minimized};
+use super::list::{bounds, minimized, on_top_of};
 use crate::Error;
 use crate::desktop::{OcrLine, Picture};
 
@@ -23,8 +23,55 @@ fn failed(call: &'static str) -> Error {
     Error::DesktopOs { call, code: 0 }
 }
 
-/// The window's pixels as BGRA, top row first.
+/// The window's pixels as BGRA, top row first, with what its program shows on top of it (a
+/// dialog, an open menu, a floating panel) drawn in: the picture is what the person sees of
+/// the app, and nothing of another app.
 fn grab(hwnd: HWND) -> Result<(Vec<u8>, u32, u32), Error> {
+    let (mut pixels, width, height) = grab_one(hwnd)?;
+    let base = bounds(hwnd);
+    for over in on_top_of(hwnd) {
+        let place = bounds(over);
+        // One that cannot be drawn is left out; the window itself is still worth having.
+        if let Ok((top, w, h)) = grab_one(over) {
+            paste(
+                &mut pixels,
+                width,
+                height,
+                &top,
+                w,
+                h,
+                place.x - base.x,
+                place.y - base.y,
+            );
+        }
+    }
+    Ok((pixels, width, height))
+}
+
+/// Copies a picture into another at (`left`, `top`), as much of it as fits.
+#[allow(clippy::too_many_arguments)]
+fn paste(
+    into: &mut [u8],
+    width: u32,
+    height: u32,
+    from: &[u8],
+    w: u32,
+    h: u32,
+    left: i32,
+    top: i32,
+) {
+    let x0 = left.clamp(0, width as i32);
+    let x1 = (left + w as i32).clamp(x0, width as i32);
+    for y in top.max(0)..(top + h as i32).min(height as i32) {
+        let len = ((x1 - x0) * 4) as usize;
+        let src = (((y - top) as u32 * w + (x0 - left) as u32) * 4) as usize;
+        let dst = ((y as u32 * width + x0 as u32) * 4) as usize;
+        into[dst..dst + len].copy_from_slice(&from[src..src + len]);
+    }
+}
+
+/// One window's pixels as BGRA, top row first.
+fn grab_one(hwnd: HWND) -> Result<(Vec<u8>, u32, u32), Error> {
     if minimized(hwnd) {
         return Err(Error::DesktopNoSession(
             "The window is minimized, so there is nothing to take a picture of.",
@@ -196,6 +243,22 @@ pub(super) fn ocr(hwnd: HWND, region: Option<Rect>) -> Result<Vec<OcrLine>, Erro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dialog_is_drawn_over_the_window_and_cut_at_its_edges() {
+        // A 4x3 picture of zeros; a 3x2 picture of ones pasted at (2, -1).
+        let mut base = vec![0u8; 4 * 3 * 4];
+        paste(&mut base, 4, 3, &[1u8; 3 * 2 * 4], 3, 2, 2, -1);
+        let rows: Vec<Vec<u8>> = base
+            .chunks(16)
+            .map(|row| row.iter().step_by(4).copied().collect())
+            .collect();
+        assert_eq!(rows, [vec![0, 0, 1, 1], vec![0, 0, 0, 0], vec![0, 0, 0, 0]]);
+        // Wholly outside: nothing changes, nothing panics.
+        paste(&mut base, 4, 3, &[9u8; 4], 1, 1, 10, 10);
+        paste(&mut base, 4, 3, &[9u8; 4], 1, 1, -5, -5);
+        assert!(!base.contains(&9));
+    }
 
     #[test]
     fn crop_and_thin() {

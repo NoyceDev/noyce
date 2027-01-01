@@ -10,6 +10,7 @@ use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninit
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId,
     PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
@@ -17,7 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BSTR, Interface};
 
-use super::list::minimized;
+use super::list::{minimized, on_top_of};
 use super::uia::os;
 use crate::Error;
 use crate::desktop::NOYCE_INPUT_MARK;
@@ -144,9 +145,19 @@ pub(super) fn bring_to_front(hwnd: HWND) -> Result<(), Error> {
         if minimized(hwnd) {
             let _ = ShowWindow(hwnd, SW_RESTORE);
         }
-        if GetForegroundWindow() == hwnd {
+        // The app's own dialog, menu or panel over this window has the keyboard already, and
+        // must keep it: the keys are meant for it.
+        let over = on_top_of(hwnd);
+        let now = GetForegroundWindow();
+        if now == hwnd || over.contains(&now) {
             return Ok(());
         }
+        // A window that waits behind a dialog of its own cannot take the keyboard; the dialog
+        // in front can.
+        let hwnd = match over.last() {
+            Some(dialog) if !IsWindowEnabled(hwnd).as_bool() => *dialog,
+            _ => hwnd,
+        };
         // Windows lets a process take the foreground only while it shares input with the
         // thread that has it.
         let front = GetWindowThreadProcessId(GetForegroundWindow(), None);
