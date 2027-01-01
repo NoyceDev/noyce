@@ -164,7 +164,14 @@ pub(super) async fn act(
             }
         }
         Action::Scroll(dir) => return scroll(bus, all, el, *dir).await,
-        Action::TypeText(_) | Action::Key(_) | Action::ClickAt { .. } => {
+        Action::TypeText(_)
+        | Action::Key(_)
+        | Action::ClickAt { .. }
+        | Action::Click { .. }
+        | Action::Hover { .. }
+        | Action::Drag { .. }
+        | Action::ScrollAt { .. }
+        | Action::CloseWindow => {
             return Err(Error::DesktopNoPattern);
         }
     }

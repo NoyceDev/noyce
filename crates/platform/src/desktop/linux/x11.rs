@@ -3,7 +3,9 @@
 
 use std::time::{Duration, Instant};
 
-use noyce_core::desktop::{AppId, KeyChord, Rect, ScrollDir, WindowInfo, WindowRef};
+use noyce_core::desktop::{
+    AppId, KeyChord, Mods, MouseButton, Rect, ScrollDir, WindowInfo, WindowRef,
+};
 use x11rb::connection::{Connection as _, RequestConnection as _};
 use x11rb::protocol::composite::{self, ConnectionExt as _};
 use x11rb::protocol::res::{ClientIdMask, ClientIdSpec, ConnectionExt as _};
@@ -16,7 +18,7 @@ use x11rb::rust_connection::RustConnection;
 
 use super::input::{self, Fake};
 use crate::Error;
-use crate::desktop::Picture;
+use crate::desktop::{Picture, drag_path};
 
 x11rb::atom_manager! {
     /// The names the display knows things by.
@@ -31,8 +33,15 @@ x11rb::atom_manager! {
         _NET_WM_WINDOW_TYPE,
         _NET_WM_WINDOW_TYPE_DESKTOP,
         _NET_WM_WINDOW_TYPE_DOCK,
+        _NET_SUPPORTED,
+        _NET_CLOSE_WINDOW,
+        WM_PROTOCOLS,
+        WM_DELETE_WINDOW,
     }
 }
+
+/// How long the app gets between two mouse events to take the first.
+const MOUSE_GAP: Duration = Duration::from_millis(20);
 
 /// Most windows looked at: a display has a few dozen.
 const MAX_WINDOWS: u32 = 1_024;
@@ -474,20 +483,117 @@ impl X {
         takes_click(&path, target, self.top_of(target), self.pid(target))
     }
 
-    /// Clicks the left button at a point given in screen pixels.
-    pub(super) fn click_at(&self, x: i32, y: i32) -> Result<(), Error> {
+    /// Moves the pointer there and gives the app a moment to take that.
+    fn point(&self, x: i32, y: i32) -> Result<(), Error> {
         let (x, y) = Self::place(x, y)?;
-        let _busy = input::pointer_in_use();
         self.fake(Fake::Move, x, y)?;
-        std::thread::sleep(Duration::from_millis(20));
-        self.fake(Fake::ButtonDown(1), 0, 0)?;
-        self.fake(Fake::ButtonUp(1), 0, 0)
+        std::thread::sleep(MOUSE_GAP);
+        Ok(())
     }
 
-    /// Turns the wheel over a point.
+    fn press_button(&self, button: u8) -> Result<(), Error> {
+        self.fake(Fake::ButtonDown(button), 0, 0)?;
+        self.fake(Fake::ButtonUp(button), 0, 0)
+    }
+
+    /// Runs `work` with these keys held, and lets them go whatever it answers.
+    fn holding(&self, mods: Mods, work: impl FnOnce() -> Result<(), Error>) -> Result<(), Error> {
+        let wanted: Vec<u32> = [
+            (mods.ctrl, keysym::CONTROL),
+            (mods.alt, keysym::ALT),
+            (mods.shift, keysym::SHIFT),
+            (mods.meta, keysym::SUPER),
+        ]
+        .into_iter()
+        .filter_map(|(on, sym)| on.then_some(sym))
+        .collect();
+        if wanted.is_empty() {
+            return work();
+        }
+        let keyboard = self.keyboard()?;
+        let keys = wanted
+            .into_iter()
+            .map(|sym| keyboard.find(sym).map(|(key, _)| key))
+            .collect::<Option<Vec<u8>>>()
+            .ok_or(Error::DesktopNoPattern)?;
+        let done = keys
+            .iter()
+            .try_for_each(|key| self.fake(Fake::KeyDown(*key), 0, 0))
+            .and_then(|()| {
+                std::thread::sleep(MOUSE_GAP);
+                work()
+            });
+        // A key left down would change everything the person does next.
+        keys.iter().rev().fold(done, |done, key| {
+            let up = self.fake(Fake::KeyUp(*key), 0, 0);
+            done.and(up)
+        })
+    }
+
+    /// Clicks the left button at a point given in screen pixels.
+    pub(super) fn click_at(&self, x: i32, y: i32) -> Result<(), Error> {
+        self.click(x, y, MouseButton::Left, false, Mods::default())
+    }
+
+    /// Clicks a button at a point, once or twice, with keys held.
+    pub(super) fn click(
+        &self,
+        x: i32,
+        y: i32,
+        button: MouseButton,
+        double: bool,
+        mods: Mods,
+    ) -> Result<(), Error> {
+        let button = match button {
+            MouseButton::Left => 1,
+            MouseButton::Middle => 2,
+            MouseButton::Right => 3,
+        };
+        let _busy = input::pointer_in_use();
+        self.point(x, y)?;
+        self.holding(mods, || {
+            self.press_button(button)?;
+            if double {
+                // Well inside the time apps count two clicks as one double click.
+                std::thread::sleep(MOUSE_GAP * 3);
+                self.press_button(button)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Moves the pointer to a point, nothing pressed.
+    pub(super) fn hover(&self, x: i32, y: i32) -> Result<(), Error> {
+        let _busy = input::pointer_in_use();
+        self.point(x, y)
+    }
+
+    /// Holds the left button from one point to another.
+    pub(super) fn drag(&self, from: (i32, i32), to: (i32, i32), mods: Mods) -> Result<(), Error> {
+        let _busy = input::pointer_in_use();
+        self.point(from.0, from.1)?;
+        self.holding(mods, || {
+            self.fake(Fake::ButtonDown(1), 0, 0)?;
+            std::thread::sleep(MOUSE_GAP);
+            let moved = drag_path(from, to).try_for_each(|(x, y)| self.point(x, y));
+            std::thread::sleep(MOUSE_GAP);
+            // The button comes up even when a move failed.
+            let released = self.fake(Fake::ButtonUp(1), 0, 0);
+            moved.and(released)
+        })
+    }
+
+    /// Turns the wheel three notches with the pointer at a point.
+    pub(super) fn scroll_at(&self, x: i32, y: i32, dir: ScrollDir) -> Result<(), Error> {
+        self.wheel(x, y, dir, 3)
+    }
+
+    /// Turns the wheel over a point, for a control that cannot scroll itself.
     pub(super) fn wheel_at(&self, x: i32, y: i32, dir: ScrollDir) -> Result<(), Error> {
-        const NOTCHES: usize = 5;
-        let (x, y) = Self::place(x, y)?;
+        self.wheel(x, y, dir, 5)
+    }
+
+    fn wheel(&self, x: i32, y: i32, dir: ScrollDir, notches: usize) -> Result<(), Error> {
         let button = match dir {
             ScrollDir::Up => 4,
             ScrollDir::Down => 5,
@@ -495,13 +601,44 @@ impl X {
             ScrollDir::Right => 7,
         };
         let _busy = input::pointer_in_use();
-        self.fake(Fake::Move, x, y)?;
-        std::thread::sleep(Duration::from_millis(20));
-        for _ in 0..NOTCHES {
-            self.fake(Fake::ButtonDown(button), 0, 0)?;
-            self.fake(Fake::ButtonUp(button), 0, 0)?;
-        }
-        Ok(())
+        self.point(x, y)?;
+        (0..notches).try_for_each(|_| self.press_button(button))
+    }
+
+    /// Asks the window to close, as its close button would. The app may still ask about unsaved
+    /// work.
+    pub(super) fn close_window(&self, window: Window) -> Result<(), Error> {
+        let managed = self
+            .numbers(self.root, self.atoms._NET_SUPPORTED)
+            .contains(&self.atoms._NET_CLOSE_WINDOW);
+        let (to, mask, kind, data) = if managed {
+            // 2: asked for by a tool the person uses.
+            (
+                self.root,
+                EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+                self.atoms._NET_CLOSE_WINDOW,
+                [x11rb::CURRENT_TIME, 2, 0, 0, 0],
+            )
+        } else if self
+            .numbers(window, self.atoms.WM_PROTOCOLS)
+            .contains(&self.atoms.WM_DELETE_WINDOW)
+        {
+            // No window manager that does it: ask the app itself.
+            (
+                window,
+                EventMask::NO_EVENT,
+                self.atoms.WM_PROTOCOLS,
+                [self.atoms.WM_DELETE_WINDOW, x11rb::CURRENT_TIME, 0, 0, 0],
+            )
+        } else {
+            return Err(Error::DesktopNoPattern);
+        };
+        let ask = ClientMessageEvent::new(32, window, kind, data);
+        self.conn
+            .send_event(false, to, mask, ask)
+            .map_err(|_| failed("SendEvent"))?
+            .check()
+            .map_err(|_| failed("SendEvent"))
     }
 
     fn press(&self, key: u8, shift: Option<u8>) -> Result<(), Error> {

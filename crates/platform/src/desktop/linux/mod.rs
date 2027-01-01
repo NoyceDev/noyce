@@ -391,14 +391,35 @@ impl Worker {
 
     fn act_inner(&mut self, window: WindowRef, handle: u32, action: &Action) -> Result<(), Error> {
         match action {
-            Action::ClickAt { x, y } => {
-                let id = x_id(window)?;
-                let display = self.in_front(window)?;
-                // A click goes to whatever is on top: it must be the app the person allowed.
-                if !display.point_in_app(id, *x, *y) {
-                    return Err(Error::DesktopCovered);
+            Action::ClickAt { x, y } => self.on_app(window, &[(*x, *y)])?.click_at(*x, *y),
+            Action::Click {
+                x,
+                y,
+                button,
+                double,
+                mods,
+            } => self
+                .on_app(window, &[(*x, *y)])?
+                .click(*x, *y, *button, *double, *mods),
+            Action::Hover { x, y } => self.on_app(window, &[(*x, *y)])?.hover(*x, *y),
+            Action::Drag {
+                x,
+                y,
+                to_x,
+                to_y,
+                mods,
+            } => {
+                let (from, to) = ((*x, *y), (*to_x, *to_y));
+                self.on_app(window, &[from, to])?.drag(from, to, *mods)
+            }
+            Action::ScrollAt { x, y, dir } => {
+                self.on_app(window, &[(*x, *y)])?.scroll_at(*x, *y, *dir)
+            }
+            Action::CloseWindow => {
+                if self.display != Display::X11 {
+                    return Err(NO_INPUT);
                 }
-                display.click_at(*x, *y)
+                self.x()?.close_window(x_id(window)?)
             }
             Action::TypeText(text) => {
                 self.in_front(window)?;
@@ -448,6 +469,20 @@ impl Worker {
         let x = self.x()?;
         x.bring_to_front(id)?;
         Ok(x)
+    }
+
+    /// The display, with the window in front and on top at every point the mouse will act on.
+    /// The mouse acts on whatever is there: it must be the app the person allowed.
+    fn on_app(&mut self, window: WindowRef, points: &[(i32, i32)]) -> Result<&X, Error> {
+        let id = x_id(window)?;
+        let display = self.in_front(window)?;
+        if points
+            .iter()
+            .any(|(x, y)| !display.point_in_app(id, *x, *y))
+        {
+            return Err(Error::DesktopCovered);
+        }
+        Ok(display)
     }
 
     /// The second guard below the daemon's: nothing is ever typed into a secure field. The

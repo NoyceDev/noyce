@@ -3,18 +3,18 @@
 
 use std::time::{Duration, Instant};
 
-use noyce_core::desktop::{Action, KeyChord, ScrollDir};
+use noyce_core::desktop::{Action, KeyChord, Mods, MouseButton, ScrollDir};
 use objc2_application_services::AXUIElement;
 use objc2_core_foundation::{CFNumber, CFRetained, CFString, CGPoint};
 use objc2_core_graphics::{
     CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
-    CGEventType, CGMouseButton,
+    CGEventType, CGMouseButton, CGScrollEventUnit,
 };
 
 use super::super::macos_rules::{named_key, press_action, scroll_action, scrolled};
 use super::ax::{self, MESSAGE_SECS};
 use crate::Error;
-use crate::desktop::NOYCE_INPUT_MARK;
+use crate::desktop::{NOYCE_INPUT_MARK, drag_path};
 
 /// How long the app gets to come to the front.
 const FRONT_WAIT: Duration = Duration::from_secs(1);
@@ -113,9 +113,15 @@ pub(super) fn act_on(el: &AXUIElement, action: &Action) -> Result<(), Error> {
         Action::Expand(open) => expand(el, *open),
         Action::Scroll(dir) => scroll(el, *dir),
         Action::Focus if ax::settable(el, "AXFocused")? => ax::set_flag(el, "AXFocused", true),
-        Action::Focus | Action::TypeText(_) | Action::Key(_) | Action::ClickAt { .. } => {
-            Err(Error::DesktopNoPattern)
-        }
+        Action::Focus
+        | Action::TypeText(_)
+        | Action::Key(_)
+        | Action::ClickAt { .. }
+        | Action::Click { .. }
+        | Action::Hover { .. }
+        | Action::Drag { .. }
+        | Action::ScrollAt { .. }
+        | Action::CloseWindow => Err(Error::DesktopNoPattern),
     }
 }
 
@@ -262,25 +268,166 @@ pub(super) fn press_key(chord: &KeyChord) -> Result<(), Error> {
     key(&source, code, flags, &[])
 }
 
-/// Clicks the left button at a point of the screen.
-pub(super) fn click_at(x: i32, y: i32) -> Result<(), Error> {
-    let source = source()?;
+/// How long the app gets between two mouse events to take the first.
+const MOUSE_GAP: Duration = Duration::from_millis(20);
+
+fn mouse(
+    source: &CGEventSource,
+    kind: CGEventType,
+    (x, y): (i32, i32),
+    button: CGMouseButton,
+    flags: CGEventFlags,
+) -> Result<CFRetained<CGEvent>, Error> {
     let at = CGPoint {
         x: f64::from(x),
         y: f64::from(y),
     };
-    for kind in [
+    let event = CGEvent::new_mouse_event(Some(source), kind, at, button)
+        .ok_or(failed("CGEventCreateMouseEvent"))?;
+    if !flags.is_empty() {
+        CGEvent::set_flags(Some(&event), flags);
+    }
+    Ok(event)
+}
+
+fn held(mods: Mods) -> CGEventFlags {
+    let mut flags = CGEventFlags::empty();
+    flags.set(CGEventFlags::MaskControl, mods.ctrl);
+    flags.set(CGEventFlags::MaskAlternate, mods.alt);
+    flags.set(CGEventFlags::MaskShift, mods.shift);
+    flags.set(CGEventFlags::MaskCommand, mods.meta);
+    flags
+}
+
+fn send(event: &CGEvent) {
+    post(event);
+    std::thread::sleep(MOUSE_GAP);
+}
+
+fn move_to(source: &CGEventSource, at: (i32, i32), flags: CGEventFlags) -> Result<(), Error> {
+    let moved = mouse(
+        source,
         CGEventType::MouseMoved,
-        CGEventType::LeftMouseDown,
-        CGEventType::LeftMouseUp,
-    ] {
-        let event = CGEvent::new_mouse_event(Some(&source), kind, at, CGMouseButton::Left)
-            .ok_or(failed("CGEventCreateMouseEvent"))?;
-        if kind != CGEventType::MouseMoved {
-            CGEvent::set_integer_value_field(Some(&event), CGEventField::MouseEventClickState, 1);
+        at,
+        CGMouseButton::Left,
+        flags,
+    )?;
+    send(&moved);
+    Ok(())
+}
+
+/// Moves the pointer to a point of the screen, nothing pressed.
+pub(super) fn hover(x: i32, y: i32) -> Result<(), Error> {
+    let source = source()?;
+    move_to(&source, (x, y), CGEventFlags::empty())
+}
+
+/// Clicks the left button at a point of the screen.
+pub(super) fn click_at(x: i32, y: i32) -> Result<(), Error> {
+    click(x, y, MouseButton::Left, false, Mods::default())
+}
+
+/// Clicks a button at a point, once or twice, with keys held.
+pub(super) fn click(
+    x: i32,
+    y: i32,
+    button: MouseButton,
+    double: bool,
+    mods: Mods,
+) -> Result<(), Error> {
+    let (down, up, button) = match button {
+        MouseButton::Left => (
+            CGEventType::LeftMouseDown,
+            CGEventType::LeftMouseUp,
+            CGMouseButton::Left,
+        ),
+        MouseButton::Right => (
+            CGEventType::RightMouseDown,
+            CGEventType::RightMouseUp,
+            CGMouseButton::Right,
+        ),
+        MouseButton::Middle => (
+            CGEventType::OtherMouseDown,
+            CGEventType::OtherMouseUp,
+            CGMouseButton::Center,
+        ),
+    };
+    let source = source()?;
+    let flags = held(mods);
+    move_to(&source, (x, y), flags)?;
+    // The second click of a double click says that it is the second.
+    for count in 1..=if double { 2 } else { 1 } {
+        // Both are made first, so a button that went down always comes up.
+        let pair = [
+            mouse(&source, down, (x, y), button, flags)?,
+            mouse(&source, up, (x, y), button, flags)?,
+        ];
+        for event in &pair {
+            CGEvent::set_integer_value_field(
+                Some(event),
+                CGEventField::MouseEventClickState,
+                count,
+            );
+            send(event);
         }
-        post(&event);
-        std::thread::sleep(Duration::from_millis(20));
     }
     Ok(())
+}
+
+/// Holds the left button from one point to another.
+pub(super) fn drag(from: (i32, i32), to: (i32, i32), mods: Mods) -> Result<(), Error> {
+    let source = source()?;
+    let flags = held(mods);
+    let left = CGMouseButton::Left;
+    move_to(&source, from, flags)?;
+    let down = mouse(&source, CGEventType::LeftMouseDown, from, left, flags)?;
+    // Made before the press, so a button that went down always comes up.
+    let up = mouse(&source, CGEventType::LeftMouseUp, to, left, flags)?;
+    send(&down);
+    let moved = drag_path(from, to).try_for_each(|at| -> Result<(), Error> {
+        let dragged = mouse(&source, CGEventType::LeftMouseDragged, at, left, flags)?;
+        send(&dragged);
+        Ok(())
+    });
+    send(&up);
+    moved
+}
+
+/// Turns the wheel three lines with the pointer at a point.
+pub(super) fn scroll_at(x: i32, y: i32, dir: ScrollDir) -> Result<(), Error> {
+    const LINES: i32 = 3;
+    // Up and left count as positive.
+    let (down, across) = match dir {
+        ScrollDir::Up => (LINES, 0),
+        ScrollDir::Down => (-LINES, 0),
+        ScrollDir::Left => (0, LINES),
+        ScrollDir::Right => (0, -LINES),
+    };
+    let source = source()?;
+    move_to(&source, (x, y), CGEventFlags::empty())?;
+    let wheel = CGEvent::new_scroll_wheel_event2(
+        Some(&source),
+        CGScrollEventUnit::Line,
+        2,
+        down,
+        across,
+        0,
+    )
+    .ok_or(failed("CGEventCreateScrollWheelEvent2"))?;
+    CGEvent::set_location(
+        Some(&wheel),
+        CGPoint {
+            x: f64::from(x),
+            y: f64::from(y),
+        },
+    );
+    send(&wheel);
+    Ok(())
+}
+
+/// Asks the window to close by pressing its close button. The app may still ask about unsaved
+/// work.
+pub(super) fn close_window(window: &ax::El) -> Result<(), Error> {
+    let button = ax::element(window, "AXCloseButton")?;
+    ax::perform(&button, "AXPress")
 }

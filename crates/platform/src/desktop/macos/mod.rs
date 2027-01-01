@@ -238,12 +238,41 @@ impl Worker {
     fn act_inner(&mut self, found: &Found, handle: u32, action: &Action) -> Result<(), Error> {
         match action {
             Action::ClickAt { x, y } => {
-                self.bring_to_front(found)?;
-                // A click goes to whatever is on top: it must be the app the person allowed.
-                if !list::point_in_app(found.info.pid, *x, *y) {
-                    return Err(Error::DesktopCovered);
-                }
+                self.on_app(found, &[(*x, *y)])?;
                 act::click_at(*x, *y)
+            }
+            Action::Click {
+                x,
+                y,
+                button,
+                double,
+                mods,
+            } => {
+                self.on_app(found, &[(*x, *y)])?;
+                act::click(*x, *y, *button, *double, *mods)
+            }
+            Action::Hover { x, y } => {
+                self.on_app(found, &[(*x, *y)])?;
+                act::hover(*x, *y)
+            }
+            Action::Drag {
+                x,
+                y,
+                to_x,
+                to_y,
+                mods,
+            } => {
+                let (from, to) = ((*x, *y), (*to_x, *to_y));
+                self.on_app(found, &[from, to])?;
+                act::drag(from, to, *mods)
+            }
+            Action::ScrollAt { x, y, dir } => {
+                self.on_app(found, &[(*x, *y)])?;
+                act::scroll_at(*x, *y, *dir)
+            }
+            Action::CloseWindow => {
+                let known = self.open(found)?;
+                act::close_window(&known.window)
             }
             Action::TypeText(text) => {
                 // The second guard below the daemon's: nothing is ever typed into a secure
@@ -271,6 +300,19 @@ impl Worker {
                 act::act_on(element, own)
             }
         }
+    }
+
+    /// Puts the window in front and refuses unless its app is on top at every point the mouse
+    /// will act on: the mouse acts on whatever is there.
+    fn on_app(&mut self, found: &Found, points: &[(i32, i32)]) -> Result<(), Error> {
+        self.bring_to_front(found)?;
+        if points
+            .iter()
+            .any(|(x, y)| !list::point_in_app(found.info.pid, *x, *y))
+        {
+            return Err(Error::DesktopCovered);
+        }
+        Ok(())
     }
 
     /// Puts the window in front and gives its app.

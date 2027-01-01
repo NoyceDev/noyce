@@ -173,8 +173,29 @@ pub fn desktop_backend() -> Result<Arc<dyn DesktopBackend>, Error> {
     }
 }
 
+/// The points a drag goes through after the press, ending on the target: an app that draws or
+/// drags needs the way between, not a jump.
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+fn drag_path(from: (i32, i32), to: (i32, i32)) -> impl Iterator<Item = (i32, i32)> {
+    const STEPS: i32 = 16;
+    (1..=STEPS).map(move |step| {
+        let at = |from: i32, to: i32| from + (to - from) * step / STEPS;
+        (at(from.0, to.0), at(from.1, to.1))
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_drag_moves_in_even_steps_to_its_end() {
+        let path: Vec<_> = super::drag_path((0, 100), (160, 20)).collect();
+        assert_eq!(path.len(), 16);
+        assert_eq!(
+            (path[0], path[7], path[15]),
+            ((10, 95), (80, 60), (160, 20))
+        );
+    }
+
     use super::*;
 
     #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
