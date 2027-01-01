@@ -434,6 +434,28 @@ pub(super) fn named_key(name: &str) -> Option<u16> {
     })
 }
 
+/// Window levels that are an app's own windows: normal (0), floating (3) and modal (8).
+/// The Dock, the menu bar and overlays are above.
+pub(super) const APP_LEVELS: std::ops::RangeInclusive<i32> = 0..=8;
+/// The level of menus.
+const MENU_LEVEL: i32 = 101;
+
+/// Whether a click at a point reaches the app `pid`. `stack` is the windows on the screen, front
+/// to back: owner, level and bounds.
+pub(super) fn app_takes_click(
+    stack: impl IntoIterator<Item = (u32, i32, Rect)>,
+    pid: u32,
+    x: i32,
+    y: i32,
+) -> bool {
+    stack
+        .into_iter()
+        .find(|(_, level, bounds)| {
+            (APP_LEVELS.contains(level) || *level == MENU_LEVEL) && bounds.contains(x, y)
+        })
+        .is_some_and(|(owner, ..)| owner == pid)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -703,5 +725,25 @@ mod tests {
         assert_eq!(codes.len(), count, "two keys share a code");
         assert_eq!(named_key("escape").map(i64::from), Some(ESC));
         assert_eq!(named_key("a"), None);
+    }
+
+    #[test]
+    fn a_click_goes_only_to_the_app_on_top_there() {
+        let at = |x, y, w, h| Rect { x, y, w, h };
+        let mine = (7, 0, at(0, 0, 100, 100));
+        let other = (9, 0, at(50, 0, 100, 100));
+        let ok = |stack: &[(u32, i32, Rect)], x| app_takes_click(stack.iter().copied(), 7, x, 10);
+        assert!(ok(&[mine, other], 60));
+        assert!(!ok(&[other, mine], 60));
+        assert!(ok(&[other, mine], 49));
+        // Bounds end one before their width.
+        assert!(!ok(&[mine], 100));
+        assert!(!ok(&[], 10));
+        // A floating window and a menu of another app cover; the app's own menu does not.
+        assert!(!ok(&[(9, 3, other.2), mine], 60));
+        assert!(!ok(&[(9, 101, other.2), mine], 60));
+        assert!(ok(&[(7, 101, other.2), other], 120));
+        // The Dock keeps a window over the whole screen.
+        assert!(ok(&[(9, 20, at(0, 0, 999, 999)), mine], 10));
     }
 }

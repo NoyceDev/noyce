@@ -391,7 +391,15 @@ impl Worker {
 
     fn act_inner(&mut self, window: WindowRef, handle: u32, action: &Action) -> Result<(), Error> {
         match action {
-            Action::ClickAt { x, y } => self.in_front(window)?.click_at(*x, *y),
+            Action::ClickAt { x, y } => {
+                let id = x_id(window)?;
+                let display = self.in_front(window)?;
+                // A click goes to whatever is on top: it must be the app the person allowed.
+                if !display.point_in_app(id, *x, *y) {
+                    return Err(Error::DesktopCovered);
+                }
+                display.click_at(*x, *y)
+            }
             Action::TypeText(text) => {
                 self.in_front(window)?;
                 self.may_type(window)?;

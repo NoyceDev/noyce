@@ -100,6 +100,30 @@ pub(super) fn app_id(process: &Process, named: &str) -> AppId {
     AppId(program.unwrap_or_else(|| named.to_lowercase()))
 }
 
+/// A window under a point: one step of the way from the screen down to the deepest one.
+struct Hit {
+    window: Window,
+    /// The process behind it, 0 when unknown.
+    pid: u32,
+    /// The window manager marked it as an app window, not a frame around one.
+    client: bool,
+}
+
+/// Whether a click goes to `target` or another window of its process. `path` is what lies at the
+/// point, outermost first; `frame` is the window directly on the screen that holds `target`.
+fn takes_click(path: &[Hit], target: Window, frame: Window, pid: u32) -> bool {
+    if path.iter().any(|h| h.window == target) {
+        return true;
+    }
+    let ours = |h: &Hit| pid != 0 && h.pid == pid;
+    // Another app window decides for itself, whatever holds it.
+    if let Some(app) = path.iter().find(|h| h.client) {
+        return ours(app);
+    }
+    // No app window there: the title bar or border of the target, or a menu of its process.
+    path.first().is_some_and(|top| top.window == frame) || path.iter().any(ours)
+}
+
 pub(super) struct X {
     pub(super) conn: RustConnection,
     pub(super) root: Window,
@@ -423,6 +447,31 @@ impl X {
             (Ok(x), Ok(y)) => Ok((x, y)),
             _ => Err(failed("XTestFakeInput")),
         }
+    }
+
+    /// Whether a click at a screen point reaches `target` or another window of its process. The
+    /// display server says what is there, by the same shapes it delivers the click by.
+    pub(super) fn point_in_app(&self, target: Window, x: i32, y: i32) -> bool {
+        let Ok((x, y)) = Self::place(x, y) else {
+            return false;
+        };
+        let child_of = |window: Window| {
+            self.conn
+                .translate_coordinates(self.root, window, x, y)
+                .ok()?
+                .reply()
+                .ok()
+                .map(|reply| reply.child)
+                .filter(|child| *child != x11rb::NONE)
+        };
+        let path: Vec<Hit> = std::iter::successors(child_of(self.root), |at| child_of(*at))
+            .map(|window| Hit {
+                window,
+                pid: self.pid(window),
+                client: !self.numbers(window, self.atoms.WM_STATE).is_empty(),
+            })
+            .collect();
+        takes_click(&path, target, self.top_of(target), self.pid(target))
     }
 
     /// Clicks the left button at a point given in screen pixels.
@@ -897,6 +946,35 @@ mod tests {
         assert_eq!(by(Some("electron28"), "Code"), "code");
         assert_eq!(by(Some("python3"), ""), "python3");
         assert_eq!(by(None, "XTerm"), "xterm");
+    }
+
+    #[test]
+    fn a_click_goes_only_to_the_app() {
+        let hit = |window, pid, client| Hit {
+            window,
+            pid,
+            client,
+        };
+        // Window 20 of process 7, inside frame 10 of the window manager (process 3).
+        let ok = |path: &[Hit]| takes_click(path, 20, 10, 7);
+        assert!(ok(&[
+            hit(10, 3, false),
+            hit(20, 7, true),
+            hit(21, 7, false)
+        ]));
+        // Its title bar or border.
+        assert!(ok(&[hit(10, 3, false)]));
+        // Its own menu, and another of its windows inside a frame.
+        assert!(ok(&[hit(30, 7, false)]));
+        assert!(ok(&[hit(11, 3, false), hit(22, 7, true)]));
+        // Another app, a panel, the bare screen.
+        assert!(!ok(&[hit(11, 3, false), hit(40, 9, true)]));
+        assert!(!ok(&[hit(50, 9, false)]));
+        assert!(!ok(&[]));
+        // A window manager that holds every app in one window of its own.
+        assert!(!ok(&[hit(10, 3, false), hit(40, 9, true)]));
+        // Processes nobody can name are not the same one.
+        assert!(!takes_click(&[hit(50, 0, false)], 20, 10, 0));
     }
 
     #[test]

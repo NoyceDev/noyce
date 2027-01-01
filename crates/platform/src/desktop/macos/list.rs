@@ -11,14 +11,11 @@ use objc2_core_graphics::{
     CGSessionCopyCurrentDictionary, CGWindowListCopyWindowInfo, CGWindowListOption,
 };
 
-use super::super::macos_rules::{self as rules, Place, match_window, session_state};
+use super::super::macos_rules::{self as rules, APP_LEVELS, Place, match_window, session_state};
 use super::ax;
 use crate::Error;
 use crate::desktop::DesktopSession;
 
-/// Window levels that are an app's own windows: normal (0), floating (3) and modal (8).
-/// The Dock, the menu bar and overlays are above.
-const APP_LEVELS: std::ops::RangeInclusive<i32> = 0..=8;
 const MODAL_LEVEL: i32 = 8;
 /// Smaller ones are helpers nobody sees.
 const SMALLEST: i32 = 40;
@@ -89,9 +86,6 @@ fn parse(d: &Dictionary) -> Option<Listed> {
     let side = |key| number(bounds, key);
     let bounds = rules::rect(side("X")?, side("Y")?, side("Width")?, side("Height")?);
     let level = number(d, "kCGWindowLayer")? as i32;
-    if !APP_LEVELS.contains(&level) || bounds.w < SMALLEST || bounds.h < SMALLEST {
-        return None;
-    }
     Some(Listed {
         id: number(d, "kCGWindowNumber")? as u32,
         pid: number(d, "kCGWindowOwnerPID")? as u32,
@@ -113,12 +107,30 @@ fn listed(option: CGWindowListOption, id: u32) -> Vec<Listed> {
         .collect()
 }
 
-/// The app windows on the screen now, front to back.
-fn on_screen() -> Vec<Listed> {
+/// An app's own window, and big enough for a person to see.
+fn app_window(w: &Listed) -> bool {
+    APP_LEVELS.contains(&w.level) && w.bounds.w >= SMALLEST && w.bounds.h >= SMALLEST
+}
+
+/// Everything drawn on the screen now, front to back.
+fn drawn() -> Vec<Listed> {
     listed(
         CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
         0,
     )
+}
+
+/// The app windows on the screen now, front to back.
+fn on_screen() -> Vec<Listed> {
+    let mut all = drawn();
+    all.retain(app_window);
+    all
+}
+
+/// Whether the topmost window at a screen point belongs to the app `pid`.
+pub(super) fn point_in_app(pid: u32, x: i32, y: i32) -> bool {
+    let stack = drawn().into_iter().map(|w| (w.pid, w.level, w.bounds));
+    rules::app_takes_click(stack, pid, x, y)
 }
 
 /// The window in front: a floating palette is above it but is not it.
@@ -173,7 +185,7 @@ pub(super) fn find(window: WindowRef) -> Option<Found> {
     // Minimized, or on another Space.
     let w = listed(CGWindowListOption::OptionIncludingWindow, id)
         .into_iter()
-        .find(|w| w.id == id)?;
+        .find(|w| w.id == id && app_window(w))?;
     Some(Found {
         info: info(&w, front),
         on_screen: false,
