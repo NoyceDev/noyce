@@ -20,9 +20,9 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use noyce_core::approval::Decider;
 use noyce_core::desktop::{
-    Access, AppClass, AppGrant, AppId, GrantScope, Grantee, IdBook, Level, Rect, Routine,
-    SESSION_GRANT_MINUTES, SPARSE_INTERACTIVE, Snapshot, Step, WindowInfo, WindowRef, bind,
-    classify_app, clicks_consequence, decide, diff, is_consequential, needed_level, render,
+    Access, AppClass, AppGrant, AppId, CapReason, GrantScope, Grantee, IdBook, Level, Rect,
+    Routine, SESSION_GRANT_MINUTES, SPARSE_INTERACTIVE, Snapshot, Step, WindowInfo, WindowRef,
+    bind, classify_app, clicks_consequence, decide, diff, is_consequential, needed_level, render,
     resolve, routine_from, status_text, to_actions, validate,
 };
 use noyce_core::desktop_eval::Arm;
@@ -308,9 +308,15 @@ async fn allow(
             id: "app".to_owned(),
             header: "Computer use".to_owned(),
             text: format!(
-                "{agent} wants to {} {app} (\"{}\").",
+                "{agent} wants to {} {app} (\"{}\").{}",
                 level_words(wanted),
-                window.title.chars().take(80).collect::<String>()
+                window.title.chars().take(80).collect::<String>(),
+                // Password fields are never read, but this app may show one as plain text.
+                if matches!(class, AppClass::CappedView(CapReason::PasswordManager)) {
+                    " It can only look, but it will see any password this app shows as plain text."
+                } else {
+                    ""
+                }
             ),
             options: vec![
                 choice("Just this once", "For this one request."),

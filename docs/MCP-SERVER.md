@@ -43,7 +43,7 @@ The server exposes the Noyce tools below, plus one typed tool for each connected
   at only; Noyce itself and windows that run as administrator are refused, and passwords are
   neither read nor typed. One chat uses the computer at a time. While steps run, the person's
   mouse and keyboard are held back where the system allows it; Esc or Stop ends the run and takes
-  timed permissions away. A point must lie inside the window, keys that act on the whole computer
+  timed permissions away. `open` starts an installed app by its name after the person said yes. Besides pressing a control by its own means, steps can use the mouse: `click` (left, right, middle, double, with Ctrl, Alt or Shift held), `hover`, `drag` to a point, `scroll` at a point, and `close_window`. A point must lie inside the window, keys that act on the whole computer
   (switching apps, the Start menu) are refused, and the console open in a browser counts as Noyce.
   A phone can turn computer use off but not on. A chat that runs unattended cannot use it. See
   [platform support](PLATFORMS.md).

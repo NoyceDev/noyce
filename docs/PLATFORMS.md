@@ -80,6 +80,8 @@ Tested live on Windows 11 with Claude Code, Codex and Antigravity.
 - **What is shown.** The glow at the screen edges, the outline around the window, the drawn pointer and the bar with Stop are drawn by the desktop app. With the daemon alone (`noyce daemon`), computer use works and Esc stops it, but nothing is drawn.
 - **Typing.** Key by key at about 100 characters a second, because apps such as Windows 11 Notepad mix up faster keys; a character with no key on the current keyboard layout takes longer. A long text is typed in parts, and Esc between two parts ends it there. `set_text` writes a field in one go.
 - **Clicks.** A click at a point is sent only when the point is inside the window and the topmost window there belongs to the same program, so it cannot land on another app that covers it.
+- **Opening apps.** `open` starts an app from the Start menu's list (on macOS from the Applications folders, on Linux from the desktop entries) and asks the person each time. Noyce itself and the system's security windows are never started.
+- **The mouse.** Right, middle and double clicks, clicks with Ctrl, Alt or Shift held, hovering, dragging and the wheel are real mouse input, for apps that draw their own interface (an image editor's canvas). A drag stays inside one window.
 - **Store apps** (Calculator, Settings) share one system program for their windows. Noyce names each by the program inside, so a permission for one is not a permission for another.
 - **Keys for the whole computer** (the Windows key, Alt+Tab, Ctrl+Esc, Ctrl+Alt+Del) are refused.
 - **Refused.** Windows of a program that runs as administrator (Windows does not let a normal program act on them), the secure desktop of a UAC prompt, the lock screen, and Noyce's own windows.
