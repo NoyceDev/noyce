@@ -16,10 +16,10 @@ use windows::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowExW, GA_ROOT, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetForegroundWindow,
-    GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, WS_EX_TOOLWINDOW,
-    WindowFromPoint,
+    EnumWindows, FindWindowExW, GA_ROOT, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GetAncestor,
+    GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowRect,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
+    IsWindowVisible, WS_EX_TOOLWINDOW, WindowFromPoint,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -262,8 +262,28 @@ extern "system" fn collect(hwnd: HWND, list: LPARAM) -> BOOL {
     true.into()
 }
 
+/// Whether `hwnd` belongs to `target`: owned by it, directly or through other windows it owns.
+/// A menu or a drop-down list has no owner and belongs to the window in front.
+fn belongs_to(hwnd: HWND, target: HWND) -> bool {
+    // SAFETY: plain calls on handles EnumWindows just gave; a window that is gone gives null.
+    unsafe {
+        let owner = GetAncestor(hwnd, GA_ROOTOWNER);
+        if owner == target {
+            return true;
+        }
+        if owner != hwnd {
+            return false;
+        }
+        let mut class = [0u16; 32];
+        let len = GetClassNameW(hwnd, &mut class).max(0) as usize;
+        let class = String::from_utf16_lossy(&class[..len]);
+        matches!(class.as_str(), "#32768" | "ComboLBox") && GetForegroundWindow() == target
+    }
+}
+
 /// The other windows a program shows on top of `target`: its dialogs, menus, lists and floating
-/// panels, which are not windows to switch to. Back to front.
+/// panels, which are not windows to switch to. Another window's dialog is not one of them, nor
+/// is a bar the program shows for the whole screen. Back to front.
 pub(super) fn on_top_of(target: HWND) -> Vec<HWND> {
     let pid_of = |hwnd: HWND| {
         let mut pid = 0u32;
@@ -282,7 +302,7 @@ pub(super) fn on_top_of(target: HWND) -> Vec<HWND> {
         .filter(|h| {
             // SAFETY: plain calls on a handle EnumWindows just gave.
             let shown = unsafe { IsWindowVisible(*h).as_bool() && !IsIconic(*h).as_bool() };
-            shown && pid != 0 && pid_of(*h) == pid && !listed(*h)
+            shown && pid != 0 && pid_of(*h) == pid && !listed(*h) && belongs_to(*h, target)
         })
         .collect();
     over.reverse();
