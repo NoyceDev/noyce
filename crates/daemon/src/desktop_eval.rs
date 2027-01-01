@@ -158,6 +158,12 @@ pub trait Launcher: Sync {
     fn set_registry(&self, key: &str, name: &str, value: Option<u32>) -> Result<(), Error>;
     /// Whether a window of the app has this in its title.
     fn window_titled(&self, app: &str, text: &str) -> Result<bool, Error>;
+    /// The windows that are open, each with its app.
+    fn windows(&self) -> Vec<(u64, String)> {
+        Vec::new()
+    }
+    /// Asks a window to close.
+    fn close_window(&self, _window: u64) {}
 }
 
 /// Refuses a folder that is not inside the system's temporary folder, or that holds or is part
@@ -183,11 +189,21 @@ struct Changes<'a, L: Launcher> {
     registry: Vec<(String, String, Option<u32>)>,
     apps: Vec<Child>,
     work: PathBuf,
+    /// The case's app and the windows that were open before it: an app that hands over to a
+    /// program already running (File Explorer, a Store app) leaves a window no process of the
+    /// run owns.
+    app: String,
+    open_before: Vec<u64>,
 }
 
 impl<L: Launcher> Changes<'_, L> {
     fn undo(&mut self) -> Result<(), Error> {
         let mut left = Vec::new();
+        for (window, app) in self.launcher.windows() {
+            if app.eq_ignore_ascii_case(&self.app) && !self.open_before.contains(&window) {
+                self.launcher.close_window(window);
+            }
+        }
         for mut app in self.apps.drain(..) {
             // Held since its start, so the process id is still its own.
             if matches!(app.try_wait(), Ok(None))
@@ -326,6 +342,8 @@ pub async fn run_case<L: Launcher>(
         registry: Vec::new(),
         apps: Vec::new(),
         work: work.clone(),
+        app: case.app.clone(),
+        open_before: launcher.windows().into_iter().map(|(id, _)| id).collect(),
     };
     let measured = tokio::select! {
         measured = measure(case, arm, agent, home, &kept, &mut changes) => measured,
@@ -1002,6 +1020,19 @@ impl Launcher for NoyceLauncher {
         Ok(noyce_platform::desktop_bench::set_registry_dword(
             key, name, value,
         )?)
+    }
+
+    fn windows(&self) -> Vec<(u64, String)> {
+        noyce_platform::desktop::desktop_backend()
+            .and_then(|backend| backend.windows())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|window| (window.window.0, window.app.0))
+            .collect()
+    }
+
+    fn close_window(&self, window: u64) {
+        noyce_platform::desktop_bench::close_window(noyce_core::desktop::WindowRef(window));
     }
 
     fn window_titled(&self, app: &str, text: &str) -> Result<bool, Error> {

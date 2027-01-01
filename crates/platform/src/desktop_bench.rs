@@ -29,6 +29,12 @@ pub fn app_command(app: &str, args: &[String]) -> Command {
     command
 }
 
+/// Asks a window to close, as its close button would. Where the system has no such request for
+/// another program's window, nothing happens.
+pub fn close_window(window: noyce_core::desktop::WindowRef) {
+    registry::close(window.0);
+}
+
 /// A `REG_DWORD` of the person's own registry (`HKCU\...`); `None` when there is none.
 ///
 /// # Errors
@@ -55,6 +61,15 @@ fn own_key(key: &str) -> Result<&str, Error> {
 #[cfg(target_os = "windows")]
 #[allow(unsafe_code)]
 mod registry {
+    /// Posts the close request to a window; a window that is gone ignores it.
+    pub(super) fn close(window: u64) {
+        use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+        let hwnd = HWND(window as isize as *mut core::ffi::c_void);
+        // SAFETY: a message to any handle value; a stale one is refused by the system.
+        let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    }
+
     use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR};
     use windows::Win32::System::Registry::{
         HKEY_CURRENT_USER, REG_DWORD, RRF_RT_REG_DWORD, RegDeleteKeyValueW, RegGetValueW,
@@ -120,6 +135,8 @@ mod registry {
 
 #[cfg(not(target_os = "windows"))]
 mod registry {
+    pub(super) fn close(_window: u64) {}
+
     use crate::Error;
 
     pub(super) fn read(_key: &str, _name: &str) -> Result<Option<u32>, Error> {
