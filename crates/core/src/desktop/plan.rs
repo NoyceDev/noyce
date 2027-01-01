@@ -898,8 +898,19 @@ pub fn is_consequential(
     match step.op {
         Op::Invoke | Op::Select | Op::Click | Op::Drag => names(node),
         Op::Key => match step.value.as_deref().and_then(|v| parse_key(v).ok()) {
-            // Sends the message in mail and chat apps, wherever the keyboard is.
-            Some(k) if k.key == "enter" && (k.ctrl || k.meta) => true,
+            // Sends the message in mail and chat apps. A bare surface (a canvas, a window's
+            // own background) holds no message to send.
+            Some(k) if k.key == "enter" && (k.ctrl || k.meta) => {
+                !focused.is_some_and(|f| matches!(f.role, Role::Pane | Role::Window | Role::Image))
+            }
+            // Deletes for good, past the bin, whatever is selected: Shift+Delete, and
+            // Option+Command+Delete on a Mac. In a text field it only edits the text.
+            Some(k)
+                if matches!(k.key.as_str(), "delete" | "backspace")
+                    && (k.shift || (k.meta && k.alt)) =>
+            {
+                !focused.is_some_and(|f| matches!(f.role, Role::Edit | Role::Document))
+            }
             Some(k) if matches!(k.key.as_str(), "enter" | "space") => names(node.or(focused)),
             _ => false,
         },
@@ -914,6 +925,38 @@ pub fn is_consequential(
         Op::Focus => on_point,
         Op::SetText | Op::Expand | Op::Scroll | Op::WaitFor | Op::Hover | Op::CloseWindow => false,
     }
+}
+
+/// How many controls a window can hold and still be a question rather than a page.
+const QUESTION_CONTROLS: usize = 40;
+
+/// Whether the step presses a button in a small window that asks about something that cannot be
+/// taken back ("Are you sure you want to permanently delete this file?"): there the button is
+/// only called Yes or OK, and the consequence is in the window's title or text.
+#[must_use]
+pub fn answers_consequence(
+    step: &Step,
+    node: Option<&DesktopNode>,
+    focused: Option<&DesktopNode>,
+    title: &str,
+    root: &DesktopNode,
+) -> bool {
+    let pressed = match step.op {
+        Op::Invoke | Op::Click => node,
+        Op::Key => step
+            .value
+            .as_deref()
+            .and_then(|v| parse_key(v).ok())
+            .filter(|k| matches!(k.key.as_str(), "enter" | "space"))
+            .and(node.or(focused)),
+        _ => None,
+    };
+    pressed.is_some_and(|n| n.role == Role::Button)
+        && root.count() <= QUESTION_CONTROLS
+        && (names_consequence(title)
+            || root
+                .find(&|n| n.role == Role::Text && names_consequence(&n.name))
+                .is_some())
 }
 
 /// Whether these actions click, with the real mouse, a control whose name says it sends, deletes,
@@ -1500,13 +1543,86 @@ mod tests {
     }
 
     #[test]
+    fn a_yes_in_a_window_that_asks_about_deleting_waits_for_the_person() {
+        let yes = node(Role::Button, "Yes", &[ActionKind::Invoke]);
+        let mut ask = node(Role::Window, "Delete File", &[]);
+        ask.children = vec![
+            node(
+                Role::Text,
+                "Are you sure you want to permanently delete this file?",
+                &[],
+            ),
+            yes.clone(),
+        ];
+        let press = step(Op::Invoke, Some("d1"), None);
+        let enter = step(Op::Key, None, Some("enter"));
+        assert!(answers_consequence(
+            &press,
+            Some(&yes),
+            None,
+            "Delete File",
+            &ask
+        ));
+        assert!(answers_consequence(&enter, None, Some(&yes), "", &ask));
+        // Typing, or a key that presses nothing, is not an answer.
+        assert!(!answers_consequence(
+            &step(Op::Key, None, Some("tab")),
+            None,
+            Some(&yes),
+            "",
+            &ask
+        ));
+        // An ordinary question.
+        let mut save = node(Role::Window, "Notepad", &[]);
+        save.children = vec![
+            node(Role::Text, "Do you want to save changes?", &[]),
+            yes.clone(),
+        ];
+        assert!(!answers_consequence(
+            &press,
+            Some(&yes),
+            None,
+            "Notepad",
+            &save
+        ));
+        // A whole page that mentions deleting somewhere is not a question.
+        let mut page = node(Role::Window, "Mail", &[]);
+        page.children = (0..QUESTION_CONTROLS)
+            .map(|_| node(Role::Text, "Delete", &[]))
+            .collect();
+        page.children.push(yes.clone());
+        assert!(!answers_consequence(
+            &press,
+            Some(&yes),
+            None,
+            "Mail",
+            &page
+        ));
+    }
+
+    #[test]
     fn keys_that_send_or_confirm_wait_for_the_person() {
         let delete = node(Role::Button, "Delete", &[ActionKind::Invoke]);
         let body = node(Role::Edit, "Message body", &[ActionKind::SetValue]);
         let key = |value| step(Op::Key, None, Some(value));
         // Ctrl+Enter sends wherever the keyboard is.
         assert!(is_consequential(&key("ctrl+enter"), None, Some(&body)));
+        assert!(is_consequential(&key("ctrl+enter"), None, None));
+        // On a bare canvas it only ends the editing of a text layer.
+        let canvas = node(Role::Pane, "", &[]);
+        assert!(!is_consequential(&key("ctrl+enter"), None, Some(&canvas)));
         assert!(!is_consequential(&key("enter"), None, Some(&body)));
+        // Deleting past the bin asks; in a text field the same keys only edit.
+        let file = node(Role::ListItem, "notes.txt", &[ActionKind::Select]);
+        assert!(is_consequential(&key("shift+delete"), None, Some(&file)));
+        assert!(is_consequential(
+            &key("cmd+alt+backspace"),
+            None,
+            Some(&file)
+        ));
+        assert!(is_consequential(&key("shift+delete"), None, None));
+        assert!(!is_consequential(&key("shift+delete"), None, Some(&body)));
+        assert!(!is_consequential(&key("delete"), None, Some(&file)));
         assert!(is_consequential(&key("enter"), None, Some(&delete)));
         // A line break in typed text is Enter.
         let typed = |value| step(Op::Type, None, Some(value));

@@ -22,9 +22,10 @@ pub use node::{
 };
 pub use plan::{
     Action, Expect, KEY_NAMES, KeyChord, MAX_STEPS, MAX_TEXT_CHARS, Mismatch, Mods, MouseButton,
-    Op, PlanError, STEP_TIMEOUT_MS, ScrollDir, Spot, Step, Target, check, clicks_consequence,
-    clicks_inside, is_consequential, is_navigation_key, key_words, leaves_the_app, parse_click,
-    parse_key, resolve, status_text, target_words, to_actions, uses_cursor, validate,
+    Op, PlanError, STEP_TIMEOUT_MS, ScrollDir, Spot, Step, Target, answers_consequence, check,
+    clicks_consequence, clicks_inside, is_consequential, is_navigation_key, key_words,
+    leaves_the_app, parse_click, parse_key, resolve, status_text, target_words, to_actions,
+    uses_cursor, validate,
 };
 pub use render::{
     Line, NAME_MAX_CHARS, SPARSE_INTERACTIVE, Snapshot, SnapshotDiff, VALUE_MAX_CHARS, diff, render,
