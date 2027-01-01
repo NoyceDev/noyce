@@ -861,7 +861,7 @@ async fn run_steps(
         if !moved
             && (clicks
                 || is_consequential(step, node, focused)
-                || answers_consequence(step, node, focused, &tree.window.title, &tree.root))
+                || answers_consequence(step, node, focused, &tree.root))
         {
             // The words the step will have when it runs: with no target it acts where the
             // keyboard is.

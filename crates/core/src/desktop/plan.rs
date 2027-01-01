@@ -932,13 +932,12 @@ const QUESTION_CONTROLS: usize = 40;
 
 /// Whether the step presses a button in a small window that asks about something that cannot be
 /// taken back ("Are you sure you want to permanently delete this file?"): there the button is
-/// only called Yes or OK, and the consequence is in the window's title or text.
+/// only called Yes or OK, and the consequence is in the question the window asks.
 #[must_use]
 pub fn answers_consequence(
     step: &Step,
     node: Option<&DesktopNode>,
     focused: Option<&DesktopNode>,
-    title: &str,
     root: &DesktopNode,
 ) -> bool {
     let presses = match step.op {
@@ -957,10 +956,14 @@ pub fn answers_consequence(
     };
     presses
         && root.count() <= QUESTION_CONTROLS
-        && (names_consequence(title)
-            || root
-                .find(&|n| n.role == Role::Text && names_consequence(&n.name))
-                .is_some())
+        && root
+            .find(&|n| {
+                // The question itself, not a file name or a label that holds such a word.
+                n.role == Role::Text
+                    && n.name.contains(['?', '\u{ff1f}'])
+                    && names_consequence(&n.name)
+            })
+            .is_some()
 }
 
 /// Whether these actions click, with the real mouse, a control whose name says it sends, deletes,
@@ -1560,28 +1563,21 @@ mod tests {
         ];
         let press = step(Op::Invoke, Some("d1"), None);
         let enter = step(Op::Key, None, Some("enter"));
-        assert!(answers_consequence(
-            &press,
-            Some(&yes),
-            None,
-            "Delete File",
-            &ask
-        ));
-        assert!(answers_consequence(&enter, None, Some(&yes), "", &ask));
-        assert!(answers_consequence(&enter, None, None, "", &ask));
+        assert!(answers_consequence(&press, Some(&yes), None, &ask));
+        assert!(answers_consequence(&enter, None, Some(&yes), &ask));
+        assert!(answers_consequence(&enter, None, None, &ask));
         // The window is marked focused as well as the button in it: the button has the keys.
         ask.states.focused = true;
         ask.children[1].states.focused = true;
         assert_eq!(ask.focused().map(|n| n.name.as_str()), Some("Yes"));
-        assert!(answers_consequence(&enter, None, ask.focused(), "", &ask));
+        assert!(answers_consequence(&enter, None, ask.focused(), &ask));
         let field = node(Role::Edit, "Name", &[ActionKind::SetValue]);
-        assert!(!answers_consequence(&enter, None, Some(&field), "", &ask));
+        assert!(!answers_consequence(&enter, None, Some(&field), &ask));
         // Typing, or a key that presses nothing, is not an answer.
         assert!(!answers_consequence(
             &step(Op::Key, None, Some("tab")),
             None,
             Some(&yes),
-            "",
             &ask
         ));
         // An ordinary question.
@@ -1590,26 +1586,18 @@ mod tests {
             node(Role::Text, "Do you want to save changes?", &[]),
             yes.clone(),
         ];
-        assert!(!answers_consequence(
-            &press,
-            Some(&yes),
-            None,
-            "Notepad",
-            &save
-        ));
+        assert!(!answers_consequence(&press, Some(&yes), None, &save));
+        // A file called "noyce-post.png" in a Save window is not a question about posting.
+        let mut export = node(Role::Window, "Save As", &[]);
+        export.children = vec![node(Role::Text, "noyce-post.png", &[]), yes.clone()];
+        assert!(!answers_consequence(&press, Some(&yes), None, &export));
         // A whole page that mentions deleting somewhere is not a question.
         let mut page = node(Role::Window, "Mail", &[]);
         page.children = (0..QUESTION_CONTROLS)
             .map(|_| node(Role::Text, "Delete", &[]))
             .collect();
         page.children.push(yes.clone());
-        assert!(!answers_consequence(
-            &press,
-            Some(&yes),
-            None,
-            "Mail",
-            &page
-        ));
+        assert!(!answers_consequence(&press, Some(&yes), None, &page));
     }
 
     #[test]

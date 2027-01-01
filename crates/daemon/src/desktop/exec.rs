@@ -316,7 +316,7 @@ pub(super) fn run(
         // The yes was for this step as the person read it: the same place and the same words.
         let risky = is_consequential(step, node, focused)
             || clicks_consequence(&actions, node)
-            || answers_consequence(step, node, focused, &before.window.title, &before.root);
+            || answers_consequence(step, node, focused, &before.root);
         if risky
             && !ctx
                 .approved
