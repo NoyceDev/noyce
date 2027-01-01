@@ -280,14 +280,29 @@ fn press(vk: VIRTUAL_KEY) -> [INPUT; 2] {
     ]
 }
 
-/// The keys for one character, and whether it has a key of its own on the current keyboard
-/// layout (with Shift when it needs it). One that has none is sent as a packet.
-fn char_keys(c: char) -> (Vec<INPUT>, bool) {
+/// The keyboard as the app in front has it: its layout, and whether Caps Lock is on.
+fn keyboard() -> (HKL, bool) {
+    // SAFETY: plain calls; a window that is gone gives thread 0, which means this thread.
+    unsafe {
+        let thread = GetWindowThreadProcessId(GetForegroundWindow(), None);
+        (
+            GetKeyboardLayout(thread),
+            GetKeyState(i32::from(VK_CAPITAL.0)) & 1 == 1,
+        )
+    }
+}
+
+/// The keys for one character, and whether it has a key of its own on the keyboard layout of
+/// the app that gets it (with Shift when it needs it). One that has none is sent as a packet,
+/// and so is a letter while Caps Lock is on, which would turn its case around.
+fn char_keys(c: char, (layout, caps): (HKL, bool)) -> (Vec<INPUT>, bool) {
     let mut units = [0u16; 2];
     let units = c.encode_utf16(&mut units);
-    if let [unit] = *units {
+    if let [unit] = *units
+        && !(caps && c.is_alphabetic())
+    {
         // SAFETY: plain call.
-        let scan = unsafe { VkKeyScanW(unit) };
+        let scan = unsafe { VkKeyScanExW(unit, layout) };
         // Bit 0 of the high byte is Shift; Ctrl or Alt there would be a shortcut, not a letter.
         if scan != -1 && (scan >> 8) & !1 == 0 {
             let key = press(VIRTUAL_KEY((scan & 0xff) as u16));
@@ -334,6 +349,7 @@ const TYPING_MAX: Duration = Duration::from_secs(6);
 
 /// Types text as the keyboard would, any script.
 pub(super) fn type_text(text: &str) -> Result<(), Error> {
+    let keyboard = keyboard();
     let keys: Vec<(Vec<INPUT>, Duration)> = text
         .chars()
         .filter(|c| *c != '\r')
@@ -341,7 +357,7 @@ pub(super) fn type_text(text: &str) -> Result<(), Error> {
             '\n' => (press(VK_RETURN).to_vec(), KEY_GAP),
             '\t' => (press(VK_TAB).to_vec(), KEY_GAP),
             c => {
-                let (keys, own) = char_keys(c);
+                let (keys, own) = char_keys(c, keyboard);
                 (keys, if own { KEY_GAP } else { PACKET_GAP })
             }
         })
