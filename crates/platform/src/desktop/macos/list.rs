@@ -1,0 +1,240 @@
+//! The windows a person can see, and whether this is a desktop a person can see.
+
+use std::time::{Duration, Instant};
+
+use noyce_core::desktop::{AppId, Rect, WindowInfo, WindowRef};
+use objc2_app_kit::NSRunningApplication;
+use objc2_core_foundation::{
+    CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType,
+};
+use objc2_core_graphics::{
+    CGSessionCopyCurrentDictionary, CGWindowListCopyWindowInfo, CGWindowListOption,
+};
+
+use super::super::macos_rules::{self as rules, Place, match_window, session_state};
+use super::ax;
+use crate::Error;
+use crate::desktop::DesktopSession;
+
+/// Window levels that are an app's own windows: normal (0), floating (3) and modal (8).
+/// The Dock, the menu bar and overlays are above.
+const APP_LEVELS: std::ops::RangeInclusive<i32> = 0..=8;
+const MODAL_LEVEL: i32 = 8;
+/// Smaller ones are helpers nobody sees.
+const SMALLEST: i32 = 40;
+/// Longest the window list waits for titles in all.
+const TITLES_BUDGET: Duration = Duration::from_secs(3);
+
+/// A window as the window server lists it.
+pub(super) struct Listed {
+    pub(super) id: u32,
+    pub(super) pid: u32,
+    owner: String,
+    /// Empty without the Screen Recording permission.
+    title: String,
+    pub(super) bounds: Rect,
+    level: i32,
+}
+
+type Dictionary = CFDictionary<CFString, CFType>;
+
+fn typed(dictionary: &CFDictionary) -> &Dictionary {
+    // SAFETY: the window list and the session dictionary have strings as keys and Core
+    // Foundation objects as values, and `CFType` is any of them; it is only read.
+    unsafe { &*std::ptr::from_ref(dictionary).cast::<Dictionary>() }
+}
+
+fn value(d: &Dictionary, key: &'static str) -> Option<CFRetained<CFType>> {
+    d.get(&CFString::from_static_str(key))
+}
+
+fn number(d: &Dictionary, key: &'static str) -> Option<f64> {
+    value(d, key)?.downcast_ref::<CFNumber>()?.as_f64()
+}
+
+fn text(d: &Dictionary, key: &'static str) -> String {
+    value(d, key)
+        .and_then(|v| v.downcast_ref::<CFString>().map(ToString::to_string))
+        .unwrap_or_default()
+}
+
+fn flag(d: &Dictionary, key: &'static str) -> Option<bool> {
+    let v = value(d, key)?;
+    v.downcast_ref::<CFBoolean>()
+        .map(CFBoolean::as_bool)
+        .or_else(|| Some(v.downcast_ref::<CFNumber>()?.as_i64()? != 0))
+}
+
+pub(super) fn session() -> DesktopSession {
+    let (on_console, locked) = match CGSessionCopyCurrentDictionary() {
+        Some(session) => {
+            let session = typed(&session);
+            (
+                // A session that does not say is taken to be the one on the screen.
+                Some(flag(session, "kCGSSessionOnConsoleKey").unwrap_or(true)),
+                flag(session, "CGSSessionScreenIsLocked").unwrap_or(false),
+            )
+        }
+        None => (None, false),
+    };
+    session_state(on_console, locked, ax::trusted())
+}
+
+fn parse(d: &Dictionary) -> Option<Listed> {
+    if number(d, "kCGWindowAlpha").is_some_and(|alpha| alpha <= 0.0) {
+        return None;
+    }
+    let bounds = value(d, "kCGWindowBounds")?;
+    let bounds = typed(bounds.downcast_ref::<CFDictionary>()?);
+    let side = |key| number(bounds, key);
+    let bounds = rules::rect(side("X")?, side("Y")?, side("Width")?, side("Height")?);
+    let level = number(d, "kCGWindowLayer")? as i32;
+    if !APP_LEVELS.contains(&level) || bounds.w < SMALLEST || bounds.h < SMALLEST {
+        return None;
+    }
+    Some(Listed {
+        id: number(d, "kCGWindowNumber")? as u32,
+        pid: number(d, "kCGWindowOwnerPID")? as u32,
+        owner: text(d, "kCGWindowOwnerName"),
+        title: text(d, "kCGWindowName"),
+        bounds,
+        level,
+    })
+}
+
+fn listed(option: CGWindowListOption, id: u32) -> Vec<Listed> {
+    let Some(all) = CGWindowListCopyWindowInfo(option, id) else {
+        return Vec::new();
+    };
+    // SAFETY: the window list is an array of dictionaries, which are `CFType`s.
+    let all: CFRetained<CFArray<CFType>> = unsafe { CFRetained::cast_unchecked(all) };
+    all.iter()
+        .filter_map(|d| parse(typed(d.downcast_ref::<CFDictionary>()?)))
+        .collect()
+}
+
+/// The app windows on the screen now, front to back.
+fn on_screen() -> Vec<Listed> {
+    listed(
+        CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
+        0,
+    )
+}
+
+/// The window in front: a floating palette is above it but is not it.
+fn front(all: &[Listed]) -> Option<u32> {
+    all.iter()
+        .find(|w| w.level == 0 || w.level == MODAL_LEVEL)
+        .map(|w| w.id)
+}
+
+fn info(w: &Listed, front: Option<u32>) -> WindowInfo {
+    // Only values that do not change are read: in a program without the app's main loop the
+    // others go stale.
+    let app = NSRunningApplication::runningApplicationWithProcessIdentifier(w.pid as libc::pid_t);
+    let bundle = app.as_ref().and_then(|a| a.bundleIdentifier());
+    WindowInfo {
+        window: WindowRef(u64::from(w.id)),
+        app: AppId(bundle.map_or_else(|| w.owner.to_lowercase(), |b| b.to_string())),
+        app_name: w.owner.clone(),
+        title: w.title.clone(),
+        pid: w.pid,
+        process_started: crate::process_start_time(w.pid).unwrap_or(0),
+        focused: front == Some(w.id),
+        // macOS lets a trusted app use every app of the same login, whoever it runs as.
+        elevated: false,
+        bounds: w.bounds,
+    }
+}
+
+/// One window, on the screen or not, with the windows of the same app to tell it from
+/// (`peers[at]` is the window itself).
+pub(super) struct Found {
+    pub(super) info: WindowInfo,
+    pub(super) on_screen: bool,
+    peers: Vec<Place>,
+    at: usize,
+}
+
+/// Looks a window up. None when it is gone.
+pub(super) fn find(window: WindowRef) -> Option<Found> {
+    let id = u32::try_from(window.0).ok().filter(|id| *id != 0)?;
+    let all = on_screen();
+    let front = front(&all);
+    if let Some(w) = all.iter().find(|w| w.id == id) {
+        let peers = all.iter().filter(|p| p.pid == w.pid);
+        return Some(Found {
+            info: info(w, front),
+            on_screen: true,
+            at: peers.clone().position(|p| p.id == id)?,
+            peers: peers.map(|p| (p.bounds, p.title.clone())).collect(),
+        });
+    }
+    // Minimized, or on another Space.
+    let w = listed(CGWindowListOption::OptionIncludingWindow, id)
+        .into_iter()
+        .find(|w| w.id == id)?;
+    Some(Found {
+        info: info(&w, front),
+        on_screen: false,
+        at: 0,
+        peers: vec![(w.bounds, w.title)],
+    })
+}
+
+/// The accessibility element of a window.
+pub(super) fn element(
+    found: &Found,
+    app: &objc2_application_services::AXUIElement,
+) -> Result<ax::El, Error> {
+    let (mut elements, places): (Vec<_>, Vec<_>) = ax::windows_of(app)?.into_iter().unzip();
+    match match_window(&found.peers, found.at, &places) {
+        Some(at) => Ok(elements.swap_remove(at)),
+        None => Err(Error::DesktopNoSession(
+            "macOS does not let Noyce reach that window now. It may be on another Space or in full screen.",
+        )),
+    }
+}
+
+/// Every window a person can see, front to back.
+pub(super) fn list_windows() -> Vec<WindowInfo> {
+    let all = on_screen();
+    let front = front(&all);
+    let began = Instant::now();
+    // The windows of the apps whose titles the list does not say, asked for once per app.
+    // None: the app did not answer.
+    let mut asked: Vec<(u32, Option<Vec<Place>>)> = Vec::new();
+    let mut out = Vec::new();
+    for w in &all {
+        let mut window = info(w, front);
+        if window.title.is_empty() {
+            if !asked.iter().any(|(pid, _)| *pid == w.pid) {
+                let places = (began.elapsed() < TITLES_BUDGET)
+                    .then(|| ax::windows_of(&ax::app(w.pid)).ok())
+                    .flatten();
+                asked.push((
+                    w.pid,
+                    places.map(|p| p.into_iter().map(|(_, at)| at).collect()),
+                ));
+            }
+            let places = asked.iter().find(|(pid, _)| *pid == w.pid);
+            if let Some((_, Some(places))) = places {
+                let peers = all.iter().filter(|p| p.pid == w.pid);
+                let Some(at) = peers.clone().position(|p| p.id == w.id) else {
+                    continue;
+                };
+                let peers: Vec<_> = peers.map(|p| (p.bounds, p.title.clone())).collect();
+                // One accessibility does not know is a helper, not a window of the person's.
+                let Some(at) = match_window(&peers, at, places) else {
+                    continue;
+                };
+                window.title = places[at].1.clone();
+            }
+            if window.title.is_empty() {
+                window.title = window.app_name.clone();
+            }
+        }
+        out.push(window);
+    }
+    out
+}

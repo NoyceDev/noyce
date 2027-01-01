@@ -11,6 +11,11 @@ use crate::Error;
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(any(target_os = "macos", test))]
+#[path = "macos/rules.rs"]
+mod macos_rules;
 #[cfg(target_os = "windows")]
 mod windows;
 
@@ -133,7 +138,11 @@ pub fn desktop_session() -> DesktopSession {
     {
         linux::session()
     }
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::session()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
         DesktopSession::Unavailable("Using desktop apps is not available on this system yet.")
     }
@@ -149,7 +158,11 @@ pub fn desktop_backend() -> Result<Arc<dyn DesktopBackend>, Error> {
     {
         linux::backend()
     }
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::backend()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
         Err(Error::DesktopUnsupported)
     }
@@ -159,9 +172,9 @@ pub fn desktop_backend() -> Result<Arc<dyn DesktopBackend>, Error> {
 mod tests {
     use super::*;
 
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     #[test]
-    fn desktop_backend_unsupported_here() {
+    fn desktop_backend_unsupported_elsewhere() {
         assert!(matches!(desktop_backend(), Err(Error::DesktopUnsupported)));
         assert!(matches!(desktop_session(), DesktopSession::Unavailable(_)));
     }

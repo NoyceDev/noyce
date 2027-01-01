@@ -97,6 +97,26 @@ windows = { version = "0.61", features = [
 # no tokio.
 zbus = { version = "6.12", default-features = false, features = ["default-rt"] }
 x11rb = { version = "0.14", features = ["composite", "res", "xinput", "xtest"] }
+# Computer use on macOS: accessibility, input, capture and text recognition. Apple's own headers as
+# typed bindings; objc2-core-foundation is already here through sysinfo.
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSRunningApplication", "libc"] }
+objc2-application-services = { version = "0.3", default-features = false, features = [
+    "std", "HIServices", "AXActionConstants", "AXAttributeConstants", "AXError", "AXNotificationConstants",
+    "AXRoleConstants", "AXUIElement", "AXValue", "libc",
+] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = [
+    "std", "objc2", "CFArray", "CFBase", "CFCGTypes", "CFDate", "CFDictionary", "CFMachPort", "CFNumber", "CFRunLoop", "CFString",
+] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = [
+    "std", "objc2", "libc", "CGBitmapContext", "CGColorSpace", "CGContext", "CGDirectDisplay", "CGEvent", "CGEventSource",
+    "CGEventTypes", "CGImage", "CGRemoteOperation", "CGSession", "CGWindow",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSError", "NSString"] }
+objc2-vision = { version = "0.3", default-features = false, features = [
+    "std", "objc2-core-foundation", "objc2-core-graphics", "VNObservation", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "VNTypes",
+] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff"] }
 resvg = { version = "0.51", default-features = false, features = ["text", "system-fonts", "raster-images"] }
 encoding_rs = "0.8"
