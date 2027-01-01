@@ -246,6 +246,32 @@ pub fn classify_app(app: &AppId, title: &str, marked_sensitive: &[AppId]) -> App
     }
 }
 
+/// Which of the installed apps a request to open one means: the one with exactly that name, else
+/// the only one whose name contains it. Otherwise the names that come close (none when nothing
+/// does), for the agent to choose from.
+///
+/// # Errors
+/// The candidates, when the request does not name exactly one app.
+pub fn pick_app(wanted: &str, names: &[String]) -> Result<usize, Vec<String>> {
+    let wanted = wanted.trim().to_lowercase();
+    if wanted.is_empty() {
+        return Err(Vec::new());
+    }
+    if let Some(exact) = names.iter().position(|name| name.to_lowercase() == wanted) {
+        return Ok(exact);
+    }
+    let close: Vec<usize> = names
+        .iter()
+        .enumerate()
+        .filter(|(_, name)| name.to_lowercase().contains(&wanted))
+        .map(|(index, _)| index)
+        .collect();
+    match close.as_slice() {
+        [one] => Ok(*one),
+        many => Err(many.iter().take(8).map(|i| names[*i].clone()).collect()),
+    }
+}
+
 /// The level an action needs. Reading a window needs [`Level::View`].
 #[must_use]
 pub fn needed_level(action: &Action) -> Level {
@@ -256,7 +282,12 @@ pub fn needed_level(action: &Action) -> Level {
         | Action::Expand(_)
         | Action::Scroll(_)
         | Action::Focus
-        | Action::ClickAt { .. } => Level::Click,
+        | Action::ClickAt { .. }
+        | Action::Click { .. }
+        | Action::Hover { .. }
+        | Action::Drag { .. }
+        | Action::ScrollAt { .. }
+        | Action::CloseWindow => Level::Click,
         Action::Key(chord) if is_navigation_key(chord) => Level::Click,
         Action::SetValue(_) | Action::TypeText(_) | Action::Key(_) => Level::Full,
     }
@@ -330,6 +361,22 @@ mod tests {
 
     fn class(id: &str, title: &str) -> AppClass {
         classify_app(&app(id), title, &[])
+    }
+
+    #[test]
+    fn an_app_is_picked_by_its_name_or_the_only_close_one() {
+        let names: Vec<String> = ["Adobe Photoshop 2025", "Photos", "Paint", "Paint 3D"]
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect();
+        assert_eq!(pick_app("photoshop", &names), Ok(0));
+        assert_eq!(pick_app(" Paint ", &names), Ok(2));
+        assert_eq!(
+            pick_app("photo", &names),
+            Err(vec![names[0].clone(), names[1].clone()])
+        );
+        assert_eq!(pick_app("gimp", &names), Err(Vec::new()));
+        assert_eq!(pick_app("", &names), Err(Vec::new()));
     }
 
     #[test]

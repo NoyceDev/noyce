@@ -27,6 +27,7 @@ use noyce_core::desktop::{
 };
 use noyce_core::desktop_eval::Arm;
 use noyce_core::question::{Choice, Question};
+use noyce_platform::desktop::apps::{InstalledApp, installed_apps, open_app};
 use noyce_platform::desktop::{
     CACHE_IDLE_SECS, DesktopBackend, DesktopSession, SCREENSHOT_MAX_EDGE, desktop_backend,
     desktop_session,
@@ -558,6 +559,144 @@ async fn windows(db: &Arc<Mutex<Database>>, backend: &Backend) -> Result<Value, 
         "notice": NOTICE,
         "desktop_content": { "windows": list },
     }))
+}
+
+/// How long a started app gets to show a window before the answer goes back without one.
+const OPEN_WAIT: Duration = Duration::from_secs(20);
+
+/// Which installed app a request names, or what to tell the agent instead. Noyce itself and the
+/// system's security windows are never started.
+fn app_to_open(wanted: &str, apps: &[InstalledApp]) -> Result<InstalledApp, String> {
+    let names: Vec<String> = apps.iter().map(|app| app.name.clone()).collect();
+    let app = match noyce_core::desktop::pick_app(wanted, &names) {
+        Ok(index) => apps[index].clone(),
+        Err(close) if close.is_empty() => {
+            return Err(format!(
+                "No installed app is called \"{wanted}\". Ask the person what it is called on this computer."
+            ));
+        }
+        Err(close) => {
+            return Err(format!(
+                "Several apps match \"{wanted}\": {}. Say which one with its whole name.",
+                close.join(", ")
+            ));
+        }
+    };
+    // The program behind it, where the system starts it by a path.
+    let program = app
+        .id
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or_default()
+        .to_owned();
+    let refused = [app.name.as_str(), program.as_str()].iter().any(|id| {
+        matches!(
+            classify_app(&AppId((*id).to_owned()), &app.name, &[]),
+            AppClass::Refused(_)
+        )
+    });
+    if refused {
+        return Err("Noyce does not open that app for an agent.".to_owned());
+    }
+    Ok(app)
+}
+
+/// Starts an app the person has installed, after they said yes, and answers with the windows
+/// that are open then.
+async fn open(
+    db: &Arc<Mutex<Database>>,
+    backend: &Backend,
+    chat: &str,
+    agent: &str,
+    request: &Value,
+) -> Result<Value, String> {
+    let wanted = request
+        .get("app")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .ok_or("open needs app: the name of the app to start.")?
+        .to_owned();
+    let apps = blocking(|| installed_apps().map_err(|e| exec::words(&e))).await?;
+    let app = app_to_open(&wanted, &apps)?;
+    let question = Question {
+        id: "open".to_owned(),
+        header: "Computer use".to_owned(),
+        text: format!("{agent} wants to open {}.", app.name),
+        options: vec![
+            Choice {
+                label: "Open".to_owned(),
+                description: "It asks again before it looks at the app or uses it.".to_owned(),
+            },
+            Choice {
+                label: "No".to_owned(),
+                description: String::new(),
+            },
+        ],
+        multi: false,
+        free_text: false,
+    };
+    let registry = crate::approvals::global();
+    let card = registry
+        .ask(agent, chat, TOOL, &[question], ASK_HOLD_SECS)
+        .map_err(|_| "Too many requests are waiting for the person in Noyce. Try again after they answer some.".to_owned())?;
+    let _withdraw = crate::approvals::CancelOnDrop(card.id.clone());
+    {
+        let (db, agent, chat) = (Arc::clone(db), agent.to_owned(), chat.to_owned());
+        tokio::spawn(async move {
+            crate::automation::notify_held_approval(&db, &agent, &chat).await;
+        });
+    }
+    match registry.wait(&card.id).await {
+        crate::approvals::Outcome::Allow | crate::approvals::Outcome::AllowForProviderSession => {}
+        crate::approvals::Outcome::Deny => return Err("The person said no.".to_owned()),
+        crate::approvals::Outcome::NoDecision => {
+            return Err("The person did not answer, so nothing was done. Ask them in the chat before trying again.".to_owned());
+        }
+    }
+    let said_open = registry
+        .answers(&card.id)
+        .unwrap_or_default()
+        .iter()
+        .any(|a| a.question_id == "open" && a.values.first().map(String::as_str) == Some("Open"));
+    if !said_open {
+        return Err("The person said no.".to_owned());
+    }
+    let name = app.name.clone();
+    let appeared = {
+        let backend = Arc::clone(backend);
+        blocking(move || {
+            let ids = |backend: &Backend| -> HashSet<u64> {
+                backend
+                    .windows()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|w| w.window.0)
+                    .collect()
+            };
+            let before = ids(&backend);
+            open_app(&app).map_err(|e| exec::words(&e))?;
+            let until = Instant::now() + OPEN_WAIT;
+            while Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(500));
+                if ids(&backend).difference(&before).next().is_some() {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
+        .await?
+    };
+    let mut reply = windows(db, backend).await?;
+    reply["action"] = json!("open");
+    reply["message"] = json!(if appeared {
+        format!("{name} was started. Its window is in the list.")
+    } else {
+        format!(
+            "{name} was started, but no new window came up yet. Some apps take a while: call windows again in a moment."
+        )
+    });
+    Ok(reply)
 }
 
 /// Reads the chat's window and answers with its controls, or with what changed.
@@ -1099,6 +1238,7 @@ async fn call(
     }
     let reply = match action {
         "windows" => windows(db, &backend).await,
+        "open" => open(db, &backend, &chat, &agent, request).await,
         "snapshot" => {
             let window = target_window(&backend, &chat, request).await?;
             let wanted = wanted_level(request, Level::View)?;

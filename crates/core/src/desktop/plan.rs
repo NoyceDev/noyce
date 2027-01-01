@@ -36,6 +36,16 @@ pub enum Op {
     Focus,
     /// Do nothing but wait for `expect`.
     WaitFor,
+    /// Click with the mouse; `value` names the button and held keys (`right`, `double`,
+    /// `middle`, `ctrl+left`, `shift+double`), a left click without one.
+    Click,
+    /// Move the pointer there without clicking.
+    Hover,
+    /// Press the left button on the target, move to `to` and let go; `value` may name keys
+    /// to hold (`shift`, `ctrl+alt`).
+    Drag,
+    /// Close the window, as its close button would.
+    CloseWindow,
 }
 
 impl Op {
@@ -52,6 +62,10 @@ impl Op {
             Self::Scroll => "scroll",
             Self::Focus => "focus",
             Self::WaitFor => "wait_for",
+            Self::Click => "click",
+            Self::Hover => "hover",
+            Self::Drag => "drag",
+            Self::CloseWindow => "close_window",
         }
     }
 }
@@ -71,6 +85,38 @@ pub enum Target {
     },
     /// A description that still holds in a later run.
     Selector(Selector),
+}
+
+/// A point inside the window, from its top left corner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Spot {
+    /// Pixels from the left edge.
+    pub x: i32,
+    /// Pixels from the top edge.
+    pub y: i32,
+}
+
+/// A mouse button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub enum MouseButton {
+    Left,
+    Right,
+    Middle,
+}
+
+/// The keys held while the mouse does something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Mods {
+    /// Control.
+    pub ctrl: bool,
+    /// Alt, or Option on a Mac.
+    pub alt: bool,
+    /// Shift.
+    pub shift: bool,
+    /// The Windows or Command key.
+    pub meta: bool,
 }
 
 /// What must be true after a step.
@@ -130,6 +176,9 @@ pub struct Step {
     /// The text, key, or direction.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
+    /// Where a drag ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<Spot>,
     /// What must be true afterwards.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expect: Option<Expect>,
@@ -212,7 +261,38 @@ pub enum Action {
     Focus,
     TypeText(String),
     Key(KeyChord),
-    ClickAt { x: i32, y: i32 },
+    ClickAt {
+        x: i32,
+        y: i32,
+    },
+    /// A click of any button, once or twice, with keys held.
+    Click {
+        x: i32,
+        y: i32,
+        button: MouseButton,
+        double: bool,
+        mods: Mods,
+    },
+    /// The pointer moved there, nothing pressed.
+    Hover {
+        x: i32,
+        y: i32,
+    },
+    /// The left button held from one point to another.
+    Drag {
+        x: i32,
+        y: i32,
+        to_x: i32,
+        to_y: i32,
+        mods: Mods,
+    },
+    /// The wheel turned with the pointer at a point.
+    ScrollAt {
+        x: i32,
+        y: i32,
+        dir: ScrollDir,
+    },
+    CloseWindow,
 }
 
 /// Why a batch or a step cannot run.
@@ -242,6 +322,14 @@ pub enum PlanError {
     /// A key that acts on the whole computer, not on the app.
     #[error("`{0}` acts on the whole computer, not on this app, so Noyce does not press it.")]
     SystemKey(String),
+    /// A drag without an end.
+    #[error("Step `drag` needs `to`: the point {{x, y}} in the window where the drag ends.")]
+    MissingTo,
+    /// Not a way to click.
+    #[error(
+        "`{0}` is not a click. Use left, right, middle or double, with ctrl, alt or shift in front when one is held: `ctrl+left`."
+    )]
+    BadClick(String),
     /// A point that is not in the window.
     #[error("That point is outside the window. Points count from the window's top left corner.")]
     OutsideWindow,
@@ -363,7 +451,15 @@ pub fn validate(steps: &[Step]) -> Result<(), PlanError> {
         let op = step.op;
         let needs_target = matches!(
             op,
-            Op::Invoke | Op::SetText | Op::Select | Op::Expand | Op::Scroll | Op::Focus
+            Op::Invoke
+                | Op::SetText
+                | Op::Select
+                | Op::Expand
+                | Op::Scroll
+                | Op::Focus
+                | Op::Click
+                | Op::Hover
+                | Op::Drag
         );
         if needs_target && step.target.is_none() {
             return Err(PlanError::MissingTarget(op));
@@ -384,9 +480,13 @@ pub fn validate(steps: &[Step]) -> Result<(), PlanError> {
         if op == Op::Type && step.value.as_ref().is_some_and(|v| v.contains('\t')) {
             return Err(PlanError::TabInText);
         }
+        if op == Op::Drag && step.to.is_none() {
+            return Err(PlanError::MissingTo);
+        }
         match op {
             Op::Key => drop(parse_key(step.value.as_deref().unwrap_or_default())?),
             Op::Scroll => drop(direction(step.value.as_deref())?),
+            Op::Click | Op::Drag => drop(parse_click(step.value.as_deref())?),
             _ => {}
         }
     }
@@ -434,6 +534,69 @@ pub fn target_words(target: &Target) -> String {
     }
 }
 
+/// Reads how to click: a button (`left`, `right`, `middle`, or `double` for two left clicks)
+/// with the keys held in front (`ctrl+right`). Nothing is one left click.
+pub fn parse_click(value: Option<&str>) -> Result<(MouseButton, bool, Mods), PlanError> {
+    let text = value.unwrap_or_default().trim().to_lowercase();
+    let (mut button, mut double, mut mods) = (MouseButton::Left, false, Mods::default());
+    for word in text.split('+').map(str::trim).filter(|w| !w.is_empty()) {
+        match word {
+            "ctrl" | "control" => mods.ctrl = true,
+            "alt" | "option" => mods.alt = true,
+            "shift" => mods.shift = true,
+            "cmd" | "command" | "meta" | "win" => mods.meta = true,
+            "left" | "click" => button = MouseButton::Left,
+            "right" => button = MouseButton::Right,
+            "middle" => button = MouseButton::Middle,
+            "double" => double = true,
+            _ => return Err(PlanError::BadClick(text.clone())),
+        }
+    }
+    Ok((button, double, mods))
+}
+
+/// The mouse actions of a click, hover or drag step at a screen point.
+fn pointer(step: &Step, window: &WindowInfo, x: i32, y: i32) -> Result<Vec<Action>, PlanError> {
+    let (button, double, mods) = parse_click(step.value.as_deref())?;
+    Ok(vec![match step.op {
+        Op::Hover => Action::Hover { x, y },
+        Op::Drag => {
+            let to = step.to.ok_or(PlanError::MissingTo)?;
+            if !(0..window.bounds.w).contains(&to.x) || !(0..window.bounds.h).contains(&to.y) {
+                return Err(PlanError::OutsideWindow);
+            }
+            Action::Drag {
+                x,
+                y,
+                to_x: window.bounds.x + to.x,
+                to_y: window.bounds.y + to.y,
+                mods,
+            }
+        }
+        _ => Action::Click {
+            x,
+            y,
+            button,
+            double,
+            mods,
+        },
+    }])
+}
+
+/// The middle of a control, for the mouse.
+fn middle(node: &DesktopNode) -> Result<(i32, i32), PlanError> {
+    node.bounds
+        .filter(|b| b.w > 0 && b.h > 0)
+        .map(|b| b.center())
+        .ok_or_else(|| {
+            PlanError::NoAction(format!(
+                "{} \"{}\" has no place on screen for the mouse.",
+                node.role.as_str(),
+                node.name
+            ))
+        })
+}
+
 fn click(node: &DesktopNode, what: &str) -> Result<Action, PlanError> {
     node.bounds
         .filter(|b| b.w > 0 && b.h > 0)
@@ -471,16 +634,21 @@ pub fn to_actions(
         if !(0..window.bounds.w).contains(x) || !(0..window.bounds.h).contains(y) {
             return Err(PlanError::OutsideWindow);
         }
-        let at = Action::ClickAt {
-            x: window.bounds.x + x,
-            y: window.bounds.y + y,
-        };
+        let (x, y) = (window.bounds.x + x, window.bounds.y + y);
+        let at = Action::ClickAt { x, y };
         return match op {
             Op::Invoke | Op::Select | Op::Focus => Ok(vec![at]),
             Op::Type => Ok(vec![at, Action::TypeText(value()?)]),
             Op::Key => Ok(vec![at, Action::Key(parse_key(&value()?)?)]),
             Op::WaitFor => Ok(Vec::new()),
-            Op::SetText | Op::Expand | Op::Scroll => Err(PlanError::NoAction(format!(
+            Op::Click | Op::Hover | Op::Drag => pointer(step, window, x, y),
+            Op::CloseWindow => Ok(vec![Action::CloseWindow]),
+            Op::Scroll => Ok(vec![Action::ScrollAt {
+                x,
+                y,
+                dir: direction(step.value.as_deref())?,
+            }]),
+            Op::SetText | Op::Expand => Err(PlanError::NoAction(format!(
                 "`{}` needs a control, not a point. Click the point, then use type.",
                 op.as_str()
             ))),
@@ -498,6 +666,11 @@ pub fn to_actions(
         }
     };
     Ok(match op {
+        Op::Click | Op::Hover | Op::Drag => {
+            let (x, y) = middle(needed()?)?;
+            pointer(step, window, x, y)?
+        }
+        Op::CloseWindow => vec![Action::CloseWindow],
         Op::Invoke => {
             let n = needed()?;
             vec![if has(n, ActionKind::Invoke) {
@@ -698,7 +871,7 @@ pub fn is_consequential(
     // A click on a point lands on whatever is there.
     let on_point = matches!(step.target, Some(Target::Point { .. })) && names(node);
     match step.op {
-        Op::Invoke | Op::Select => names(node),
+        Op::Invoke | Op::Select | Op::Click | Op::Drag => names(node),
         Op::Key => match step.value.as_deref().and_then(|v| parse_key(v).ok()) {
             // Sends the message in mail and chat apps, wherever the keyboard is.
             Some(k) if k.key == "enter" && (k.ctrl || k.meta) => true,
@@ -714,7 +887,7 @@ pub fn is_consequential(
             on_point || (enters && names(node.or(focused)))
         }
         Op::Focus => on_point,
-        Op::SetText | Op::Expand | Op::Scroll | Op::WaitFor => false,
+        Op::SetText | Op::Expand | Op::Scroll | Op::WaitFor | Op::Hover | Op::CloseWindow => false,
     }
 }
 
@@ -722,16 +895,27 @@ pub fn is_consequential(
 /// pays or the like: a control without a way of its own to take the keyboard or to be pressed.
 #[must_use]
 pub fn clicks_consequence(actions: &[Action], node: Option<&DesktopNode>) -> bool {
-    actions.iter().any(|a| matches!(a, Action::ClickAt { .. }))
-        && node.is_some_and(|n| names_consequence(&n.name))
+    actions.iter().any(|a| {
+        matches!(
+            a,
+            Action::ClickAt { .. } | Action::Click { .. } | Action::Drag { .. }
+        )
+    }) && node.is_some_and(|n| names_consequence(&n.name))
 }
 
 /// Whether every real click of these actions lands inside the window.
 #[must_use]
 pub fn clicks_inside(actions: &[Action], window: &WindowInfo) -> bool {
     let b = window.bounds;
+    let inside = |x: &i32, y: &i32| (b.x..b.x + b.w).contains(x) && (b.y..b.y + b.h).contains(y);
     actions.iter().all(|a| match a {
-        Action::ClickAt { x, y } => (b.x..b.x + b.w).contains(x) && (b.y..b.y + b.h).contains(y),
+        Action::ClickAt { x, y }
+        | Action::Click { x, y, .. }
+        | Action::Hover { x, y }
+        | Action::ScrollAt { x, y, .. } => inside(x, y),
+        Action::Drag {
+            x, y, to_x, to_y, ..
+        } => inside(x, y) && inside(to_x, to_y),
         _ => true,
     })
 }
@@ -763,6 +947,14 @@ pub fn status_text(step: &Step, node: Option<&DesktopNode>) -> String {
         Op::Scroll => on("Scrolling", "Scrolling"),
         Op::Focus => on("Going to", "Moving the focus"),
         Op::WaitFor => "Waiting for the app".to_string(),
+        Op::Click => match parse_click(step.value.as_deref()) {
+            Ok((MouseButton::Right, ..)) => on("Right-clicking", "Right-clicking"),
+            Ok((_, true, _)) => on("Double-clicking", "Double-clicking"),
+            _ => on("Clicking", "Clicking"),
+        },
+        Op::Hover => on("Pointing at", "Moving the pointer"),
+        Op::Drag => on("Dragging", "Dragging"),
+        Op::CloseWindow => "Closing the window".to_string(),
     }
 }
 
@@ -777,6 +969,7 @@ mod tests {
             op,
             target: target.map(|t| Target::Id(t.parse().unwrap())),
             value: value.map(str::to_string),
+            to: None,
             expect: None,
             consequential: false,
         }
@@ -810,6 +1003,109 @@ mod tests {
             h: 600,
         };
         (info, root)
+    }
+
+    #[test]
+    fn the_mouse_steps_become_mouse_actions() {
+        let (window, root) = fixture();
+        let b = window.bounds;
+        let at = |op, value: Option<&str>, to| Step {
+            op,
+            target: Some(Target::Point { x: 10, y: 20 }),
+            value: value.map(str::to_string),
+            to,
+            expect: None,
+            consequential: false,
+        };
+        let one = |step: &Step| to_actions(step, &window, None).map(|mut a| a.remove(0));
+        assert_eq!(
+            one(&at(Op::Click, Some("ctrl+right"), None)),
+            Ok(Action::Click {
+                x: b.x + 10,
+                y: b.y + 20,
+                button: MouseButton::Right,
+                double: false,
+                mods: Mods {
+                    ctrl: true,
+                    ..Mods::default()
+                },
+            })
+        );
+        assert!(matches!(
+            one(&at(Op::Click, Some("double"), None)),
+            Ok(Action::Click {
+                button: MouseButton::Left,
+                double: true,
+                ..
+            })
+        ));
+        assert_eq!(
+            one(&at(Op::Hover, None, None)),
+            Ok(Action::Hover {
+                x: b.x + 10,
+                y: b.y + 20
+            })
+        );
+        assert_eq!(
+            one(&at(Op::Drag, Some("shift"), Some(Spot { x: 30, y: 40 }))),
+            Ok(Action::Drag {
+                x: b.x + 10,
+                y: b.y + 20,
+                to_x: b.x + 30,
+                to_y: b.y + 40,
+                mods: Mods {
+                    shift: true,
+                    ..Mods::default()
+                },
+            })
+        );
+        assert_eq!(
+            one(&at(Op::Scroll, Some("down"), None)),
+            Ok(Action::ScrollAt {
+                x: b.x + 10,
+                y: b.y + 20,
+                dir: ScrollDir::Down
+            })
+        );
+        // A drag needs an end, and the end lies in the window.
+        assert_eq!(
+            validate(&[at(Op::Drag, None, None)]),
+            Err(PlanError::MissingTo)
+        );
+        assert_eq!(
+            one(&at(Op::Drag, None, Some(Spot { x: b.w, y: 0 }))),
+            Err(PlanError::OutsideWindow)
+        );
+        assert!(matches!(
+            validate(&[at(Op::Click, Some("triple"), None)]),
+            Err(PlanError::BadClick(_))
+        ));
+        // Every one of them stays inside the window, or is not sent.
+        let far = [Action::Drag {
+            x: b.x,
+            y: b.y,
+            to_x: b.x + b.w,
+            to_y: b.y,
+            mods: Mods::default(),
+        }];
+        assert!(!clicks_inside(&far, &window));
+        // A control is clicked in its middle.
+        let node = root.find(&|n| n.bounds.is_some() && n.id.is_some());
+        if let Some(node) = node {
+            let step = Step {
+                target: node.id.map(Target::Id),
+                ..at(Op::Click, Some("right"), None)
+            };
+            let (x, y) = node.bounds.map(|b| b.center()).unwrap();
+            assert!(matches!(
+                to_actions(&step, &window, Some(node)).map(|mut a| a.remove(0)),
+                Ok(Action::Click { x: cx, y: cy, .. }) if (cx, cy) == (x, y)
+            ));
+        }
+        assert_eq!(
+            to_actions(&at(Op::CloseWindow, None, None), &window, None),
+            Ok(vec![Action::CloseWindow])
+        );
     }
 
     #[test]
@@ -1132,6 +1428,7 @@ mod tests {
             op: Op::Invoke,
             target: Some(Target::Point { x, y }),
             value: None,
+            to: None,
             expect: None,
             consequential: false,
         };

@@ -193,6 +193,10 @@ pub fn routine_from(
                 Some(kept)
             }
         };
+        // A drag ends at a point, and a point does not hold in a later run.
+        if step.to.is_some() {
+            return Err(RoutineError::PointStep(number));
+        }
         out.push(RoutineStep {
             op: step.op,
             target: lasting(step.target.as_ref(), number)?,
@@ -249,6 +253,7 @@ pub fn bind(
                 op: step.op,
                 target: step.target.clone().map(Target::Selector),
                 value,
+                to: None,
                 expect,
                 consequential: step.consequential,
             })
@@ -276,6 +281,7 @@ mod tests {
                 op: Op::SetText,
                 target: Some(proxy.clone()),
                 value: Some("10.0.0.1".into()),
+                to: None,
                 expect: Some(Expect::ValueIs {
                     target: proxy,
                     value: "10.0.0.1".into(),
@@ -286,6 +292,7 @@ mod tests {
                 op: Op::Key,
                 target: None,
                 value: Some("tab".into()),
+                to: None,
                 expect: None,
                 consequential: false,
             },
@@ -293,6 +300,7 @@ mod tests {
                 op: Op::Invoke,
                 target: Some(sel(Role::Button, "Save")),
                 value: None,
+                to: None,
                 expect: Some(Expect::TitleContains {
                     text: "Saved".into(),
                 }),

@@ -393,15 +393,54 @@ impl Worker {
         let front = || act::bring_to_front(hwnd(window));
         // The second guard below the daemon's: nothing is ever typed into a secure field.
         let secure = || act::focus_is_password(&self.auto);
+        // The mouse acts on whatever is on top: it must be the app the person allowed.
+        let on_app = |x: i32, y: i32| {
+            if list::point_in_app(hwnd(window), x, y) {
+                Ok(())
+            } else {
+                Err(Error::DesktopCovered)
+            }
+        };
         match action {
             Action::ClickAt { x, y } => {
                 front()?;
-                // A click goes to whatever is on top: it must be the app the person allowed.
-                if !list::point_in_app(hwnd(window), *x, *y) {
-                    return Err(Error::DesktopCovered);
-                }
+                on_app(*x, *y)?;
                 act::click_at(*x, *y)
             }
+            Action::Click {
+                x,
+                y,
+                button,
+                double,
+                mods,
+            } => {
+                front()?;
+                on_app(*x, *y)?;
+                act::click(*x, *y, *button, *double, *mods)
+            }
+            Action::Hover { x, y } => {
+                front()?;
+                on_app(*x, *y)?;
+                act::hover(*x, *y)
+            }
+            Action::Drag {
+                x,
+                y,
+                to_x,
+                to_y,
+                mods,
+            } => {
+                front()?;
+                on_app(*x, *y)?;
+                on_app(*to_x, *to_y)?;
+                act::drag(*x, *y, *to_x, *to_y, *mods)
+            }
+            Action::ScrollAt { x, y, dir } => {
+                front()?;
+                on_app(*x, *y)?;
+                act::scroll_at(*x, *y, *dir)
+            }
+            Action::CloseWindow => act::close_window(hwnd(window)),
             Action::TypeText(text) => {
                 front()?;
                 if secure() {

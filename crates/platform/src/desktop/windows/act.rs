@@ -4,16 +4,16 @@
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use noyce_core::desktop::{Action, KeyChord, ScrollDir};
-use windows::Win32::Foundation::HWND;
+use noyce_core::desktop::{Action, KeyChord, Mods, MouseButton, ScrollDir};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId,
-    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE,
-    SetForegroundWindow, ShowWindow,
+    PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    SW_RESTORE, SetForegroundWindow, ShowWindow, WM_CLOSE,
 };
 use windows::core::{BSTR, Interface};
 
@@ -81,9 +81,14 @@ fn run_pattern(el: &IUIAutomationElement, action: &Action) -> Result<(), Error> 
                     .map_err(|e| os("Scroll", &e))
             }
             Action::Focus => el.SetFocus().map_err(|e| os("SetFocus", &e)),
-            Action::TypeText(_) | Action::Key(_) | Action::ClickAt { .. } => {
-                Err(Error::DesktopNoPattern)
-            }
+            Action::TypeText(_)
+            | Action::Key(_)
+            | Action::ClickAt { .. }
+            | Action::Click { .. }
+            | Action::Hover { .. }
+            | Action::Drag { .. }
+            | Action::ScrollAt { .. }
+            | Action::CloseWindow => Err(Error::DesktopNoPattern),
         }
     }
 }
@@ -374,8 +379,8 @@ pub(super) fn press_key(chord: &KeyChord) -> Result<(), Error> {
     send(&inputs)
 }
 
-/// Clicks the left button at a point given in screen pixels.
-pub(super) fn click_at(x: i32, y: i32) -> Result<(), Error> {
+/// One mouse event at a point given in screen pixels; `data` is the wheel's turn.
+fn mouse_at(x: i32, y: i32, flags: MOUSE_EVENT_FLAGS, data: i32) -> Result<INPUT, Error> {
     // SAFETY: plain calls.
     let (left, top, width, height) = unsafe {
         (
@@ -394,22 +399,130 @@ pub(super) fn click_at(x: i32, y: i32) -> Result<(), Error> {
     let scale = |v: i32, origin: i32, size: i32| {
         ((i64::from(v - origin) * 65_535) / i64::from(size - 1)).clamp(0, 65_535) as i32
     };
-    let mouse = |flags: MOUSE_EVENT_FLAGS| INPUT {
+    Ok(INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 {
             mi: MOUSEINPUT {
                 dx: scale(x, left, width),
                 dy: scale(y, top, height),
-                mouseData: 0,
+                mouseData: data as u32,
                 dwFlags: flags | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
                 time: 0,
                 dwExtraInfo: NOYCE_INPUT_MARK,
             },
         },
+    })
+}
+
+/// How long the app gets between two mouse events to take the first.
+const MOUSE_GAP: Duration = Duration::from_millis(20);
+
+/// Runs `work` with these keys held, and lets them go whatever it answers.
+fn holding(mods: Mods, work: impl FnOnce() -> Result<(), Error>) -> Result<(), Error> {
+    let keys: Vec<VIRTUAL_KEY> = [
+        (mods.ctrl, VK_CONTROL),
+        (mods.alt, VK_MENU),
+        (mods.shift, VK_SHIFT),
+        (mods.meta, VK_LWIN),
+    ]
+    .into_iter()
+    .filter_map(|(on, key)| on.then_some(key))
+    .collect();
+    let down: Vec<INPUT> = keys
+        .iter()
+        .map(|key| key_input(*key, 0, KEYBD_EVENT_FLAGS(0)))
+        .collect();
+    let up: Vec<INPUT> = keys
+        .iter()
+        .rev()
+        .map(|key| key_input(*key, 0, KEYEVENTF_KEYUP))
+        .collect();
+    send(&down)?;
+    if !down.is_empty() {
+        std::thread::sleep(MOUSE_GAP);
+    }
+    let done = work();
+    // A key left down would change everything the person does next.
+    let released = send(&up);
+    done.and(released)
+}
+
+/// Moves the pointer to a point given in screen pixels.
+pub(super) fn hover(x: i32, y: i32) -> Result<(), Error> {
+    send(&[mouse_at(x, y, MOUSEEVENTF_MOVE, 0)?])?;
+    std::thread::sleep(MOUSE_GAP);
+    Ok(())
+}
+
+/// Clicks the left button at a point given in screen pixels.
+pub(super) fn click_at(x: i32, y: i32) -> Result<(), Error> {
+    click(x, y, MouseButton::Left, false, Mods::default())
+}
+
+/// Clicks a button at a point, once or twice, with keys held.
+pub(super) fn click(
+    x: i32,
+    y: i32,
+    button: MouseButton,
+    double: bool,
+    mods: Mods,
+) -> Result<(), Error> {
+    let (down, up) = match button {
+        MouseButton::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+        MouseButton::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+        MouseButton::Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
     };
-    send(&[mouse(MOUSEEVENTF_MOVE)])?;
-    std::thread::sleep(Duration::from_millis(20));
-    send(&[mouse(MOUSEEVENTF_LEFTDOWN), mouse(MOUSEEVENTF_LEFTUP)])
+    hover(x, y)?;
+    holding(mods, || {
+        let pair = [mouse_at(x, y, down, 0)?, mouse_at(x, y, up, 0)?];
+        send(&pair)?;
+        if double {
+            // Well inside the time the system counts two clicks as one double click.
+            std::thread::sleep(MOUSE_GAP * 3);
+            send(&pair)?;
+        }
+        Ok(())
+    })
+}
+
+/// Holds the left button from one point to another, moving as a hand would: an app that
+/// draws or drags needs the way between, not a jump.
+pub(super) fn drag(x: i32, y: i32, to_x: i32, to_y: i32, mods: Mods) -> Result<(), Error> {
+    const MOVES: i32 = 16;
+    hover(x, y)?;
+    holding(mods, || {
+        send(&[mouse_at(x, y, MOUSEEVENTF_LEFTDOWN, 0)?])?;
+        let moved = (1..=MOVES).try_for_each(|step| {
+            std::thread::sleep(MOUSE_GAP);
+            let at = |from: i32, to: i32| from + (to - from) * step / MOVES;
+            send(&[mouse_at(at(x, to_x), at(y, to_y), MOUSEEVENTF_MOVE, 0)?])
+        });
+        std::thread::sleep(MOUSE_GAP * 2);
+        // The button comes up even when a move failed.
+        let released = send(&[mouse_at(to_x, to_y, MOUSEEVENTF_LEFTUP, 0)?]);
+        moved.and(released)
+    })
+}
+
+/// Turns the wheel three notches with the pointer at a point.
+pub(super) fn scroll_at(x: i32, y: i32, dir: ScrollDir) -> Result<(), Error> {
+    const NOTCHES: i32 = 3 * 120;
+    let (flags, turn) = match dir {
+        ScrollDir::Up => (MOUSEEVENTF_WHEEL, NOTCHES),
+        ScrollDir::Down => (MOUSEEVENTF_WHEEL, -NOTCHES),
+        ScrollDir::Left => (MOUSEEVENTF_HWHEEL, -NOTCHES),
+        ScrollDir::Right => (MOUSEEVENTF_HWHEEL, NOTCHES),
+    };
+    hover(x, y)?;
+    send(&[mouse_at(x, y, flags, turn)?])
+}
+
+/// Asks the window to close, as its close button would. The app may still ask about unsaved
+/// work.
+pub(super) fn close_window(hwnd: HWND) -> Result<(), Error> {
+    // SAFETY: a message to any handle value; a stale one is refused by the system.
+    unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) }
+        .map_err(|e| os("PostMessageW", &e))
 }
 
 #[cfg(test)]

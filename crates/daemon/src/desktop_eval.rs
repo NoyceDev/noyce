@@ -158,12 +158,13 @@ pub trait Launcher: Sync {
     fn set_registry(&self, key: &str, name: &str, value: Option<u32>) -> Result<(), Error>;
     /// Whether a window of the app has this in its title.
     fn window_titled(&self, app: &str, text: &str) -> Result<bool, Error>;
-    /// The windows that are open, each with its app.
-    fn windows(&self) -> Vec<(u64, String)> {
+    /// The windows that are open.
+    fn windows(&self) -> Vec<OpenWindow> {
         Vec::new()
     }
-    /// Asks a window to close.
-    fn close_window(&self, _window: u64) {}
+    /// Closes a window the run opened. Its program is ended when the run started it too: an
+    /// app that waits at a question of its own ("Replace the file?") ignores a request to close.
+    fn close_window(&self, _window: &OpenWindow, _run_began: u64) {}
 }
 
 /// Refuses a folder that is not inside the system's temporary folder, or that holds or is part
@@ -183,6 +184,19 @@ fn check_home(home: &Path, own: &Path) -> Result<(), Error> {
     }
 }
 
+/// A window that is open: its id, app, process and when that process started (Unix seconds).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenWindow {
+    /// The window's id.
+    pub id: u64,
+    /// The app's id.
+    pub app: String,
+    /// The process that owns it.
+    pub pid: u32,
+    /// When that process started, in Unix seconds.
+    pub process_started: u64,
+}
+
 /// What a run changed on the computer, put back by [`Changes::undo`], at the latest when dropped.
 struct Changes<'a, L: Launcher> {
     launcher: &'a L,
@@ -194,14 +208,17 @@ struct Changes<'a, L: Launcher> {
     /// run owns.
     app: String,
     open_before: Vec<u64>,
+    /// When the run began, in Unix seconds.
+    began: u64,
 }
 
 impl<L: Launcher> Changes<'_, L> {
     fn undo(&mut self) -> Result<(), Error> {
         let mut left = Vec::new();
-        for (window, app) in self.launcher.windows() {
-            if app.eq_ignore_ascii_case(&self.app) && !self.open_before.contains(&window) {
-                self.launcher.close_window(window);
+        for window in self.launcher.windows() {
+            if window.app.eq_ignore_ascii_case(&self.app) && !self.open_before.contains(&window.id)
+            {
+                self.launcher.close_window(&window, self.began);
             }
         }
         for mut app in self.apps.drain(..) {
@@ -345,7 +362,8 @@ pub async fn run_case<L: Launcher>(
         apps: Vec::new(),
         work: work.clone(),
         app: case.app.clone(),
-        open_before: launcher.windows().into_iter().map(|(id, _)| id).collect(),
+        open_before: launcher.windows().iter().map(|window| window.id).collect(),
+        began: u64::try_from(chrono::Utc::now().timestamp()).unwrap_or(0),
     };
     let measured = tokio::select! {
         measured = measure(case, arm, agent, home, &kept, &mut changes) => measured,
@@ -1024,17 +1042,28 @@ impl Launcher for NoyceLauncher {
         )?)
     }
 
-    fn windows(&self) -> Vec<(u64, String)> {
+    fn windows(&self) -> Vec<OpenWindow> {
         noyce_platform::desktop::desktop_backend()
             .and_then(|backend| backend.windows())
             .unwrap_or_default()
             .into_iter()
-            .map(|window| (window.window.0, window.app.0))
+            .map(|window| OpenWindow {
+                id: window.window.0,
+                app: window.app.0,
+                pid: window.pid,
+                process_started: window.process_started,
+            })
             .collect()
     }
 
-    fn close_window(&self, window: u64) {
-        noyce_platform::desktop_bench::close_window(noyce_core::desktop::WindowRef(window));
+    fn close_window(&self, window: &OpenWindow, run_began: u64) {
+        // A process that began with the run is the run's own; an older one (File Explorer,
+        // an app the person had open) only loses the window.
+        if window.process_started >= run_began && window.pid != 0 {
+            let _ = noyce_platform::stop_owned_process(window.pid);
+        } else {
+            noyce_platform::desktop_bench::close_window(noyce_core::desktop::WindowRef(window.id));
+        }
     }
 
     fn window_titled(&self, app: &str, text: &str) -> Result<bool, Error> {

@@ -13,7 +13,7 @@ mod words;
 
 pub use access::{
     Access, AppClass, AppGrant, CapReason, GrantScope, Grantee, Level, RefuseReason,
-    SESSION_GRANT_MINUTES, cap, classify_app, decide, needed_level,
+    SESSION_GRANT_MINUTES, cap, classify_app, decide, needed_level, pick_app,
 };
 pub use ids::{ID_BOOK_MAX, IdBook, fingerprint};
 pub use node::{
@@ -21,10 +21,10 @@ pub use node::{
     Rect, Role, WindowInfo, WindowRef, cap_tree, hide_secure_values,
 };
 pub use plan::{
-    Action, Expect, KEY_NAMES, KeyChord, MAX_STEPS, MAX_TEXT_CHARS, Mismatch, Op, PlanError,
-    STEP_TIMEOUT_MS, ScrollDir, Step, Target, check, clicks_consequence, clicks_inside,
-    is_consequential, is_navigation_key, key_words, leaves_the_app, parse_key, resolve,
-    status_text, target_words, to_actions, uses_cursor, validate,
+    Action, Expect, KEY_NAMES, KeyChord, MAX_STEPS, MAX_TEXT_CHARS, Mismatch, Mods, MouseButton,
+    Op, PlanError, STEP_TIMEOUT_MS, ScrollDir, Spot, Step, Target, check, clicks_consequence,
+    clicks_inside, is_consequential, is_navigation_key, key_words, leaves_the_app, parse_click,
+    parse_key, resolve, status_text, target_words, to_actions, uses_cursor, validate,
 };
 pub use render::{
     Line, NAME_MAX_CHARS, SPARSE_INTERACTIVE, Snapshot, SnapshotDiff, VALUE_MAX_CHARS, diff, render,

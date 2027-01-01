@@ -9,6 +9,7 @@ use noyce_core::desktop::{Action, DesktopTree, Rect, WindowInfo, WindowRef};
 
 use crate::Error;
 
+pub mod apps;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]

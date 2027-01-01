@@ -658,6 +658,7 @@ pub(super) mod tests {
             op,
             target,
             value: value.map(str::to_owned),
+            to: None,
             expect: None,
             consequential: false,
         }
