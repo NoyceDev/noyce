@@ -8,7 +8,7 @@
 /* ---------- opening: big words, and the laptop running off the page ---------- */
 .nl-hero { --tilt: -5deg; --edge: max(var(--pm-gutter), (100vw - 1200px) / 2); position: relative; display: grid; grid-template-rows: auto 1fr; height: 100svh; min-height: 640px; max-height: 1060px; padding: clamp(92px, 13.5svh, 146px) var(--edge) 0; overflow: clip; }
 .nl-hero::after { content: ""; position: absolute; z-index: 3; inset: auto 0 0; height: 120px; background: linear-gradient(transparent, var(--pm-bg)); pointer-events: none; }
-.nl h1 { position: relative; z-index: 1; pointer-events: none; font-size: clamp(46px, min(7.5vw, 13.4svh), 112px); line-height: .95; letter-spacing: -.052em; text-wrap: initial; }
+.nl h1 { position: relative; z-index: 1; pointer-events: none; font-size: clamp(46px, min(6.3vw, 13.4svh), 96px); line-height: .95; letter-spacing: -.052em; text-wrap: initial; }
 .nl h1 span { display: block; white-space: nowrap; }
 .nl-hero-copy { position: relative; z-index: 4; width: 372px; margin-top: clamp(20px, 3.6svh, 40px); }
 .nl-hero-copy > p:not(.nl-fine) { font-size: clamp(16px, 1.3vw, 18.5px); line-height: 1.5; color: var(--pm-text-2); text-wrap: pretty; }
@@ -135,6 +135,7 @@
 @media (max-width: 960px) {
   .nl-hero { height: auto; max-height: none; padding-top: 104px; }
   .nl h1 { font-size: clamp(44px, 12.5vw, 104px); }
+  .nl h1 span { white-space: normal; }
   .nl-hero-copy { width: auto; max-width: 480px; }
   .nl-switch { height: 560px; margin-top: 200px; }
   .nl-tilt { position: relative; left: auto; top: auto; width: 100%; max-width: 620px; margin-inline: auto; }

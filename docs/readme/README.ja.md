@@ -1,8 +1,8 @@
-<!-- README.md を 2026-12-31 (v2.7.0) に翻訳しました。正式な内容は英語版 README です。 -->
+<!-- README.md を 2027-01-01 (v2.7.0) に翻訳しました。正式な内容は英語版 README です。 -->
 
 <h1 align="center"><img src="media/logo.svg" alt="Noyce logo" width="56" align="absmiddle"> Noyce</h1>
 
-<p align="center"><a href="https://noyce.dev/jake"><picture><source srcset="media/hero.webp" type="image/webp"><img src="media/hero.poster.jpg" alt="外に出よう。コードは Jake に任せて。スマートフォンで Jake に決済のバグ修正を頼むと、Jake が Codex に作業させ、できたと知らせ、本人が Send を押す" width="960"></picture></a></p>
+<p align="center"><a href="https://noyce.dev"><picture><source srcset="media/hero.webp" type="image/webp"><img src="media/hero.poster.jpg" alt="1 つのエージェントが上限に達したら、次のエージェントが続けます。Noyce で Claude Code の残りが少ないという通知に Switch to Codex が表示され、1 回押すと同じチャットが Codex で続く" width="960"></picture></a></p>
 
 <p align="center"><b><a href="https://github.com/NoyceDev/noyce/releases/latest">ダウンロード</a></b> &middot; <b><a href="https://noyce.dev/demo">デモを試す</a></b> &middot; <a href="https://noyce.dev">ウェブサイト</a> &middot; <a href="https://noyce.dev/docs">ドキュメント</a> &middot; <a href="https://noyce.dev/changelog">変更履歴</a> &middot; <a href="https://discord.gg/PbGx9hz766">Discord</a></p>
 
@@ -17,7 +17,25 @@
 
 <p align="center"><sub><a href="https://github.com/NoyceDev/noyce/blob/main/README.md">English</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.zh-CN.md">简体中文</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.ja.md">日本語</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.es.md">Español</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.pt-BR.md">Português (Brasil)</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.ko.md">한국어</a></sub></p>
 
-Noyce, the open-source Agentic Development Environment(オープンソースのエージェント開発環境)は、すでに使っているコーディングエージェントを動かす無料のデスクトップアプリです。対応するのは Claude Code、Codex、Antigravity、OpenCode と、その他の CLI エージェントです。さらに、メッセージで頼める相棒 Jake が付いていて、あなたの代わりにエージェントを動かします。
+Noyce, the open-source Agentic Development Environment(オープンソースのエージェント開発環境)は、すでに使っているコーディングエージェントを動かす無料のデスクトップアプリです。対応するのは Claude Code、Codex、Antigravity、OpenCode と、その他の CLI エージェントです。
+
+## 1 つのエージェントが上限に達しても、別のエージェントが続けます
+
+Noyce はエージェントの上限を見守ります。Claude Code の残りが少なくなったら、1 回押すだけでチャットが Codex に移ります。残っていること、決まったこと、変更されたファイルも一緒です。コピーも説明のやり直しも要りません。
+
+<p align="center"><img src="media/handoff.png" alt="同じチャットが Codex に移ったところ。タスク、変更された 2 つのファイル、残っている作業を引き継ぎ、足りないテストを書いている" width="960"></p>
+
+## エージェントを並べて動かす
+
+エージェントごとに専用の Git worktree(専用のブランチにあるコードのコピー)を用意すれば、同じファイルを編集し合うことはありません。
+
+<p align="center"><img src="media/side-by-side.png" alt="Noyce で 3 つのチャットが並んでいる。Claude Code は決済フロー、Codex は不安定なテスト、Antigravity はデプロイのパイプラインを担当" width="960"></p>
+
+## チャットの隣で差分をレビュー
+
+コメント付きの差分、Git、プルリクエストがチャットの隣にあります。行にコメントして、エージェントに送れます。
+
+<p align="center"><picture><source srcset="media/diff.webp" type="image/webp"><img src="media/diff.poster.jpg" alt="Noyce で変更されたファイル。16 行目にコメントを付けて、エージェントに送る" width="960"></picture></p>
 
 ## Jake の紹介
 
@@ -36,15 +54,9 @@ Noyce, the open-source Agentic Development Environment(オープンソースの�
 
 Jake は、プッシュ、マージ、削除、コメント、送信の前に必ず確認し、あなたは外に出る内容をそのまま読めます。アクションの種類ごとに、1 つずつ任せることもできます。メールは必ず確認します。
 
-## 1 つのエージェントが上限に達しても、別のエージェントが続けます
-
-Noyce はエージェントの上限を見守ります。Claude Code の残りが少なくなったら、1 回押すだけでチャットが Codex に移ります。残っていること、決まったこと、変更されたファイルも一緒です。コピーも説明のやり直しも要りません。
-
 ## すべてのエージェントを、すべてのコンピューターで
 
-- **並べて動かせます。** 各エージェントは専用のコードのコピーで作業するので、互いにぶつかりません。
 - **コンピューターがある場所ならどこでも。** このコンピューター、WSL、SSH で接続できるマシンで動きます。
-- **レビューは 1 か所で。** コメント付きの差分、Git、プルリクエストがチャットの隣にあります。
 - **スマートフォンから。** エンドツーエンド暗号化された接続で、様子を見て、答えて、承認できます。
 
 [Noyce でできることの一覧](../FEATURES.md)(英語)には、それぞれのクリップがあります。

@@ -1,6 +1,6 @@
 <h1 align="center"><img src="docs/readme/media/logo.svg" alt="Noyce logo" width="56" align="absmiddle"> Noyce</h1>
 
-<p align="center"><a href="https://noyce.dev/jake"><picture><source srcset="docs/readme/media/hero.webp" type="image/webp"><img src="docs/readme/media/hero.poster.jpg" alt="Touch grass. Jake has got the code. On a phone, someone texts Jake to fix the checkout bug; he puts Codex on it, says it is ready, and the person presses Send" width="960"></picture></a></p>
+<p align="center"><a href="https://noyce.dev"><picture><source srcset="docs/readme/media/hero.webp" type="image/webp"><img src="docs/readme/media/hero.poster.jpg" alt="One agent hits its limit. The next carries on. In Noyce, a notice says Claude Code may run out and offers Switch to Codex; after one press the same chat goes on with Codex" width="960"></picture></a></p>
 
 <p align="center"><b><a href="https://github.com/NoyceDev/noyce/releases/latest">Download</a></b> &middot; <b><a href="https://noyce.dev/demo">Try the demo</a></b> &middot; <a href="https://noyce.dev">Website</a> &middot; <a href="https://noyce.dev/docs">Docs</a> &middot; <a href="https://noyce.dev/changelog">Changelog</a> &middot; <a href="https://discord.gg/PbGx9hz766">Discord</a></p>
 
@@ -15,7 +15,25 @@
 
 <p align="center"><sub><a href="https://github.com/NoyceDev/noyce/blob/main/README.md">English</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.zh-CN.md">简体中文</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.ja.md">日本語</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.es.md">Español</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.pt-BR.md">Português (Brasil)</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.ko.md">한국어</a></sub></p>
 
-Noyce, the open-source Agentic Development Environment, is a free desktop app that runs the coding agents you already use: Claude Code, Codex, Antigravity, OpenCode and any other CLI agent. And it comes with Jake, a sidekick you text, who runs them for you.
+Noyce, the open-source Agentic Development Environment, is a free desktop app that runs the coding agents you already use: Claude Code, Codex, Antigravity, OpenCode and any other CLI agent.
+
+## When one agent runs out, another carries on
+
+Noyce watches the limits of your agents. When Claude Code is about to run out, one press moves the chat to Codex, with what is still open, what was decided and which files changed. No copying, no explaining it again.
+
+<p align="center"><img src="docs/readme/media/handoff.png" alt="The same chat, now with Codex: it picked up the task, the two changed files and what is left, and is writing the missing test" width="960"></p>
+
+## Your agents, side by side
+
+Give each agent its own Git worktree, a copy of the code on its own branch, so they do not edit the same files.
+
+<p align="center"><img src="docs/readme/media/side-by-side.png" alt="Three chats side by side in Noyce: Claude Code on the checkout flow, Codex on a flaky test and Antigravity on the deploy pipeline" width="960"></p>
+
+## Review the diff next to the chat
+
+Diffs with comments, Git and pull requests sit next to the chat. Comment on a line and send it to the agent.
+
+<p align="center"><picture><source srcset="docs/readme/media/diff.webp" type="image/webp"><img src="docs/readme/media/diff.poster.jpg" alt="A changed file in Noyce: a comment is added to line 16 and sent to the agent" width="960"></picture></p>
 
 ## Meet Jake
 
@@ -34,15 +52,9 @@ Text Jake like you would text a friend, from your computer or your phone. He pic
 
 Jake asks before he pushes, merges, deletes, comments or sends, and you read exactly what goes out. You can trust him with single kinds of action, one at a time. Mail always asks.
 
-## When one agent runs out, another carries on
-
-Noyce watches the limits of your agents. When Claude Code is about to run out, one press moves the chat to Codex, with what is still open, what was decided and which files changed. No copying, no explaining it again.
-
 ## All your agents, all your computers
 
-- **Side by side.** Each agent works in its own copy of the code, so they never step on each other.
 - **Anywhere you have a computer.** This one, WSL, or any machine you reach over SSH.
-- **One place to review.** Diffs with comments, Git and pull requests sit next to the chat.
 - **From your phone.** Follow along, answer and approve over an end-to-end encrypted connection.
 
 [See everything Noyce does](docs/FEATURES.md), with a clip for each part.

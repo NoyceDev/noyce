@@ -1,8 +1,8 @@
-<!-- Traduzido de README.md em 2026-12-31 (v2.7.0). A fonte de referência é o README em inglês. -->
+<!-- Traduzido de README.md em 2027-01-01 (v2.7.0). A fonte de referência é o README em inglês. -->
 
 <h1 align="center"><img src="media/logo.svg" alt="Noyce logo" width="56" align="absmiddle"> Noyce</h1>
 
-<p align="center"><a href="https://noyce.dev/jake"><picture><source srcset="media/hero.webp" type="image/webp"><img src="media/hero.poster.jpg" alt="Vá tomar um ar. O Jake cuida do código. No celular, alguém escreve ao Jake para corrigir o erro do pagamento; ele põe o Codex para trabalhar, avisa que está pronto e a pessoa toca em Send" width="960"></picture></a></p>
+<p align="center"><a href="https://noyce.dev"><picture><source srcset="media/hero.webp" type="image/webp"><img src="media/hero.poster.jpg" alt="Um agente chega ao limite. O próximo continua. No Noyce, um aviso diz que o Claude Code está perto do fim e oferece Switch to Codex; com um toque, o mesmo chat segue com o Codex" width="960"></picture></a></p>
 
 <p align="center"><b><a href="https://github.com/NoyceDev/noyce/releases/latest">Baixar</a></b> &middot; <b><a href="https://noyce.dev/demo">Teste a demo</a></b> &middot; <a href="https://noyce.dev">Site</a> &middot; <a href="https://noyce.dev/docs">Documentação</a> &middot; <a href="https://noyce.dev/changelog">Registro de mudanças</a> &middot; <a href="https://discord.gg/PbGx9hz766">Discord</a></p>
 
@@ -17,7 +17,25 @@
 
 <p align="center"><sub><a href="https://github.com/NoyceDev/noyce/blob/main/README.md">English</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.zh-CN.md">简体中文</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.ja.md">日本語</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.es.md">Español</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.pt-BR.md">Português (Brasil)</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.ko.md">한국어</a></sub></p>
 
-Noyce, the open-source Agentic Development Environment (ambiente de desenvolvimento com agentes de código aberto), é um app de desktop gratuito que executa os agentes de programação que você já usa: Claude Code, Codex, Antigravity, OpenCode e qualquer outro agente de linha de comando. E vem com o Jake, um parceiro para quem você escreve e que cuida deles por você.
+Noyce, the open-source Agentic Development Environment (ambiente de desenvolvimento com agentes de código aberto), é um app de desktop gratuito que executa os agentes de programação que você já usa: Claude Code, Codex, Antigravity, OpenCode e qualquer outro agente de linha de comando.
+
+## Quando um agente chega ao limite, outro continua
+
+O Noyce acompanha os limites dos seus agentes. Quando o Claude Code está perto do fim, um toque passa o chat para o Codex, com o que ainda está em aberto, o que foi decidido e quais arquivos mudaram. Sem copiar nada e sem explicar de novo.
+
+<p align="center"><img src="media/handoff.png" alt="O mesmo chat, agora com o Codex: ele recebeu a tarefa, os dois arquivos alterados e o que falta, e está escrevendo o teste pendente" width="960"></p>
+
+## Seus agentes, lado a lado
+
+Dê a cada agente seu próprio worktree do Git, uma cópia do código em seu próprio branch, para que não editem os mesmos arquivos.
+
+<p align="center"><img src="media/side-by-side.png" alt="Três chats lado a lado no Noyce: Claude Code no fluxo de pagamento, Codex em um teste instável e Antigravity no pipeline de deploy" width="960"></p>
+
+## Revise o diff ao lado do chat
+
+Diffs com comentários, Git e pull requests ficam ao lado do chat. Comente uma linha e envie ao agente.
+
+<p align="center"><picture><source srcset="media/diff.webp" type="image/webp"><img src="media/diff.poster.jpg" alt="Um arquivo alterado no Noyce: um comentário é adicionado à linha 16 e enviado ao agente" width="960"></picture></p>
 
 ## Conheça o Jake
 
@@ -36,15 +54,9 @@ Escreva ao Jake como escreveria a um amigo, do computador ou do celular. Ele ass
 
 O Jake pergunta antes de fazer push, merge, apagar, comentar ou enviar, e você lê exatamente o que vai sair. Você pode confiar a ele tipos específicos de ação, um de cada vez. E-mail sempre pergunta.
 
-## Quando um agente chega ao limite, outro continua
-
-O Noyce acompanha os limites dos seus agentes. Quando o Claude Code está perto do fim, um toque passa o chat para o Codex, com o que ainda está em aberto, o que foi decidido e quais arquivos mudaram. Sem copiar nada e sem explicar de novo.
-
 ## Todos os seus agentes, todos os seus computadores
 
-- **Lado a lado.** Cada agente trabalha na sua própria cópia do código, então um nunca atrapalha o outro.
 - **Onde você tiver um computador.** Este, o WSL ou qualquer máquina que você acesse por SSH.
-- **Um só lugar para revisar.** Diffs com comentários, Git e pull requests ficam ao lado do chat.
 - **Pelo celular.** Acompanhe, responda e aprove por uma conexão criptografada de ponta a ponta.
 
 [Tudo o que o Noyce faz](../FEATURES.md) (em inglês), com um clipe de cada parte.

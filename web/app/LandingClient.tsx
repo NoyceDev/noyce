@@ -77,7 +77,7 @@ export default function LandingPage() {
 
     <div id="content">
       <section className="nl-hero" aria-labelledby="hero-title">
-        <h1 id="hero-title">You pay for all&nbsp;of&nbsp;them. <span>Use all of them.</span></h1>
+        <h1 id="hero-title">One agent hits its&nbsp;limit. <span>The next carries&nbsp;on.</span></h1>
         <div className="nl-hero-copy">
           <p>Claude Code, Codex, Antigravity and more in one app. When one runs out, switch to the next. When you leave your desk, carry on from your phone.</p>
           <div className="nl-ctas">
