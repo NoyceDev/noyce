@@ -732,6 +732,11 @@ impl NoyceChat {
             toggles.agent_desktop_control_enabled = true;
             db.set_feature_toggles(&toggles)?;
         }
+        // Antigravity in a terminal takes its tools from its own settings, which name the
+        // installed Noyce and which this run must not touch; through its protocol it gets the
+        // tools of the Noyce that starts it.
+        noyce_pty::protocol_host::set_protocol_approvals_in(&home, "antigravity", true)
+            .map_err(|error| Error::Agent(error.to_string()))?;
         let info = home.join("daemon.json");
         let _ = std::fs::remove_file(&info);
         let port = std::net::TcpListener::bind(("127.0.0.1", 0))?
@@ -880,6 +885,14 @@ fn answers(card: &Value) -> Value {
     json!({ "answers": answers })
 }
 
+/// Whether a waiting approval is an agent asking to call the desktop tool, and nothing else.
+fn own_tool_call(card: &Value) -> bool {
+    card["questions"].is_null()
+        && card["summary"]
+            .as_str()
+            .is_some_and(|summary| summary.split_whitespace().last() == Some(TOOL))
+}
+
 /// The value 95 of 100 readings do not go over.
 fn p95(readings: &[f32]) -> Option<f32> {
     let mut sorted = readings.to_vec();
@@ -901,10 +914,23 @@ impl Chat for NoyceChat {
         for card in waiting["items"].as_array().into_iter().flatten() {
             // Any other card, such as one for a command, is not the runner's to allow.
             working = true;
+            let id = card["id"].as_str().unwrap_or_default();
+            // An agent that asks before it calls a tool server: a call of the desktop tool is
+            // the run itself. The tool then asks in its own cards, answered below.
+            if own_tool_call(card) {
+                let path = format!("/api/v1/approvals/{id}/decision");
+                let allow = json!({ "decision": "allow" });
+                if ask(&self.endpoint, "POST", path, Some(allow))
+                    .await
+                    .is_some()
+                {
+                    answered += 1;
+                }
+                continue;
+            }
             if card["tool"] != TOOL {
                 continue;
             }
-            let id = card["id"].as_str().unwrap_or_default();
             let path = format!("/api/v1/approvals/{id}/answer");
             if ask(&self.endpoint, "POST", path, Some(answers(card)))
                 .await

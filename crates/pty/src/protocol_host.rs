@@ -83,6 +83,17 @@ pub fn set_protocol_approvals(agent: &str, on: bool) -> Result<(), Error> {
     Ok(())
 }
 
+/// Records the per-agent `protocol_approvals` opt-in of the Noyce whose folder is `home`, for a
+/// Noyce that is started with a folder of its own.
+///
+/// # Errors
+/// Returns [`Error::UnsupportedAgent`] for an agent without protocol mode, or an I/O error.
+pub fn set_protocol_approvals_in(home: &Path, agent: &str, on: bool) -> Result<(), Error> {
+    let key = setting_key(agent).ok_or_else(|| Error::UnsupportedAgent(agent.to_owned()))?;
+    set_in(&home.join(SETTINGS_FILE), key, on)?;
+    Ok(())
+}
+
 /// Which protocol a host speaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
