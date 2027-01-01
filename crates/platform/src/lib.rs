@@ -4,6 +4,7 @@
 pub mod app_update;
 pub mod containers;
 pub mod desktop;
+pub mod desktop_bench;
 pub mod editor;
 pub mod executables;
 pub mod home_migration;

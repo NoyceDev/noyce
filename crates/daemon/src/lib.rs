@@ -44,6 +44,7 @@ mod credential_sync;
 /// This machine's sign-in sync code for `noyce sign-in-code` (see `credential_sync`).
 pub use credential_sync::own_code_text as sign_in_sync_code;
 mod desktop;
+pub mod desktop_eval;
 mod device;
 
 /// Stops live device streams and their `adb` children; call before the daemon exits.

@@ -574,7 +574,7 @@ async fn run() -> Result<()> {
             no_approvals,
             mcp,
         } => cmd_integrate(&agent, remove, !no_approvals, mcp),
-        Commands::Evals { action } => evals::run(action),
+        Commands::Evals { action } => Box::pin(evals::run(action)).await,
         Commands::Hook { launch } => cmd_hook(launch),
         Commands::Limits {
             action,
