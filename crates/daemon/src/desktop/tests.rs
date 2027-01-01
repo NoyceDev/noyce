@@ -705,6 +705,7 @@ async fn a_phone_may_stop_and_take_away_but_not_give() {
         "desktop_sensitive_set",
         "desktop_pointer_set",
         "desktop_overlay",
+        "desktop_bench_stats",
         "desktop_routine_delete",
     ] {
         let reply = remote_command(&bench.db, &json!({ "type": kind, "app": "x" }), true).await;
@@ -783,4 +784,105 @@ async fn bad_calls_say_what_is_wrong() {
         let message = reply["message"].as_str().expect("message");
         assert!(message.contains(needle), "{body}: {message}");
     }
+}
+
+#[tokio::test]
+async fn arm_restrictions() {
+    let bench = bench().await;
+    // The app is allowed once, so that no call below waits for a card.
+    bench
+        .call_answering(act(tick()), &[("app", "Always")], Decider::Console)
+        .await;
+    bench.call(json!({ "action": "stop" })).await;
+    let ask = async |arm: Arm, body: Value| {
+        let backend: Backend = bench.fake.clone();
+        let request = bench.request(CHAT, body);
+        call(&bench.db, &request, Some(backend), Some(arm)).await
+    };
+    let point = json!({ "x": 5, "y": 5 });
+    let box_ = json!({ "role": "checkbox", "name": "Use a proxy" });
+    let one = act(json!([{ "op": "invoke", "target": box_ }]));
+    let two = act(json!([{ "op": "key", "value": "tab" }, { "op": "key", "value": "tab" }]));
+    let snapshot = snapshot_of("w7");
+
+    for (body, needle) in [
+        (&snapshot, "Only screenshots"),
+        (&two, "one step per call"),
+        (&one, "a point {x, y}"),
+        (
+            &act(json!([{ "op": "type", "target": box_, "value": "a" }])),
+            "a point {x, y}",
+        ),
+        (&act(json!([{ "op": "wait_for" }])), "a point {x, y}"),
+    ] {
+        let refused = ask(Arm::ScreenshotOnly, body.clone()).await;
+        let words = refused.expect_err("refused");
+        assert!(words.contains(needle), "{body}: {words}");
+    }
+    for step in [
+        json!({ "op": "key", "value": "tab" }),
+        json!({ "op": "type", "value": "a" }),
+        json!({ "op": "type", "target": point, "value": "a" }),
+        json!({ "op": "invoke", "target": point }),
+    ] {
+        let allowed = bench::allows(Arm::ScreenshotOnly, "act", &json!([step]));
+        assert_eq!(allowed, Ok(()), "{step}");
+    }
+    let clicked = ask(
+        Arm::ScreenshotOnly,
+        act(json!([{ "op": "invoke", "target": point }])),
+    )
+    .await
+    .expect("a click on a point runs");
+    let said = clicked.to_string();
+    assert!(
+        !said.contains("checkbox"),
+        "no controls with pictures: {said}"
+    );
+
+    assert!(ask(Arm::TreeSingle, snapshot.clone()).await.is_ok());
+    assert!(ask(Arm::TreeSingle, one.clone()).await.is_ok());
+    let words = ask(Arm::TreeSingle, two.clone()).await.expect_err("two");
+    assert!(words.contains("one step per call"), "{words}");
+
+    assert!(ask(Arm::TreeBatch, snapshot.clone()).await.is_ok());
+    assert!(ask(Arm::TreeBatch, two).await.is_ok());
+
+    for action in ["act", "screenshot", "routine_save"] {
+        let mut body = one.clone();
+        body["action"] = json!(action);
+        let words = ask(Arm::Replay, body).await.expect_err(action);
+        assert!(words.contains("routine_run"), "{words}");
+    }
+    for body in [
+        snapshot,
+        json!({ "action": "windows" }),
+        json!({ "action": "routines" }),
+        json!({ "action": "stop" }),
+    ] {
+        assert!(ask(Arm::Replay, body.clone()).await.is_ok(), "{body}");
+    }
+}
+
+#[tokio::test]
+async fn a_batch_run_leaves_a_routine_and_a_count() {
+    let bench = bench().await;
+    let count = async || {
+        let asked = json!({ "type": "desktop_bench_stats" });
+        bench.remote_sets(asked).await["steps"]
+            .as_u64()
+            .expect("steps")
+    };
+    let before = count().await;
+    bench
+        .call_answering(act(tick()), &[("app", "Always")], Decider::Console)
+        .await;
+    assert_eq!(count().await, before + 1);
+    let stop = bench.request(CHAT, json!({ "action": "stop" }));
+    let backend: Backend = bench.fake.clone();
+    call(&bench.db, &stop, Some(backend), Some(Arm::TreeBatch))
+        .await
+        .expect("stop");
+    let list = bench.call(json!({ "action": "routines" })).await;
+    assert_eq!(list["routines"][0]["name"], "saved-run", "{list}");
 }

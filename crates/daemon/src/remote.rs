@@ -2862,6 +2862,7 @@ async fn dispatch_request(
             "desktop_status"
             | "desktop_stop"
             | "desktop_overlay"
+            | "desktop_bench_stats"
             | "desktop_access"
             | "desktop_grant_remove"
             | "desktop_sensitive_set"
