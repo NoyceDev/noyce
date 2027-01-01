@@ -157,6 +157,33 @@ impl Drop for Unwatch<'_> {
 }
 
 /// Runs `steps` in `window`. Stops at the first step that fails or may not run.
+/// Types text, in halves where the system says it is too much for one go. `between` runs
+/// before every later part; when it says no, the rest is not typed.
+fn type_parts(
+    backend: &dyn DesktopBackend,
+    window: WindowRef,
+    handle: u32,
+    text: &str,
+    between: &mut dyn FnMut() -> bool,
+) -> Result<(), noyce_platform::Error> {
+    let typed = backend.act(window, handle, &Action::TypeText(text.to_owned()));
+    let count = text.chars().count();
+    if !matches!(typed, Err(noyce_platform::Error::DesktopTooMuchToType)) || count < 2 {
+        return typed;
+    }
+    // Nothing of it was typed: the system refuses before the first key.
+    let middle = text
+        .char_indices()
+        .nth(count / 2)
+        .map_or(text.len(), |(at, _)| at);
+    let (first, rest) = text.split_at(middle);
+    type_parts(backend, window, handle, first, between)?;
+    if between() {
+        type_parts(backend, window, handle, rest, between)?;
+    }
+    Ok(())
+}
+
 pub(super) fn run(
     backend: &dyn DesktopBackend,
     window: &WindowInfo,
@@ -333,10 +360,29 @@ pub(super) fn run(
         }
 
         let handle = node.map_or(0, |n| n.handle);
-        if let Some(error) = actions
-            .iter()
-            .find_map(|action| backend.act(win, handle, action).err())
-        {
+        // Between the parts of a long text: keep the hold, and give way to a stop.
+        let mut stop = None;
+        let mut between = || {
+            if ctx.lock {
+                held = backend.watch_input(mode).unwrap_or(false);
+            }
+            stop = halted(held, seen);
+            stop.is_none()
+        };
+        let acted = actions.iter().try_for_each(|action| match action {
+            Action::TypeText(text) => type_parts(backend, win, handle, text, &mut between),
+            other => backend.act(win, handle, other),
+        });
+        if let Some(end) = stop {
+            report.steps.push(StepReport {
+                step: index + 1,
+                did,
+                result: "stopped part way through the text".to_owned(),
+            });
+            report.end = end;
+            break;
+        }
+        if let Err(error) = acted {
             fail(&mut report, did, words(&error));
             break;
         }
@@ -426,6 +472,8 @@ pub(super) mod tests {
         pub(in crate::desktop) input: Mutex<InputSeq>,
         /// Whether this system can hold input back.
         pub(in crate::desktop) can_hold: bool,
+        /// The longest text this system types in one go.
+        pub(in crate::desktop) type_max: usize,
         on_act: OnAct,
     }
 
@@ -498,6 +546,7 @@ pub(super) mod tests {
                 watches: Mutex::new(Vec::new()),
                 input: Mutex::new(InputSeq::default()),
                 can_hold: true,
+                type_max: usize::MAX,
                 on_act: Box::new(|root, handle, action| {
                     let Some(node) = root.children.iter_mut().find(|n| n.handle == handle) else {
                         return;
@@ -540,6 +589,11 @@ pub(super) mod tests {
             handle: u32,
             action: &Action,
         ) -> Result<(), noyce_platform::Error> {
+            if let Action::TypeText(text) = action
+                && text.chars().count() > self.type_max
+            {
+                return Err(noyce_platform::Error::DesktopTooMuchToType);
+            }
             self.acts
                 .lock()
                 .expect("acts")
@@ -790,6 +844,63 @@ pub(super) mod tests {
         assert_eq!(report.end, End::Failed(0));
         assert!(fake.acted().is_empty());
         assert!(!format!("{:?}", report.steps).contains("hunter2"));
+    }
+
+    fn typed(fake: &Fake) -> Vec<String> {
+        fake.acted()
+            .into_iter()
+            .filter_map(|(_, action)| match action {
+                Action::TypeText(text) => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_long_text_is_typed_in_parts_and_arrives_whole() {
+        let mut fake = Fake::settings();
+        fake.type_max = 3;
+        let ctx = Ctx {
+            level: Level::Full,
+            approved: &[],
+            may_act: &|_| Ok(()),
+            lock: true,
+            stop_area: None,
+            glide: Duration::ZERO,
+            stopped: &|| false,
+            on_step: &|_| {},
+        };
+        let text = "gr\u{fc}\u{df}e, \u{4f60}\u{597d}!";
+        let write = step(Op::Type, by_name(Role::Edit, "Address"), Some(text));
+        let report = run(&fake, &fake.info, &[write], &mut IdBook::new(), &ctx);
+        assert_eq!(report.end, End::Done);
+        let parts = typed(&fake);
+        assert!(parts.len() > 1 && parts.iter().all(|part| part.chars().count() <= 3));
+        assert_eq!(parts.concat(), text);
+        // The hold is asked for again before each later part.
+        assert!(fake.watches.lock().expect("watches").len() > parts.len());
+    }
+
+    #[test]
+    fn esc_ends_a_long_text_part_way() {
+        let mut fake = Fake::settings();
+        fake.type_max = 2;
+        let ctx = Ctx {
+            level: Level::Full,
+            approved: &[],
+            may_act: &|_| Ok(()),
+            lock: true,
+            stop_area: None,
+            glide: Duration::ZERO,
+            // The person stops it once the first part is in.
+            stopped: &|| !typed(&fake).is_empty(),
+            on_step: &|_| {},
+        };
+        let write = step(Op::Type, by_name(Role::Edit, "Address"), Some("abcdefgh"));
+        let report = run(&fake, &fake.info, &[write], &mut IdBook::new(), &ctx);
+        assert_eq!(report.end, End::Stopped);
+        assert_eq!(typed(&fake), ["ab"]);
+        assert_eq!(report.steps[0].result, "stopped part way through the text");
     }
 
     #[test]
