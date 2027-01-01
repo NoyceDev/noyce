@@ -1,0 +1,908 @@
+//! The X11 display: which windows there are, putting one in front, its picture, and real key
+//! presses and clicks (XTest) for what a control cannot do itself.
+
+use std::time::{Duration, Instant};
+
+use noyce_core::desktop::{AppId, KeyChord, Rect, ScrollDir, WindowInfo, WindowRef};
+use x11rb::connection::{Connection as _, RequestConnection as _};
+use x11rb::protocol::composite::{self, ConnectionExt as _};
+use x11rb::protocol::res::{ClientIdMask, ClientIdSpec, ConnectionExt as _};
+use x11rb::protocol::xproto::{
+    AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, EventMask, ImageFormat,
+    ImageOrder, InputFocus, KeyButMask, MapState, StackMode, Window,
+};
+use x11rb::protocol::xtest;
+use x11rb::rust_connection::RustConnection;
+
+use super::input::{self, Fake};
+use crate::Error;
+use crate::desktop::Picture;
+
+x11rb::atom_manager! {
+    /// The names the display knows things by.
+    pub(super) Atoms: AtomsCookie {
+        UTF8_STRING,
+        WM_STATE,
+        _NET_ACTIVE_WINDOW,
+        _NET_CLIENT_LIST_STACKING,
+        _NET_CLIENT_LIST,
+        _NET_WM_NAME,
+        _NET_WM_PID,
+        _NET_WM_WINDOW_TYPE,
+        _NET_WM_WINDOW_TYPE_DESKTOP,
+        _NET_WM_WINDOW_TYPE_DOCK,
+    }
+}
+
+/// Most windows looked at: a display has a few dozen.
+const MAX_WINDOWS: u32 = 1_024;
+
+pub(super) fn failed(call: &'static str) -> Error {
+    Error::DesktopOs { call, code: 0 }
+}
+
+/// Programs that run other programs: their name says nothing about which app it is.
+const RUNTIMES: &[&str] = &[
+    "electron",
+    "gjs",
+    "gjs-console",
+    "java",
+    "mono",
+    "node",
+    "perl",
+    "python",
+    "ruby",
+    "wine",
+    "wine-preloader",
+    "wine64",
+    "wine64-preloader",
+];
+
+fn is_runtime(program: &str) -> bool {
+    let base = program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == '-');
+    RUNTIMES.contains(&program) || RUNTIMES.contains(&base)
+}
+
+/// What the system says about the process behind a window.
+pub(super) struct Process {
+    /// Its program file, without the folder.
+    program: Option<String>,
+    /// It belongs to somebody else, so Noyce has no business in it.
+    pub(super) foreign: bool,
+}
+
+pub(super) fn process(pid: u32) -> Process {
+    use std::os::unix::fs::MetadataExt as _;
+    let owner = |path: &str| std::fs::metadata(path).ok().map(|m| m.uid());
+    let (theirs, ours) = (owner(&format!("/proc/{pid}")), owner("/proc/self"));
+    let program = std::fs::read_link(format!("/proc/{pid}/exe"))
+        .ok()
+        .and_then(|exe| {
+            let name = exe.file_name()?.to_string_lossy().into_owned();
+            // What the kernel adds once an update replaced the file.
+            Some(name.trim_end_matches(" (deleted)").to_owned())
+        });
+    Process {
+        program,
+        // Not knowing whose it is reads as somebody else's. The administrator may use all.
+        foreign: theirs.is_none() || (theirs != ours && ours != Some(0)),
+    }
+}
+
+/// Which app it is: the program file, which a window cannot make up, or `named` (what the app
+/// calls itself) when the program only runs others.
+pub(super) fn app_id(process: &Process, named: &str) -> AppId {
+    let program = process
+        .program
+        .as_deref()
+        .map(str::to_lowercase)
+        .filter(|p| named.is_empty() || !is_runtime(p));
+    AppId(program.unwrap_or_else(|| named.to_lowercase()))
+}
+
+pub(super) struct X {
+    pub(super) conn: RustConnection,
+    pub(super) root: Window,
+    pub(super) atoms: Atoms,
+    /// The display server counts processes as this one does. In a container or under WSL it may
+    /// not, and then its numbers mean nothing here.
+    same_pids: bool,
+}
+
+impl X {
+    pub(super) fn open() -> Result<Self, Error> {
+        const CLOSED: Error =
+            Error::DesktopNoSession("The desktop of this machine cannot be reached.");
+        let (conn, screen) = x11rb::connect(None).map_err(|_| CLOSED)?;
+        let root = conn.setup().roots.get(screen).ok_or(CLOSED)?.root;
+        let atoms = Atoms::new(&conn)
+            .ok()
+            .and_then(|a| a.reply().ok())
+            .ok_or(CLOSED)?;
+        let mut x = Self {
+            conn,
+            root,
+            atoms,
+            same_pids: false,
+        };
+        let own = x.conn.setup().resource_id_base;
+        x.same_pids = x.client_pid(own) == Some(std::process::id());
+        Ok(x)
+    }
+
+    /// Whether the display still answers.
+    pub(super) fn alive(&self) -> bool {
+        self.conn
+            .get_input_focus()
+            .is_ok_and(|asked| asked.reply().is_ok())
+    }
+
+    fn numbers(&self, window: Window, property: u32) -> Vec<u32> {
+        self.conn
+            .get_property(false, window, property, AtomEnum::ANY, 0, MAX_WINDOWS)
+            .ok()
+            .and_then(|asked| asked.reply().ok())
+            .and_then(|reply| reply.value32().map(Iterator::collect))
+            .unwrap_or_default()
+    }
+
+    fn text(&self, window: Window, property: u32, kind: u32) -> Option<Vec<u8>> {
+        let reply = self
+            .conn
+            .get_property(false, window, property, kind, 0, 1_024)
+            .ok()?
+            .reply()
+            .ok()?;
+        (!reply.value.is_empty()).then_some(reply.value)
+    }
+
+    fn title(&self, window: Window) -> String {
+        if let Some(name) = self.text(window, self.atoms._NET_WM_NAME, self.atoms.UTF8_STRING) {
+            return String::from_utf8_lossy(&name).into_owned();
+        }
+        // The old property holds Latin-1, whose bytes are the characters' numbers.
+        self.text(window, AtomEnum::WM_NAME.into(), AtomEnum::ANY.into())
+            .map(|name| name.iter().map(|b| char::from(*b)).collect())
+            .unwrap_or_default()
+    }
+
+    /// What the app calls itself: the second word of `WM_CLASS`.
+    fn class(&self, window: Window) -> String {
+        let raw = self
+            .text(window, AtomEnum::WM_CLASS.into(), AtomEnum::STRING.into())
+            .unwrap_or_default();
+        let mut words = raw.split(|b| *b == 0).filter(|w| !w.is_empty());
+        let first = words.next();
+        words
+            .next()
+            .or(first)
+            .map(|w| w.iter().map(|b| char::from(*b)).collect())
+            .unwrap_or_default()
+    }
+
+    /// The process that made something on the display, as the display server knows it.
+    fn client_pid(&self, client: u32) -> Option<u32> {
+        let spec = ClientIdSpec {
+            client,
+            mask: ClientIdMask::LOCAL_CLIENT_PID,
+        };
+        self.conn
+            .res_query_client_ids(&[spec])
+            .ok()?
+            .reply()
+            .ok()?
+            .ids
+            .first()?
+            .value
+            .first()
+            .copied()
+            .filter(|pid| *pid > 0 && *pid < u32::MAX)
+    }
+
+    /// The process behind a window. What the window itself says could be made up, so it counts
+    /// only where the display server cannot tell.
+    fn pid(&self, window: Window) -> u32 {
+        self.same_pids
+            .then(|| self.client_pid(window))
+            .flatten()
+            .or_else(|| {
+                self.numbers(window, self.atoms._NET_WM_PID)
+                    .first()
+                    .copied()
+            })
+            .unwrap_or(0)
+    }
+
+    pub(super) fn bounds(&self, window: Window) -> Option<Rect> {
+        let size = self.conn.get_geometry(window).ok()?.reply().ok()?;
+        let at = self
+            .conn
+            .translate_coordinates(window, self.root, 0, 0)
+            .ok()?
+            .reply()
+            .ok()?;
+        Some(Rect {
+            x: at.dst_x.into(),
+            y: at.dst_y.into(),
+            w: size.width.into(),
+            h: size.height.into(),
+        })
+    }
+
+    fn children(&self, window: Window) -> Vec<Window> {
+        self.conn
+            .query_tree(window)
+            .ok()
+            .and_then(|asked| asked.reply().ok())
+            .map(|reply| reply.children)
+            .unwrap_or_default()
+    }
+
+    /// The app windows a window manager looks after, front to back.
+    fn managed(&self) -> Vec<Window> {
+        for list in [
+            self.atoms._NET_CLIENT_LIST_STACKING,
+            self.atoms._NET_CLIENT_LIST,
+        ] {
+            let mut found = self.numbers(self.root, list);
+            if !found.is_empty() {
+                found.reverse();
+                return found;
+            }
+        }
+        // A window manager that keeps no list still marks each window it took on. It is the
+        // window itself or one inside the frame put around it.
+        let marked = |w: &Window| !self.numbers(*w, self.atoms.WM_STATE).is_empty();
+        let mut found = Vec::new();
+        for top in self.children(self.root).into_iter().rev() {
+            if marked(&top) {
+                found.push(top);
+            } else {
+                found.extend(self.children(top).into_iter().filter(marked));
+            }
+        }
+        if !found.is_empty() {
+            return found;
+        }
+        // No window manager at all: whatever is shown and has a title.
+        let mut shown = self.children(self.root);
+        shown.reverse();
+        shown.retain(|w| self.viewable(*w));
+        shown
+    }
+
+    fn viewable(&self, window: Window) -> bool {
+        self.conn
+            .get_window_attributes(window)
+            .ok()
+            .and_then(|asked| asked.reply().ok())
+            .is_some_and(|a| a.map_state == MapState::VIEWABLE && !a.override_redirect)
+    }
+
+    /// Whether the keyboard goes to this window or one inside it.
+    fn has_focus(&self, window: Window) -> bool {
+        let Some(mut at) = self
+            .conn
+            .get_input_focus()
+            .ok()
+            .and_then(|asked| asked.reply().ok())
+            .map(|reply| reply.focus)
+        else {
+            return false;
+        };
+        // 0 and 1 are "nowhere" and "where the pointer is".
+        while at > 1 && at != self.root {
+            if at == window {
+                return true;
+            }
+            let Some(tree) = self
+                .conn
+                .query_tree(at)
+                .ok()
+                .and_then(|asked| asked.reply().ok())
+            else {
+                return false;
+            };
+            at = tree.parent;
+        }
+        false
+    }
+
+    fn in_front(&self, window: Window) -> bool {
+        match self
+            .numbers(self.root, self.atoms._NET_ACTIVE_WINDOW)
+            .first()
+        {
+            Some(active) if *active != 0 => *active == window,
+            _ => self.has_focus(window),
+        }
+    }
+
+    /// What Noyce knows about a window, or none when it is gone.
+    pub(super) fn info(&self, window: Window) -> Option<WindowInfo> {
+        let bounds = self.bounds(window)?;
+        let pid = self.pid(window);
+        let process = process(pid);
+        let class = self.class(window);
+        let app = app_id(&process, &class);
+        Some(WindowInfo {
+            window: WindowRef(window.into()),
+            app_name: if class.is_empty() {
+                app.0.clone()
+            } else {
+                class
+            },
+            app,
+            title: self.title(window),
+            pid,
+            process_started: crate::process_start_time(pid).unwrap_or(0),
+            focused: self.in_front(window),
+            elevated: process.foreign,
+            bounds,
+        })
+    }
+
+    /// Every window a person can see and switch to, front to back.
+    pub(super) fn windows(&self) -> Vec<WindowInfo> {
+        let not_an_app = [
+            self.atoms._NET_WM_WINDOW_TYPE_DESKTOP,
+            self.atoms._NET_WM_WINDOW_TYPE_DOCK,
+        ];
+        self.managed()
+            .into_iter()
+            .filter(|w| {
+                self.numbers(*w, self.atoms._NET_WM_WINDOW_TYPE)
+                    .iter()
+                    .all(|kind| !not_an_app.contains(kind))
+            })
+            .filter_map(|w| self.info(w))
+            .filter(|info| !info.title.is_empty())
+            .collect()
+    }
+
+    /// Puts the window in front and waits until it is.
+    pub(super) fn bring_to_front(&self, window: Window) -> Result<(), Error> {
+        if self.in_front(window) && self.has_focus(window) {
+            return Ok(());
+        }
+        // 2: asked for by a tool the person uses, which window managers allow.
+        let ask = ClientMessageEvent::new(
+            32,
+            window,
+            self.atoms._NET_ACTIVE_WINDOW,
+            [2, x11rb::CURRENT_TIME, 0, 0, 0],
+        );
+        let _ = self.conn.send_event(
+            false,
+            self.root,
+            EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+            ask,
+        );
+        let _ = self.conn.flush();
+        if self.wait_front(window, Duration::from_millis(500)) {
+            return Ok(());
+        }
+        // No window manager, or one that does not do this: take the focus directly.
+        let up = ConfigureWindowAux::new().stack_mode(StackMode::ABOVE);
+        let _ = self.conn.configure_window(window, &up);
+        let focused = self
+            .conn
+            .set_input_focus(InputFocus::PARENT, window, x11rb::CURRENT_TIME)
+            .is_ok_and(|asked| asked.check().is_ok());
+        if focused && self.wait_front(window, Duration::from_millis(300)) {
+            return Ok(());
+        }
+        Err(failed("_NET_ACTIVE_WINDOW"))
+    }
+
+    fn wait_front(&self, window: Window, longest: Duration) -> bool {
+        let until = Instant::now() + longest;
+        loop {
+            if self.has_focus(window) {
+                return true;
+            }
+            if Instant::now() > until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Sends one key, button or pointer event as if a device had.
+    fn fake(&self, what: Fake, x: i16, y: i16) -> Result<(), Error> {
+        input::own(what);
+        let (kind, detail) = what.wire();
+        xtest::fake_input(&self.conn, kind, detail, 0, self.root, x, y, 0)
+            .map_err(|_| failed("XTestFakeInput"))?
+            .check()
+            .map_err(|_| failed("XTestFakeInput"))
+    }
+
+    fn place(x: i32, y: i32) -> Result<(i16, i16), Error> {
+        match (i16::try_from(x), i16::try_from(y)) {
+            (Ok(x), Ok(y)) => Ok((x, y)),
+            _ => Err(failed("XTestFakeInput")),
+        }
+    }
+
+    /// Clicks the left button at a point given in screen pixels.
+    pub(super) fn click_at(&self, x: i32, y: i32) -> Result<(), Error> {
+        let (x, y) = Self::place(x, y)?;
+        let _busy = input::pointer_in_use();
+        self.fake(Fake::Move, x, y)?;
+        std::thread::sleep(Duration::from_millis(20));
+        self.fake(Fake::ButtonDown(1), 0, 0)?;
+        self.fake(Fake::ButtonUp(1), 0, 0)
+    }
+
+    /// Turns the wheel over a point.
+    pub(super) fn wheel_at(&self, x: i32, y: i32, dir: ScrollDir) -> Result<(), Error> {
+        const NOTCHES: usize = 5;
+        let (x, y) = Self::place(x, y)?;
+        let button = match dir {
+            ScrollDir::Up => 4,
+            ScrollDir::Down => 5,
+            ScrollDir::Left => 6,
+            ScrollDir::Right => 7,
+        };
+        let _busy = input::pointer_in_use();
+        self.fake(Fake::Move, x, y)?;
+        std::thread::sleep(Duration::from_millis(20));
+        for _ in 0..NOTCHES {
+            self.fake(Fake::ButtonDown(button), 0, 0)?;
+            self.fake(Fake::ButtonUp(button), 0, 0)?;
+        }
+        Ok(())
+    }
+
+    fn press(&self, key: u8, shift: Option<u8>) -> Result<(), Error> {
+        if let Some(shift) = shift {
+            self.fake(Fake::KeyDown(shift), 0, 0)?;
+        }
+        let pressed = self
+            .fake(Fake::KeyDown(key), 0, 0)
+            .and_then(|()| self.fake(Fake::KeyUp(key), 0, 0));
+        // Let go of Shift even when the key failed, or it stays down.
+        if let Some(shift) = shift {
+            self.fake(Fake::KeyUp(shift), 0, 0)?;
+        }
+        pressed
+    }
+
+    fn keyboard(&self) -> Result<Keyboard, Error> {
+        let setup = self.conn.setup();
+        let (first, last) = (setup.min_keycode, setup.max_keycode);
+        let map = self
+            .conn
+            .get_keyboard_mapping(first, last - first + 1)
+            .ok()
+            .and_then(|asked| asked.reply().ok())
+            .ok_or(failed("GetKeyboardMapping"))?;
+        let mods = self
+            .conn
+            .query_pointer(self.root)
+            .ok()
+            .and_then(|asked| asked.reply().ok())
+            .map_or(KeyButMask::default(), |reply| reply.mask);
+        Ok(Keyboard {
+            first,
+            per_key: map.keysyms_per_keycode.max(1),
+            keysyms: map.keysyms,
+            caps: u16::from(mods) & u16::from(KeyButMask::LOCK) != 0,
+            // Bits 13 and 14: which of several layouts is on.
+            other_layout: u16::from(mods) >> 13 & 3 != 0,
+        })
+    }
+
+    fn map_key(&self, key: u8, per_key: u8, keysym: u32) -> Result<(), Error> {
+        self.conn
+            .change_keyboard_mapping(1, key, per_key, &vec![keysym; per_key.into()])
+            .map_err(|_| failed("ChangeKeyboardMapping"))?
+            .check()
+            .map_err(|_| failed("ChangeKeyboardMapping"))
+    }
+
+    /// Types text as the keyboard would, any script. A character this keyboard lacks is put on
+    /// a key nobody uses for as long as it is needed.
+    pub(super) fn type_text(&self, text: &str) -> Result<(), Error> {
+        let keyboard = self.keyboard()?;
+        let shift = keyboard.find(keysym::SHIFT).map(|(key, _)| key);
+        let spare = keyboard.spare();
+        let wanted: Vec<u32> = text
+            .chars()
+            .filter(|c| *c != '\r' && *c != '\0')
+            .map(keysym::of)
+            .collect();
+        let mut rest = wanted.as_slice();
+        while !rest.is_empty() {
+            let mut lent: Vec<(u32, u8)> = Vec::new();
+            let mut steps = Vec::new();
+            for sym in rest {
+                let own = keyboard.find(*sym).filter(|(_, shifted)| {
+                    !keyboard.other_layout && (!shifted || shift.is_some())
+                        || keysym::is_control(*sym)
+                });
+                let step = match own {
+                    Some((key, shifted)) => {
+                        let turned = keyboard.caps && keysym::is_letter(*sym);
+                        (key, (shifted != turned).then_some(shift).flatten())
+                    }
+                    None => match lent.iter().find(|(s, _)| s == sym) {
+                        Some((_, key)) => (*key, None),
+                        None => match spare.get(lent.len()) {
+                            Some(key) => {
+                                lent.push((*sym, *key));
+                                (*key, None)
+                            }
+                            // The spare keys are used up: type this much, then lend them anew.
+                            None if !lent.is_empty() => break,
+                            None => return Err(Error::DesktopNoPattern),
+                        },
+                    },
+                };
+                steps.push(step);
+            }
+            rest = &rest[steps.len()..];
+            let typed = self.type_steps(&keyboard, &lent, &steps);
+            if !lent.is_empty() {
+                // Apps look keys up when they get to them, so the keys go back a moment later.
+                std::thread::sleep(Duration::from_millis(250));
+                for (_, key) in &lent {
+                    let _ = self.map_key(*key, keyboard.per_key, 0);
+                }
+            }
+            typed?;
+        }
+        Ok(())
+    }
+
+    fn type_steps(
+        &self,
+        keyboard: &Keyboard,
+        lent: &[(u32, u8)],
+        steps: &[(u8, Option<u8>)],
+    ) -> Result<(), Error> {
+        for (sym, key) in lent {
+            self.map_key(*key, keyboard.per_key, *sym)?;
+        }
+        if !lent.is_empty() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        for (i, (key, shift)) in steps.iter().enumerate() {
+            self.press(*key, *shift)?;
+            // Apps drop keys from one very large burst.
+            if i % 32 == 31 {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        Ok(())
+    }
+
+    /// Presses a key or a chord.
+    pub(super) fn press_key(&self, chord: &KeyChord) -> Result<(), Error> {
+        let keyboard = self.keyboard()?;
+        let bare = !(chord.ctrl || chord.alt || chord.shift || chord.meta);
+        let wanted = match keysym::named(&chord.key) {
+            Some(sym) => sym,
+            None if bare => return self.type_text(&chord.key),
+            None => keysym::of(chord.key.chars().next().unwrap_or(' ')),
+        };
+        let (key, shifted) = keyboard.find(wanted).ok_or(Error::DesktopNoPattern)?;
+        let mut held = Vec::new();
+        for (on, sym) in [
+            (chord.ctrl, keysym::CONTROL),
+            (chord.alt, keysym::ALT),
+            (chord.shift || shifted, keysym::SHIFT),
+            (chord.meta, keysym::SUPER),
+        ] {
+            if on {
+                held.push(keyboard.find(sym).ok_or(Error::DesktopNoPattern)?.0);
+            }
+        }
+        let mut result = Ok(());
+        for key in &held {
+            result = result.and_then(|()| self.fake(Fake::KeyDown(*key), 0, 0));
+        }
+        result = result.and_then(|()| self.press(key, None));
+        // Every modifier is let go, whatever failed before.
+        for key in held.iter().rev() {
+            let up = self.fake(Fake::KeyUp(*key), 0, 0);
+            result = result.and(up);
+        }
+        result
+    }
+
+    /// The window's pixels, also where another window covers it.
+    pub(super) fn picture(&self, window: Window) -> Result<Picture, Error> {
+        if !self.viewable(window) {
+            return Err(Error::DesktopNoSession(
+                "The window is minimized, so there is nothing to take a picture of.",
+            ));
+        }
+        let known = self
+            .conn
+            .extension_information(composite::X11_EXTENSION_NAME)
+            .ok()
+            .flatten()
+            .is_some();
+        // The version has to be asked before anything else.
+        let ready = known
+            && self
+                .conn
+                .composite_query_version(0, 4)
+                .is_ok_and(|asked| asked.reply().is_ok());
+        if !ready {
+            return Err(Error::DesktopPermission(
+                "This display cannot give a picture of one window.",
+            ));
+        }
+        // Reading the screen would show whatever lies over the window, which nobody allowed. A
+        // compositor keeps each top window's own pixels; without one, they are kept for a moment.
+        let top = self.top_of(window);
+        let Some(pixmap) = self.kept_pixels(top) else {
+            return self.keep_and_read(window, top);
+        };
+        self.part(window, top, pixmap)
+    }
+
+    /// The window directly on the screen that holds this one: the frame around it, or itself.
+    fn top_of(&self, window: Window) -> Window {
+        let mut at = window;
+        while let Some(tree) = self
+            .conn
+            .query_tree(at)
+            .ok()
+            .and_then(|asked| asked.reply().ok())
+        {
+            if tree.parent == self.root || tree.parent == 0 {
+                break;
+            }
+            at = tree.parent;
+        }
+        at
+    }
+
+    fn kept_pixels(&self, top: Window) -> Option<u32> {
+        let pixmap = self.conn.generate_id().ok()?;
+        self.conn
+            .composite_name_window_pixmap(top, pixmap)
+            .is_ok_and(|asked| asked.check().is_ok())
+            .then_some(pixmap)
+    }
+
+    fn keep_and_read(&self, window: Window, top: Window) -> Result<Picture, Error> {
+        let kept = self
+            .conn
+            .composite_redirect_window(top, composite::Redirect::AUTOMATIC)
+            .is_ok_and(|asked| asked.check().is_ok());
+        if !kept {
+            return Err(failed("RedirectWindow"));
+        }
+        // The app draws the part that was covered again.
+        std::thread::sleep(Duration::from_millis(150));
+        let picture = match self.kept_pixels(top) {
+            Some(pixmap) => self.part(window, top, pixmap),
+            None => Err(failed("NameWindowPixmap")),
+        };
+        let _ = self
+            .conn
+            .composite_unredirect_window(top, composite::Redirect::AUTOMATIC);
+        let _ = self.conn.flush();
+        picture
+    }
+
+    /// The window's part of the pixels of its top window.
+    fn part(&self, window: Window, top: Window, pixmap: u32) -> Result<Picture, Error> {
+        let place = || {
+            let size = self.conn.get_geometry(window).ok()?.reply().ok()?;
+            let border = self.conn.get_geometry(top).ok()?.reply().ok()?.border_width;
+            let at = self
+                .conn
+                .translate_coordinates(window, top, 0, 0)
+                .ok()?
+                .reply()
+                .ok()?;
+            Some(Rect {
+                x: i32::from(at.dst_x) + i32::from(border),
+                y: i32::from(at.dst_y) + i32::from(border),
+                w: size.width.into(),
+                h: size.height.into(),
+            })
+        };
+        let picture = place()
+            .ok_or(Error::DesktopWindowGone)
+            .and_then(|at| Ok(super::capture::crop(self.pixels(pixmap)?, Some(at))?.0));
+        let _ = self.conn.free_pixmap(pixmap);
+        let _ = self.conn.flush();
+        picture
+    }
+
+    fn pixels(&self, pixmap: u32) -> Result<Picture, Error> {
+        let size = self
+            .conn
+            .get_geometry(pixmap)
+            .ok()
+            .and_then(|asked| asked.reply().ok())
+            .ok_or(Error::DesktopWindowGone)?;
+        let (width, height) = (size.width, size.height);
+        let image = self
+            .conn
+            .get_image(ImageFormat::Z_PIXMAP, pixmap, 0, 0, width, height, u32::MAX)
+            .ok()
+            .and_then(|asked| asked.reply().ok())
+            .ok_or(failed("GetImage"))?;
+        let setup = self.conn.setup();
+        let wide = setup
+            .pixmap_formats
+            .iter()
+            .any(|f| f.depth == image.depth && f.bits_per_pixel == 32);
+        let (width, height) = (u32::from(width), u32::from(height));
+        if !wide
+            || !matches!(image.depth, 24 | 32)
+            || setup.image_byte_order != ImageOrder::LSB_FIRST
+            || image.data.len() != width as usize * height as usize * 4
+        {
+            return Err(failed("GetImage (unknown pixels)"));
+        }
+        let mut rgba = image.data;
+        for px in rgba.as_chunks_mut::<4>().0 {
+            px.swap(0, 2);
+            px[3] = 255;
+        }
+        Ok(Picture {
+            rgba,
+            width,
+            height,
+        })
+    }
+}
+
+/// The keyboard as it is set up now.
+struct Keyboard {
+    first: u8,
+    per_key: u8,
+    keysyms: Vec<u32>,
+    caps: bool,
+    other_layout: bool,
+}
+
+impl Keyboard {
+    fn keys(&self) -> impl Iterator<Item = (u8, &[u32])> {
+        (self.first..=u8::MAX).zip(self.keysyms.chunks(self.per_key.into()))
+    }
+
+    /// The key for a symbol, and whether Shift goes with it.
+    fn find(&self, sym: u32) -> Option<(u8, bool)> {
+        [0, 1].into_iter().find_map(|column| {
+            self.keys()
+                .find(|(_, syms)| syms.get(column) == Some(&sym))
+                .map(|(key, _)| (key, column == 1))
+        })
+    }
+
+    /// Keys that mean nothing.
+    fn spare(&self) -> Vec<u8> {
+        self.keys()
+            .filter(|(_, syms)| syms.iter().all(|s| *s == 0))
+            .map(|(key, _)| key)
+            .collect()
+    }
+}
+
+/// Numbers of the keys' meanings (`keysymdef.h`).
+pub(super) mod keysym {
+    pub(super) const SHIFT: u32 = 0xffe1;
+    pub(super) const CONTROL: u32 = 0xffe3;
+    pub(super) const ALT: u32 = 0xffe9;
+    pub(super) const SUPER: u32 = 0xffeb;
+    pub(in super::super) const ESCAPE: u32 = 0xff1b;
+    const RETURN: u32 = 0xff0d;
+    const TAB: u32 = 0xff09;
+
+    /// The symbol of a character.
+    pub(super) fn of(c: char) -> u32 {
+        match c {
+            '\n' => RETURN,
+            '\t' => TAB,
+            ' '..='~' | '\u{a0}'..='\u{ff}' => c.into(),
+            _ => 0x0100_0000 | u32::from(c),
+        }
+    }
+
+    /// Enter and Tab are the same key in every layout.
+    pub(super) fn is_control(sym: u32) -> bool {
+        matches!(sym, RETURN | TAB)
+    }
+
+    pub(super) fn is_letter(sym: u32) -> bool {
+        char::from_u32(sym).is_some_and(char::is_alphabetic)
+    }
+
+    /// The symbol of a key named in a chord.
+    pub(super) fn named(name: &str) -> Option<u32> {
+        Some(match name {
+            "enter" => RETURN,
+            "tab" => TAB,
+            "escape" => ESCAPE,
+            "space" => 0x20,
+            "backspace" => 0xff08,
+            "delete" => 0xffff,
+            "insert" => 0xff63,
+            "home" => 0xff50,
+            "left" => 0xff51,
+            "up" => 0xff52,
+            "right" => 0xff53,
+            "down" => 0xff54,
+            "pageup" => 0xff55,
+            "pagedown" => 0xff56,
+            "end" => 0xff57,
+            f => {
+                let n: u32 = f.strip_prefix('f')?.parse().ok()?;
+                (1..=12).contains(&n).then_some(0xffbe + n - 1)?
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_have_their_symbols() {
+        assert_eq!(keysym::named("enter"), Some(0xff0d));
+        assert_eq!(keysym::named("f1"), Some(0xffbe));
+        assert_eq!(keysym::named("f12"), Some(0xffc9));
+        for name in noyce_core::desktop::KEY_NAMES {
+            assert!(keysym::named(name).is_some(), "{name}");
+        }
+        for other in ["f13", "f", "a"] {
+            assert_eq!(keysym::named(other), None);
+        }
+        assert_eq!(keysym::of('a'), 0x61);
+        assert_eq!(keysym::of('ü'), 0xfc);
+        assert_eq!(keysym::of('я'), 0x0100_044f);
+        assert_eq!(keysym::of('\n'), 0xff0d);
+    }
+
+    #[test]
+    fn keys_are_found_with_and_without_shift() {
+        // Keys 8 to 11: nothing, a/A, 1/!, Shift.
+        let keyboard = Keyboard {
+            first: 8,
+            per_key: 2,
+            keysyms: vec![0, 0, 0x61, 0x41, 0x31, 0x21, keysym::SHIFT, 0],
+            caps: false,
+            other_layout: false,
+        };
+        assert_eq!(keyboard.find(0x61), Some((9, false)));
+        assert_eq!(keyboard.find(0x41), Some((9, true)));
+        assert_eq!(keyboard.find(0x21), Some((10, true)));
+        assert_eq!(keyboard.find(0xfc), None);
+        assert_eq!(keyboard.spare(), [8]);
+    }
+
+    #[test]
+    fn the_program_file_names_the_app_unless_it_runs_others() {
+        let by = |program: Option<&str>, named: &str| {
+            let process = Process {
+                program: program.map(str::to_owned),
+                foreign: false,
+            };
+            app_id(&process, named).0
+        };
+        // A window cannot pass itself off as another app.
+        assert_eq!(by(Some("KeePassXC"), "Calculator"), "keepassxc");
+        assert_eq!(by(Some("python3.12"), "Terminator"), "terminator");
+        assert_eq!(by(Some("electron28"), "Code"), "code");
+        assert_eq!(by(Some("python3"), ""), "python3");
+        assert_eq!(by(None, "XTerm"), "xterm");
+    }
+
+    #[test]
+    fn a_process_of_somebody_else_is_foreign() {
+        assert!(!process(std::process::id()).foreign);
+        assert!(process(0).foreign);
+        assert!(process(std::process::id()).program.is_some());
+    }
+}

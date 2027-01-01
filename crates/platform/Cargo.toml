@@ -20,6 +20,12 @@ zip = { workspace = true }
 windows = { workspace = true }
 windows-core = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+futures-util = { workspace = true }
+serde = { workspace = true }
+x11rb = { workspace = true }
+zbus = { workspace = true }
+
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
@@ -28,3 +34,7 @@ tempfile = { workspace = true }
 
 [lints]
 workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The tests stand in for GNOME's own service; the product only asks.
+zbus = { workspace = true, features = ["service"] }

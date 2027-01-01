@@ -9,6 +9,8 @@ use noyce_core::desktop::{Action, DesktopTree, Rect, WindowInfo, WindowRef};
 
 use crate::Error;
 
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "windows")]
 mod windows;
 
@@ -127,7 +129,11 @@ pub fn desktop_session() -> DesktopSession {
     {
         windows::session()
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::session()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         DesktopSession::Unavailable("Using desktop apps is not available on this system yet.")
     }
@@ -139,7 +145,11 @@ pub fn desktop_backend() -> Result<Arc<dyn DesktopBackend>, Error> {
     {
         windows::backend()
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::backend()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         Err(Error::DesktopUnsupported)
     }
@@ -149,9 +159,9 @@ pub fn desktop_backend() -> Result<Arc<dyn DesktopBackend>, Error> {
 mod tests {
     use super::*;
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     #[test]
-    fn desktop_backend_unsupported_off_windows() {
+    fn desktop_backend_unsupported_here() {
         assert!(matches!(desktop_backend(), Err(Error::DesktopUnsupported)));
         assert!(matches!(desktop_session(), DesktopSession::Unavailable(_)));
     }
