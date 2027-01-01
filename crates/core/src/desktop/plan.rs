@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::node::{ActionKind, DesktopNode, NodeId, WindowInfo};
+use super::node::{ActionKind, DesktopNode, NodeId, Role, WindowInfo};
 use super::selector::{self, Selector};
 use super::words::names_consequence;
 
@@ -853,6 +853,31 @@ pub fn check(expect: &Expect, window: &WindowInfo, root: &DesktopNode) -> Result
     }
 }
 
+/// Whether a control's name says it sends, deletes, pays or the like. A surface that only holds
+/// things (a window, a document, a canvas, a list) is named after its content, not after what a
+/// click on it does: a picture called "blog-post" is not a Post button.
+fn says_consequence(node: &DesktopNode) -> bool {
+    let holds_things = matches!(
+        node.role,
+        Role::Window
+            | Role::Dialog
+            | Role::Document
+            | Role::Pane
+            | Role::Group
+            | Role::Image
+            | Role::List
+            | Role::Tree
+            | Role::Table
+            | Role::ToolBar
+            | Role::MenuBar
+            | Role::Menu
+            | Role::Tab
+            | Role::StatusBar
+            | Role::Header
+    );
+    !holds_things && names_consequence(&node.name)
+}
+
 /// Whether the step must wait for the person's yes: it presses, chooses or confirms a control
 /// whose name says it sends, deletes, pays or the like, or the agent marked it itself.
 /// `node` is the step's target, `focused` the control that has the keyboard.
@@ -867,7 +892,7 @@ pub fn is_consequential(
     if step.consequential {
         return true;
     }
-    let names = |n: Option<&DesktopNode>| n.is_some_and(|n| names_consequence(&n.name));
+    let names = |n: Option<&DesktopNode>| n.is_some_and(says_consequence);
     // A click on a point lands on whatever is there.
     let on_point = matches!(step.target, Some(Target::Point { .. })) && names(node);
     match step.op {
@@ -900,7 +925,7 @@ pub fn clicks_consequence(actions: &[Action], node: Option<&DesktopNode>) -> boo
             a,
             Action::ClickAt { .. } | Action::Click { .. } | Action::Drag { .. }
         )
-    }) && node.is_some_and(|n| names_consequence(&n.name))
+    }) && node.is_some_and(says_consequence)
 }
 
 /// Whether every real click of these actions lands inside the window.
@@ -1003,6 +1028,24 @@ mod tests {
             h: 600,
         };
         (info, root)
+    }
+
+    #[test]
+    fn a_surface_named_like_a_send_button_does_not_ask() {
+        let click = Step {
+            op: Op::Click,
+            target: Some(Target::Point { x: 5, y: 5 }),
+            value: None,
+            to: None,
+            expect: None,
+            consequential: false,
+        };
+        let canvas = node(Role::Pane, "noyce-post @ 66.7% (Layer 1, RGB/8#)", &[]);
+        let document = node(Role::Document, "Delete me.txt", &[]);
+        let button = node(Role::Button, "Post", &[]);
+        assert!(!is_consequential(&click, Some(&canvas), None));
+        assert!(!is_consequential(&click, Some(&document), None));
+        assert!(is_consequential(&click, Some(&button), None));
     }
 
     #[test]
