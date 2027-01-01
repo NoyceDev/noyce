@@ -1986,6 +1986,14 @@ button.tool-line:hover { color: var(--text-2); }
   .reopen-line > .reopen-close { order: 1; }
   .reopen-line > :not(.grow, .reopen-close) { order: 2; }
 }
+/* An agent is using an app on the computer. */
+.desktop-strip { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s1) var(--s3); margin: 0 var(--s3) var(--s2); padding: 4px 6px 4px 14px; border-radius: var(--r-sm); background: var(--raised); border: 1px solid var(--line-strong); font-size: var(--t-small); }
+.desktop-strip-who { font-weight: 600; }
+.desktop-strip-step { flex: 1 1 120px; min-width: 0; color: var(--muted); }
+.desktop-strip .btn { margin-inline-start: auto; }
+@media (max-width: 760px) { .desktop-strip .btn { min-height: 44px; } }
+.desktop-add { display: flex; gap: var(--s2); width: 340px; max-width: 100%; min-width: 0; }
+.desktop-add input { flex: 1; min-width: 0; }
 .approval-bar { display: flex; flex-direction: column; gap: var(--s2); margin: 0 var(--s3) var(--s2); }
 .approval-row { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; padding: 10px 14px; border-radius: var(--r-sm); background: var(--raised); border: 1px solid var(--line-strong); }
 .approval-row .grow { min-width: 160px; }

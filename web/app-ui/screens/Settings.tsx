@@ -59,6 +59,7 @@ import { SlackSettings } from './SlackSettings';
 import { DiscordSettings } from './DiscordSettings';
 import { ProfilesSettings } from './ProfilesSettings';
 import { McpServersSettings } from './McpServersSettings';
+import { ComputerUseSettings } from './ComputerUseSettings';
 import { ClaudeTokenSettings } from './ClaudeTokenSettings';
 import { useDataChanged, type ChangeFeed } from '../data/changes';
 import { useKept } from '../data/kept';
@@ -77,7 +78,7 @@ const PRIVACY_EMAIL = 'privacy@noyce.dev';
 /** Every settings page, in the groups the nav shows. A page belongs to exactly one group. */
 const GROUPS = [
   { name: 'General', sections: ['General', 'Jake', 'Profiles', 'Appearance', 'Keyboard', 'Notifications'] },
-  { name: 'Agents', sections: ['Agents', 'Machines', 'Agent habits', 'Quick actions', 'MCP servers', 'Plugins'] },
+  { name: 'Agents', sections: ['Agents', 'Machines', 'Agent habits', 'Quick actions', 'MCP servers', 'Computer use', 'Plugins'] },
   { name: 'Integrations', sections: ['GitHub', 'GitLab', 'Bitbucket', 'Jira', 'Linear', 'Slack', 'Discord', 'Spotify'] },
   { name: 'Phone and account', sections: ['Devices and phone', 'Account', 'Security'] },
   { name: 'Advanced', sections: ['Advanced', 'Diagnostics'] },
@@ -105,6 +106,7 @@ const SECTION_TERMS: Record<Section, string> = {
   'Agent habits': 'instructions check limits project overrides',
   'Quick actions': 'saved prompts slash commands review',
   'MCP servers': 'mcp tools servers',
+  'Computer use': 'desktop screen mouse keyboard apps windows control click type permission allow routines pointer lock stop',
   Plugins: 'add plugin extensions install update remove',
   GitHub: 'gh cli issues pull requests tasks sign in auth login forge agent tools writes ask first allow',
   Linear: 'tickets issues api key tasks LINEAR_API_KEY agent tools writes ask first allow',
@@ -288,7 +290,7 @@ function useIntegrationStatus(api: DesktopApi | null, section: Section | null, s
 }
 
 /** Loads a desktop setting and offers a save that reloads it; errors show inline. */
-function useSetting<T>(api: DesktopApi | null, path: string) {
+export function useSetting<T>(api: DesktopApi | null, path: string) {
   const [value, setValue] = useKept<T | null>(api, `setting ${path}`, null);
   const [error, setError] = useState('');
   const [loadReason, setLoadReason] = useState('');
@@ -478,6 +480,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
               {section === 'Agents' && api && <><Agents api={api} />{source.kind === 'local' && onLaunched && <GenericCliSettings api={api} source={source} onLaunched={onLaunched} />}{source.kind === 'local' && <WorkersSettings source={source} />}</>}
               {section === 'Slack' && api && <><SlackSettings api={api} /><AgentToolsRow source={source} provider="slack" name="Slack" /></>}
               {section === 'MCP servers' && api && <McpServersSettings api={api} source={source} />}
+              {section === 'Computer use' && api && <ComputerUseSettings source={source} />}
               {section === 'Bitbucket' && api && <><ConnectionSignIn api={api} provider="bitbucket" name="Bitbucket" remote={remote} /><AgentToolsRow source={source} provider="bitbucket" name="Bitbucket" /><AdvancedArea label="Use an API token instead" open={remote || pasted.Bitbucket}><BitbucketSettings api={api} /></AdvancedArea></>}
               {section === 'Devices and phone' && api && <Devices api={api} source={source} onOpenAccount={() => setSection('Account')} />}
               {section === 'Account' && api && <Account api={api} />}
