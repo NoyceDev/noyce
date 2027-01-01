@@ -169,6 +169,18 @@ A saved default that is no longer installed falls back to the platform default. 
 - No code signing or notarization; Gatekeeper blocks the download until the user approves it.
 - Media controls in the status bar support Spotify and Apple Music through AppleScript (including `sound volume`); macOS asks once for permission to control each app. Other players and cover art are not shown in OS fallback. Connecting Spotify in Settings > Integrations > Spotify enables Spotify Connect art, devices, queue, and library browsing. With nothing playing, Play starts the Spotify app in the background and plays there. Not yet tested on a Mac.
 
+### Computer use on macOS
+
+**This backend has not been run on a Mac yet.** It was written on Windows, where it is compiled and linted for both Mac architectures and its system-free parts are tested. Until somebody runs `NOYCE_DESKTOP_E2E=1 NOYCE_DESKTOP_INPUT_TESTS=1 cargo test -p noyce-platform --test desktop_macos` on a Mac, treat everything below as intended, not verified.
+
+- **Permissions.** Accessibility is needed for everything, Screen Recording only for pictures of windows and the text in them (System Settings > Privacy & Security). macOS gives them to the app that started Noyce's daemon: Noyce, or the terminal you started it from. Input Monitoring is not needed. Without Accessibility, computer use says it is unavailable and where to allow it.
+- **Reading and acting.** Through the Accessibility API, without moving the pointer. The app's menus are read with the window, but not the Apple menu, which acts on the computer. Password fields are never read or typed into. An app that does not answer within a second fails that step, not Noyce. Electron apps are asked to turn their accessibility tree on.
+- **Real mouse and keyboard.** Only when a control offers no action of its own. Shortcuts find their key on the current keyboard layout and are refused when it cannot be told.
+- **Places** are in points, macOS's own unit, on every screen. A picture has one pixel for each point, so it is half as sharp as a Retina screen; text is still read at full resolution.
+- **Input lock.** An event tap holds back key presses, clicks and scrolling for at most 10 seconds at a time, and Esc ends it. It cannot hold back trackpad gestures (such as swiping between Spaces), the volume and brightness keys, or the power button. While any app has secure keyboard entry on (a focused password field, or the option in Terminal), macOS shows key presses to nobody else: they are then neither held back nor noticed, **and Esc does not stop the agent**. The Stop button still does.
+- **Windows** on another Space cannot be used, and minimized ones have no picture. macOS has no public way to tell which accessibility window belongs to an entry of its window list, so they are matched by app, place, title and order; when that is not certain, Noyce refuses instead of guessing.
+- **Pictures** come from ScreenCaptureKit on macOS 14 and newer, and from the older window list call before that.
+
 ## Linux (x64 and arm64)
 
 ### Verified
