@@ -215,10 +215,18 @@ struct Changes<'a, L: Launcher> {
 impl<L: Launcher> Changes<'_, L> {
     fn undo(&mut self) -> Result<(), Error> {
         let mut left = Vec::new();
-        for window in self.launcher.windows() {
+        let windows = self.launcher.windows();
+        for window in &windows {
             if window.app.eq_ignore_ascii_case(&self.app) && !self.open_before.contains(&window.id)
             {
-                self.launcher.close_window(&window, self.began);
+                // A process is ended only when all it shows came with this case: one that
+                // also shows an older window, or another app's (the program Store apps share),
+                // only loses the case's window.
+                let only_the_case = windows.iter().filter(|w| w.pid == window.pid).all(|w| {
+                    w.app.eq_ignore_ascii_case(&self.app) && !self.open_before.contains(&w.id)
+                });
+                let began = if only_the_case { self.began } else { u64::MAX };
+                self.launcher.close_window(window, began);
             }
         }
         for mut app in self.apps.drain(..) {
@@ -890,7 +898,8 @@ fn own_tool_call(card: &Value) -> bool {
     card["questions"].is_null()
         && card["summary"]
             .as_str()
-            .is_some_and(|summary| summary.split_whitespace().last() == Some(TOOL))
+            // The whole line, not its last word: a shell command may end in any word.
+            .is_some_and(|summary| summary.trim() == format!("execute: MCP Tool {TOOL}"))
 }
 
 /// The value 95 of 100 readings do not go over.

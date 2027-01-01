@@ -336,6 +336,12 @@ fn only_a_call_of_the_desktop_tool_is_allowed_for_the_agent() {
     assert!(own_tool_call(&asks("execute: MCP Tool noyce_desktop")));
     assert!(!own_tool_call(&asks("execute: MCP Tool noyce_github")));
     assert!(!own_tool_call(&asks("execute: rm -rf noyce_desktop_files")));
+    assert!(!own_tool_call(&asks(
+        "execute: rm -rf work # noyce_desktop"
+    )));
+    assert!(!own_tool_call(&asks(
+        "execute: rm -rf work # MCP Tool noyce_desktop"
+    )));
     // A card of the tool itself is answered, not decided.
     let card = json!({ "tool": "noyce_desktop", "summary": "noyce_desktop", "questions": [{ "id": "app" }] });
     assert!(!own_tool_call(&card));
