@@ -1,8 +1,8 @@
-<!-- README.md를 2026-12-31(v2.7.0) 기준으로 번역했습니다. 기준 문서는 영어 README입니다. -->
+<!-- README.md를 2027-01-01(v2.7.0) 기준으로 번역했습니다. 기준 문서는 영어 README입니다. -->
 
 <h1 align="center"><img src="media/logo.svg" alt="Noyce logo" width="56" align="absmiddle"> Noyce</h1>
 
-<p align="center"><a href="https://noyce.dev/jake"><picture><source srcset="media/hero.webp" type="image/webp"><img src="media/hero.poster.jpg" alt="바깥바람 좀 쐬세요. 코드는 Jake가 맡습니다. 휴대폰에서 Jake에게 결제 버그를 고쳐 달라고 하면 Jake가 Codex에게 일을 맡기고, 다 됐다고 알리고, 사용자가 Send를 누른다" width="960"></picture></a></p>
+<p align="center"><a href="https://noyce.dev"><picture><source srcset="media/hero.webp" type="image/webp"><img src="media/hero.poster.jpg" alt="한 에이전트가 한도에 도달하면 다음 에이전트가 이어받습니다. Noyce에서 Claude Code의 한도가 거의 끝났다는 알림에 Switch to Codex가 나오고, 한 번 누르면 같은 채팅이 Codex로 이어진다" width="960"></picture></a></p>
 
 <p align="center"><b><a href="https://github.com/NoyceDev/noyce/releases/latest">다운로드</a></b> &middot; <b><a href="https://noyce.dev/demo">데모 써 보기</a></b> &middot; <a href="https://noyce.dev">웹사이트</a> &middot; <a href="https://noyce.dev/docs">문서</a> &middot; <a href="https://noyce.dev/changelog">변경 기록</a> &middot; <a href="https://discord.gg/PbGx9hz766">Discord</a></p>
 
@@ -17,7 +17,25 @@
 
 <p align="center"><sub><a href="https://github.com/NoyceDev/noyce/blob/main/README.md">English</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.zh-CN.md">简体中文</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.ja.md">日本語</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.es.md">Español</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.pt-BR.md">Português (Brasil)</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.ko.md">한국어</a></sub></p>
 
-Noyce, the open-source Agentic Development Environment(오픈 소스 에이전트 개발 환경)는 이미 쓰고 있는 코딩 에이전트를 실행하는 무료 데스크톱 앱입니다. Claude Code, Codex, Antigravity, OpenCode와 그 밖의 CLI 에이전트를 지원합니다. 그리고 메시지로 부탁하면 에이전트를 대신 움직여 주는 든든한 짝꿍 Jake가 함께 있습니다.
+Noyce, the open-source Agentic Development Environment(오픈 소스 에이전트 개발 환경)는 이미 쓰고 있는 코딩 에이전트를 실행하는 무료 데스크톱 앱입니다. Claude Code, Codex, Antigravity, OpenCode와 그 밖의 CLI 에이전트를 지원합니다.
+
+## 한 에이전트의 한도가 끝나면 다른 에이전트가 이어받습니다
+
+Noyce는 에이전트의 한도를 지켜봅니다. Claude Code의 한도가 거의 끝나면 한 번 눌러 채팅을 Codex로 옮깁니다. 남은 일, 결정한 내용, 바뀐 파일도 함께 넘어갑니다. 복사할 것도, 다시 설명할 것도 없습니다.
+
+<p align="center"><img src="media/handoff.png" alt="Codex로 넘어간 같은 채팅. 작업, 바뀐 파일 두 개, 남은 일을 이어받아 빠진 테스트를 작성하고 있다" width="960"></p>
+
+## 에이전트를 나란히
+
+에이전트마다 자기 Git worktree(자기 브랜치에 있는 코드 사본)를 주면 같은 파일을 함께 편집하지 않습니다.
+
+<p align="center"><img src="media/side-by-side.png" alt="Noyce에 채팅 세 개가 나란히 있다. Claude Code는 결제 흐름, Codex는 불안정한 테스트, Antigravity는 배포 파이프라인을 맡고 있다" width="960"></p>
+
+## 채팅 옆에서 diff 검토
+
+댓글을 달 수 있는 diff, Git, 풀 리퀘스트가 채팅 옆에 있습니다. 줄에 댓글을 달아 에이전트에게 보내세요.
+
+<p align="center"><picture><source srcset="media/diff.webp" type="image/webp"><img src="media/diff.poster.jpg" alt="Noyce에서 바뀐 파일. 16번째 줄에 댓글을 달아 에이전트에게 보낸다" width="960"></picture></p>
 
 ## Jake를 소개합니다
 
@@ -36,15 +54,9 @@ Noyce, the open-source Agentic Development Environment(오픈 소스 에이전�
 
 Jake는 푸시, 병합, 삭제, 댓글, 전송 전에 물어보고, 무엇이 나가는지 그대로 읽을 수 있습니다. 작업 종류별로 하나씩 맡길 수도 있습니다. 메일은 항상 물어봅니다.
 
-## 한 에이전트의 한도가 끝나면 다른 에이전트가 이어받습니다
-
-Noyce는 에이전트의 한도를 지켜봅니다. Claude Code의 한도가 거의 끝나면 한 번 눌러 채팅을 Codex로 옮깁니다. 남은 일, 결정한 내용, 바뀐 파일도 함께 넘어갑니다. 복사할 것도, 다시 설명할 것도 없습니다.
-
 ## 모든 에이전트를, 모든 컴퓨터에서
 
-- **나란히 실행합니다.** 에이전트마다 자기 코드 사본에서 일하므로 서로 부딪히지 않습니다.
 - **컴퓨터가 있는 곳이면 어디서나.** 이 컴퓨터, WSL, SSH로 접속하는 모든 머신에서 됩니다.
-- **검토는 한곳에서.** 댓글을 달 수 있는 diff, Git, 풀 리퀘스트가 채팅 옆에 있습니다.
 - **휴대폰에서도.** 종단 간 암호화된 연결로 지켜보고, 답하고, 승인합니다.
 
 [Noyce가 하는 모든 일](../FEATURES.md)(영어)에 항목마다 클립이 있습니다.
