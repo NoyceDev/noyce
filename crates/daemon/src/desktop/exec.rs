@@ -1,0 +1,809 @@
+//! Runs one batch of steps in a window: each step is resolved against a fresh read of the
+//! window, done the control's own way where it has one, and checked before the next begins.
+//! Blocking; call it from `spawn_blocking`.
+
+use std::time::{Duration, Instant};
+
+use noyce_core::desktop::{
+    DesktopNode, DesktopTree, IdBook, Level, Op, Rect, STEP_TIMEOUT_MS, Step, Target, WindowInfo,
+    WindowRef, check, is_consequential, is_navigation_key, needed_level, parse_key, resolve,
+    selector_for, status_text, to_actions,
+};
+use noyce_platform::desktop::{DesktopBackend, InputWatch};
+use serde::Serialize;
+
+/// How long a step without a check lets the app settle.
+const SETTLE: Duration = Duration::from_millis(300);
+/// How often a check is tried again while it does not hold.
+const POLL: Duration = Duration::from_millis(150);
+
+/// What the person is shown while a step runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct StepEvent {
+    /// Plain words; never the text being typed.
+    pub(super) text: String,
+    /// Where on screen the step happens, when it has a place.
+    pub(super) target: Option<Rect>,
+    /// The kind of step, for how the pointer is drawn.
+    pub(super) op: Op,
+    /// The window's place on screen.
+    pub(super) window: Rect,
+    /// Whether the person's input is held back.
+    pub(super) locked: bool,
+}
+
+/// What a batch may do and how it reports.
+pub(super) struct Ctx<'a> {
+    /// How far the person allowed this app to be used.
+    pub(super) level: Level,
+    /// Steps (from 0) the person allowed although they cannot be taken back.
+    pub(super) approved: &'a [usize],
+    /// Hold the person's input back while steps run.
+    pub(super) lock: bool,
+    /// Where clicks still go through while it is held back.
+    pub(super) stop_area: Option<Rect>,
+    /// How long the drawn pointer takes to reach a control; the step waits for it.
+    pub(super) glide: Duration,
+    /// Whether the person stopped the run from the app.
+    pub(super) stopped: &'a (dyn Fn() -> bool + Sync),
+    /// Told before each step.
+    pub(super) on_step: &'a (dyn Fn(StepEvent) + Sync),
+}
+
+/// One step that was tried.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(super) struct StepReport {
+    /// Its number in the batch, from 1.
+    pub(super) step: usize,
+    /// What it did, in plain words.
+    pub(super) did: String,
+    /// `done`, or what went wrong.
+    pub(super) result: String,
+}
+
+/// How a batch ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum End {
+    /// Every step ran and held.
+    Done,
+    /// The step with this number (from 0) failed; the rest did not run.
+    Failed(usize),
+    /// This step (from 0) cannot be taken back and the person has not allowed it yet.
+    NeedsOk(usize),
+    /// This step (from 0) needs more access than the person gave.
+    NeedsLevel(usize, Level),
+    /// The person stopped the run.
+    Stopped,
+    /// The person is using the computer and their input cannot be held back here.
+    Paused,
+}
+
+/// What a batch did.
+pub(super) struct Report {
+    pub(super) steps: Vec<StepReport>,
+    pub(super) end: End,
+    /// The window after the last step, ids assigned. None when it could not be read.
+    pub(super) tree: Option<DesktopTree>,
+    /// The steps that ran, with targets that still hold in a later run.
+    pub(super) recorded: Vec<Step>,
+    /// Whether a step that ran could not be recorded that way.
+    pub(super) gaps: bool,
+}
+
+/// Plain words for a backend error, for the agent.
+pub(super) fn words(error: &noyce_platform::Error) -> String {
+    use noyce_platform::Error as E;
+    match error {
+        E::DesktopWindowGone => "The window is gone. List the windows again.".to_owned(),
+        E::DesktopElevated => {
+            "This window runs as administrator, and Noyce does not use those.".to_owned()
+        }
+        E::DesktopElementGone => {
+            "The control is no longer there. Take a snapshot and use an id from it.".to_owned()
+        }
+        E::DesktopNoPattern => "The control cannot do that.".to_owned(),
+        E::DesktopTimeout => "The app did not answer in time.".to_owned(),
+        other => other.to_string(),
+    }
+}
+
+/// Reads the window and gives its controls their ids. Refuses a window that changed hands.
+pub(super) fn read(
+    backend: &dyn DesktopBackend,
+    window: &WindowInfo,
+    book: &mut IdBook,
+) -> Result<DesktopTree, String> {
+    let mut tree = backend.snapshot(window.window).map_err(|e| words(&e))?;
+    if tree.window.pid != window.pid || tree.window.process_started != window.process_started {
+        return Err(
+            "The window now belongs to another program. List the windows again.".to_owned(),
+        );
+    }
+    book.assign(&mut tree.root);
+    Ok(tree)
+}
+
+/// The same step with targets that still hold in a later run, if they can be described.
+fn durable(step: &Step, before: &DesktopNode, after: &DesktopNode) -> Option<Step> {
+    let fix = |target: &Target, root: &DesktopNode| match target {
+        Target::Id(id) => selector_for(root, *id).map(Target::Selector),
+        other => Some(other.clone()),
+    };
+    let mut out = step.clone();
+    if let Some(target) = &step.target {
+        out.target = Some(fix(target, before)?);
+    }
+    if let Some(expect) = &step.expect
+        && let Some(target) = expect.target()
+    {
+        // A control that is gone afterwards was there before.
+        let fixed = fix(target, after).or_else(|| fix(target, before))?;
+        out.expect = Some(expect.clone().with_target(fixed));
+    }
+    Some(out)
+}
+
+/// Gives the person's input back when the batch ends, however it ends.
+struct Unwatch<'a>(&'a dyn DesktopBackend);
+
+impl Drop for Unwatch<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.watch_input(InputWatch::Off);
+    }
+}
+
+/// Runs `steps` in `window`. Stops at the first step that fails or may not run.
+pub(super) fn run(
+    backend: &dyn DesktopBackend,
+    window: &WindowInfo,
+    steps: &[Step],
+    book: &mut IdBook,
+    ctx: &Ctx<'_>,
+) -> Report {
+    let mode = if ctx.lock {
+        InputWatch::Lock {
+            stop_area: ctx.stop_area,
+        }
+    } else {
+        InputWatch::Watch
+    };
+    // Where nothing can be watched (no permission yet), the run still works, unguarded by Esc.
+    let mut held = backend.watch_input(mode).unwrap_or(false);
+    let _unwatch = Unwatch(backend);
+    let stop_at = backend.input().stop;
+    let mut seen = backend.input().user;
+    let mut report = Report {
+        steps: Vec::new(),
+        end: End::Done,
+        tree: None,
+        recorded: Vec::new(),
+        gaps: false,
+    };
+    let win: WindowRef = window.window;
+    // Whether the person stopped the run, or (where input cannot be held back) touched the
+    // computer since Noyce's own last act.
+    let halted = |held: bool, seen: u64| {
+        let now = backend.input();
+        if (ctx.stopped)() || now.stop != stop_at {
+            Some(End::Stopped)
+        } else if !held && now.user != seen {
+            Some(End::Paused)
+        } else {
+            None
+        }
+    };
+
+    for (index, step) in steps.iter().enumerate() {
+        if let Some(end) = halted(held, seen) {
+            report.end = end;
+            break;
+        }
+        let fail = |report: &mut Report, did: String, why: String| {
+            report.steps.push(StepReport {
+                step: index + 1,
+                did,
+                result: why,
+            });
+            report.end = End::Failed(index);
+        };
+        let before = match read(backend, window, book) {
+            Ok(tree) => tree,
+            Err(why) => {
+                fail(&mut report, step.op.as_str().to_owned(), why);
+                break;
+            }
+        };
+        let node = step
+            .target
+            .as_ref()
+            .and_then(|t| resolve(&before.window, &before.root, t));
+        let did = status_text(step, node);
+        if let Some(target) = &step.target
+            && node.is_none()
+            && !matches!(target, Target::Point { .. })
+            && step.op != Op::WaitFor
+        {
+            let what = noyce_core::desktop::target_words(target);
+            fail(
+                &mut report,
+                did,
+                format!("{what} is not in the window now. Take a snapshot and use an id from it."),
+            );
+            break;
+        }
+        let focused = before.root.find(&|n| n.states.focused);
+        // Typing with no target goes where the keyboard is: never into a secret.
+        let types = match step.op {
+            Op::Type => true,
+            Op::Key => step
+                .value
+                .as_deref()
+                .and_then(|v| parse_key(v).ok())
+                .is_some_and(|k| !is_navigation_key(&k)),
+            _ => false,
+        };
+        if types && node.is_none() && focused.is_some_and(|n| n.states.password) {
+            fail(
+                &mut report,
+                did,
+                "The keyboard is in a password field, and Noyce never types into one. Ask the person to fill it in.".to_owned(),
+            );
+            break;
+        }
+        if is_consequential(step, node, focused) && !ctx.approved.contains(&index) {
+            report.end = End::NeedsOk(index);
+            break;
+        }
+        let actions = match to_actions(step, &before.window, node) {
+            Ok(actions) => actions,
+            Err(why) => {
+                fail(&mut report, did, why.to_string());
+                break;
+            }
+        };
+        if let Some(needed) = actions.iter().map(needed_level).max()
+            && needed > ctx.level
+        {
+            report.end = End::NeedsLevel(index, needed);
+            break;
+        }
+
+        // Ask for the hold again: it ends by itself when nobody does.
+        if ctx.lock {
+            held = backend.watch_input(mode).unwrap_or(false);
+        }
+        let place = match &step.target {
+            Some(Target::Point { x, y }) => Some(Rect {
+                x: before.window.bounds.x + x,
+                y: before.window.bounds.y + y,
+                w: 1,
+                h: 1,
+            }),
+            _ => node.and_then(|n| n.bounds),
+        };
+        (ctx.on_step)(StepEvent {
+            text: did.clone(),
+            target: place,
+            op: step.op,
+            window: before.window.bounds,
+            locked: held,
+        });
+        if place.is_some() && !ctx.glide.is_zero() {
+            std::thread::sleep(ctx.glide);
+        }
+        // The person may have said stop while the pointer was on its way.
+        if let Some(end) = halted(held, seen) {
+            report.end = end;
+            break;
+        }
+
+        let handle = node.map_or(0, |n| n.handle);
+        if let Some(error) = actions
+            .iter()
+            .find_map(|action| backend.act(win, handle, action).err())
+        {
+            fail(&mut report, did, words(&error));
+            break;
+        }
+        seen = backend.input().user;
+
+        // Let the app answer, then look.
+        let started = Instant::now();
+        let mut seq = before.seq;
+        let after = loop {
+            let wait = if step.expect.is_some() { POLL } else { SETTLE };
+            if let Ok(next) = backend.wait_change(win, seq, wait) {
+                seq = next;
+            }
+            let tree = match read(backend, window, book) {
+                Ok(tree) => tree,
+                Err(why) => break Err(why),
+            };
+            let Some(expect) = &step.expect else {
+                break Ok(tree);
+            };
+            match check(expect, &tree.window, &tree.root) {
+                Ok(()) => break Ok(tree),
+                Err(miss) if started.elapsed() >= Duration::from_millis(STEP_TIMEOUT_MS) => {
+                    report.tree = Some(tree);
+                    break Err(format!(
+                        "Done, but the check did not hold: expected {}, found {}.",
+                        miss.expected, miss.found
+                    ));
+                }
+                Err(_) => {
+                    if matches!(halted(true, seen), Some(End::Stopped)) {
+                        break Err(String::new());
+                    }
+                }
+            }
+        };
+        match after {
+            Ok(tree) => {
+                match durable(step, &before.root, &tree.root) {
+                    Some(kept) => report.recorded.push(kept),
+                    None => report.gaps = true,
+                }
+                report.steps.push(StepReport {
+                    step: index + 1,
+                    did,
+                    result: "done".to_owned(),
+                });
+                report.tree = Some(tree);
+            }
+            Err(why) if why.is_empty() => {
+                report.end = End::Stopped;
+                break;
+            }
+            Err(why) => {
+                fail(&mut report, did, why);
+                break;
+            }
+        }
+    }
+    if report.tree.is_none() {
+        report.tree = read(backend, window, book).ok();
+    }
+    report
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use noyce_core::desktop::{
+        Action, ActionKind, AppId, Expect, NodeId, NodeStates, Role, Selector,
+    };
+    use noyce_platform::desktop::{InputSeq, OcrLine, Picture};
+    use std::sync::Mutex;
+
+    type OnAct = Box<dyn Fn(&mut DesktopNode, u32, &Action) + Send + Sync>;
+
+    /// A window that lives in memory.
+    pub(in crate::desktop) struct Fake {
+        pub(in crate::desktop) info: WindowInfo,
+        pub(in crate::desktop) root: Mutex<DesktopNode>,
+        pub(in crate::desktop) acts: Mutex<Vec<(u32, Action)>>,
+        pub(in crate::desktop) watches: Mutex<Vec<InputWatch>>,
+        pub(in crate::desktop) input: Mutex<InputSeq>,
+        /// Whether this system can hold input back.
+        pub(in crate::desktop) can_hold: bool,
+        on_act: OnAct,
+    }
+
+    fn control(role: Role, name: &str, handle: u32, actions: &[ActionKind]) -> DesktopNode {
+        let mut node = DesktopNode::new(role, name);
+        node.handle = handle;
+        node.actions = actions.to_vec();
+        node.states = NodeStates {
+            enabled: true,
+            ..NodeStates::default()
+        };
+        node.bounds = Some(Rect {
+            x: 110,
+            y: 100 + 30 * handle as i32,
+            w: 80,
+            h: 20,
+        });
+        node
+    }
+
+    pub(in crate::desktop) fn info(app: &str, title: &str) -> WindowInfo {
+        WindowInfo {
+            window: WindowRef(7),
+            app: AppId(app.to_owned()),
+            app_name: title.to_owned(),
+            title: title.to_owned(),
+            pid: 42,
+            process_started: 1,
+            focused: true,
+            elevated: false,
+            bounds: Rect {
+                x: 100,
+                y: 100,
+                w: 400,
+                h: 300,
+            },
+        }
+    }
+
+    impl Fake {
+        /// A settings window: a checkbox, a text field, a password field, Save and Delete.
+        pub(in crate::desktop) fn settings() -> Self {
+            let mut root = DesktopNode::new(Role::Window, "Settings");
+            let mut secret = control(Role::Edit, "Password", 3, &[ActionKind::SetValue]);
+            secret.states.password = true;
+            let mut address = control(
+                Role::Edit,
+                "Address",
+                2,
+                &[ActionKind::SetValue, ActionKind::Focus],
+            );
+            address.value = Some(String::new());
+            let mut proxy = control(Role::CheckBox, "Use a proxy", 1, &[ActionKind::Toggle]);
+            proxy.states.checked = Some(false);
+            root.children = vec![
+                proxy,
+                address,
+                secret,
+                control(Role::Button, "Save", 4, &[ActionKind::Invoke]),
+                control(Role::Button, "Delete account", 5, &[ActionKind::Invoke]),
+            ];
+            Self::new(info("settings.exe", "Settings"), root)
+        }
+
+        pub(in crate::desktop) fn new(info: WindowInfo, root: DesktopNode) -> Self {
+            Self {
+                info,
+                root: Mutex::new(root),
+                acts: Mutex::new(Vec::new()),
+                watches: Mutex::new(Vec::new()),
+                input: Mutex::new(InputSeq::default()),
+                can_hold: true,
+                on_act: Box::new(|root, handle, action| {
+                    let Some(node) = root.children.iter_mut().find(|n| n.handle == handle) else {
+                        return;
+                    };
+                    match action {
+                        Action::Toggle => {
+                            node.states.checked = node.states.checked.map(|on| !on);
+                        }
+                        Action::SetValue(text) => node.value = Some(text.clone()),
+                        Action::Focus => node.states.focused = true,
+                        _ => {}
+                    }
+                }),
+            }
+        }
+
+        pub(in crate::desktop) fn acted(&self) -> Vec<(u32, Action)> {
+            self.acts.lock().expect("acts").clone()
+        }
+    }
+
+    impl DesktopBackend for Fake {
+        fn windows(&self) -> Result<Vec<WindowInfo>, noyce_platform::Error> {
+            Ok(vec![self.info.clone()])
+        }
+        fn snapshot(&self, window: WindowRef) -> Result<DesktopTree, noyce_platform::Error> {
+            if window != self.info.window {
+                return Err(noyce_platform::Error::DesktopWindowGone);
+            }
+            Ok(DesktopTree {
+                window: self.info.clone(),
+                root: self.root.lock().expect("root").clone(),
+                truncated: false,
+                seq: self.acts.lock().expect("acts").len() as u64 + 1,
+            })
+        }
+        fn act(
+            &self,
+            _window: WindowRef,
+            handle: u32,
+            action: &Action,
+        ) -> Result<(), noyce_platform::Error> {
+            self.acts
+                .lock()
+                .expect("acts")
+                .push((handle, action.clone()));
+            (self.on_act)(&mut self.root.lock().expect("root"), handle, action);
+            Ok(())
+        }
+        fn wait_change(
+            &self,
+            _window: WindowRef,
+            after_seq: u64,
+            _timeout: Duration,
+        ) -> Result<u64, noyce_platform::Error> {
+            let now = self.acts.lock().expect("acts").len() as u64 + 1;
+            if now > after_seq {
+                Ok(now)
+            } else {
+                Err(noyce_platform::Error::DesktopTimeout)
+            }
+        }
+        fn capture(
+            &self,
+            _window: WindowRef,
+            _region: Option<Rect>,
+        ) -> Result<Picture, noyce_platform::Error> {
+            Ok(Picture {
+                rgba: vec![255; 4 * 4 * 2],
+                width: 4,
+                height: 2,
+            })
+        }
+        fn ocr(
+            &self,
+            _window: WindowRef,
+            _region: Option<Rect>,
+        ) -> Result<Vec<OcrLine>, noyce_platform::Error> {
+            Ok(Vec::new())
+        }
+        fn bring_to_front(&self, _window: WindowRef) -> Result<(), noyce_platform::Error> {
+            Ok(())
+        }
+        fn watch_input(&self, mode: InputWatch) -> Result<bool, noyce_platform::Error> {
+            self.watches.lock().expect("watches").push(mode);
+            Ok(self.can_hold && matches!(mode, InputWatch::Lock { .. }))
+        }
+        fn input(&self) -> InputSeq {
+            *self.input.lock().expect("input")
+        }
+        fn release(&self, _window: WindowRef) {}
+    }
+
+    fn by_name(role: Role, name: &str) -> Option<Target> {
+        Some(Target::Selector(Selector {
+            role: Some(role),
+            name: Some(name.to_owned()),
+            ..Selector::default()
+        }))
+    }
+
+    fn step(op: Op, target: Option<Target>, value: Option<&str>) -> Step {
+        Step {
+            op,
+            target,
+            value: value.map(str::to_owned),
+            expect: None,
+            consequential: false,
+        }
+    }
+
+    fn go(fake: &Fake, steps: &[Step], level: Level, approved: &[usize]) -> Report {
+        let ctx = Ctx {
+            level,
+            approved,
+            lock: true,
+            stop_area: None,
+            glide: Duration::ZERO,
+            stopped: &|| false,
+            on_step: &|_| {},
+        };
+        run(fake, &fake.info, steps, &mut IdBook::new(), &ctx)
+    }
+
+    #[test]
+    fn a_batch_runs_checks_and_records() {
+        let fake = Fake::settings();
+        let mut tick = step(Op::Invoke, by_name(Role::CheckBox, "Use a proxy"), None);
+        tick.expect = Some(Expect::Checked {
+            target: by_name(Role::CheckBox, "Use a proxy").expect("target"),
+            on: true,
+        });
+        let fill = step(
+            Op::SetText,
+            by_name(Role::Edit, "Address"),
+            Some("10.0.0.1"),
+        );
+        let report = go(&fake, &[tick, fill], Level::Full, &[]);
+        assert_eq!(report.end, End::Done);
+        assert_eq!(report.steps.len(), 2);
+        assert!(report.steps.iter().all(|s| s.result == "done"));
+        assert_eq!(
+            fake.acted(),
+            vec![
+                (1, Action::Toggle),
+                (2, Action::SetValue("10.0.0.1".into()))
+            ]
+        );
+        assert_eq!(report.recorded.len(), 2);
+        assert!(!report.gaps);
+        // The typed text is not in what the person is shown.
+        assert!(
+            !report.steps[1].did.contains("10.0.0.1"),
+            "{}",
+            report.steps[1].did
+        );
+        // Held back while it ran, given back at the end.
+        let watches = fake.watches.lock().expect("watches").clone();
+        assert!(matches!(watches[0], InputWatch::Lock { .. }));
+        assert_eq!(watches.last(), Some(&InputWatch::Off));
+    }
+
+    #[test]
+    fn ids_from_a_snapshot_work_and_are_recorded_as_selectors() {
+        let fake = Fake::settings();
+        let mut book = IdBook::new();
+        let tree = read(&fake, &fake.info, &mut book).expect("read");
+        let save: NodeId = tree
+            .root
+            .find(&|n| n.name == "Save")
+            .and_then(|n| n.id)
+            .expect("id");
+        let ctx = Ctx {
+            level: Level::Click,
+            approved: &[],
+            lock: false,
+            stop_area: None,
+            glide: Duration::ZERO,
+            stopped: &|| false,
+            on_step: &|_| {},
+        };
+        let press = step(Op::Invoke, Some(Target::Id(save)), None);
+        let report = run(&fake, &fake.info, &[press], &mut book, &ctx);
+        assert_eq!(report.end, End::Done);
+        assert_eq!(fake.acted(), vec![(4, Action::Invoke)]);
+        assert!(matches!(
+            report.recorded[0].target,
+            Some(Target::Selector(_))
+        ));
+        // Not asked to hold input back: it only watched.
+        assert_eq!(fake.watches.lock().expect("watches")[0], InputWatch::Watch);
+    }
+
+    #[test]
+    fn a_failed_check_ends_the_batch() {
+        let fake = Fake::settings();
+        let mut press = step(Op::Invoke, by_name(Role::Button, "Save"), None);
+        press.expect = Some(Expect::TitleContains {
+            text: "Saved".to_owned(),
+        });
+        let fill = step(Op::SetText, by_name(Role::Edit, "Address"), Some("x"));
+        let started = Instant::now();
+        let report = go(&fake, &[press, fill], Level::Full, &[]);
+        assert_eq!(report.end, End::Failed(0));
+        assert!(
+            report.steps[0].result.contains("expected"),
+            "{:?}",
+            report.steps
+        );
+        assert!(started.elapsed() >= Duration::from_millis(STEP_TIMEOUT_MS));
+        assert_eq!(fake.acted().len(), 1, "the second step did not run");
+        assert!(report.tree.is_some());
+    }
+
+    #[test]
+    fn what_cannot_be_taken_back_waits_for_the_person() {
+        let fake = Fake::settings();
+        let delete = step(Op::Invoke, by_name(Role::Button, "Delete account"), None);
+        let report = go(&fake, std::slice::from_ref(&delete), Level::Full, &[]);
+        assert_eq!(report.end, End::NeedsOk(0));
+        assert!(fake.acted().is_empty());
+        let report = go(&fake, &[delete], Level::Full, &[0]);
+        assert_eq!(report.end, End::Done);
+        assert_eq!(fake.acted(), vec![(5, Action::Invoke)]);
+    }
+
+    #[test]
+    fn a_step_above_the_allowed_level_does_not_run() {
+        let fake = Fake::settings();
+        let fill = step(Op::SetText, by_name(Role::Edit, "Address"), Some("x"));
+        let report = go(&fake, &[fill], Level::Click, &[]);
+        assert_eq!(report.end, End::NeedsLevel(0, Level::Full));
+        assert!(fake.acted().is_empty());
+    }
+
+    #[test]
+    fn passwords_are_never_typed() {
+        let fake = Fake::settings();
+        let fill = step(
+            Op::SetText,
+            by_name(Role::Edit, "Password"),
+            Some("hunter2"),
+        );
+        let report = go(&fake, &[fill], Level::Full, &[]);
+        assert_eq!(report.end, End::Failed(0));
+        assert!(report.steps[0].result.contains("password field"));
+        // Nor where the keyboard already is.
+        fake.root.lock().expect("root").children[2].states.focused = true;
+        let report = go(
+            &fake,
+            &[step(Op::Type, None, Some("hunter2"))],
+            Level::Full,
+            &[],
+        );
+        assert_eq!(report.end, End::Failed(0));
+        assert!(fake.acted().is_empty());
+        assert!(!format!("{:?}", report.steps).contains("hunter2"));
+    }
+
+    #[test]
+    fn esc_stops_the_step_that_was_about_to_run() {
+        let fake = Fake::settings();
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let ctx = Ctx {
+            level: Level::Full,
+            approved: &[],
+            lock: true,
+            stop_area: None,
+            glide: Duration::ZERO,
+            stopped: &|| false,
+            // The person presses Esc while the pointer is on its way to the second control.
+            on_step: &|_| {
+                if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                    fake.input.lock().expect("input").stop += 1;
+                }
+            },
+        };
+        let tick = step(Op::Invoke, by_name(Role::CheckBox, "Use a proxy"), None);
+        let steps = [tick.clone(), tick.clone(), tick];
+        let report = run(&fake, &fake.info, &steps, &mut IdBook::new(), &ctx);
+        assert_eq!(report.end, End::Stopped);
+        assert_eq!(fake.acted().len(), 1);
+        assert_eq!(
+            fake.watches.lock().expect("watches").last(),
+            Some(&InputWatch::Off)
+        );
+    }
+
+    #[test]
+    fn the_stop_button_in_the_app_stops_too() {
+        let fake = Fake::settings();
+        let ctx = Ctx {
+            level: Level::Full,
+            approved: &[],
+            lock: true,
+            stop_area: None,
+            glide: Duration::ZERO,
+            stopped: &|| true,
+            on_step: &|_| {},
+        };
+        let tick = step(Op::Invoke, by_name(Role::CheckBox, "Use a proxy"), None);
+        let report = run(&fake, &fake.info, &[tick], &mut IdBook::new(), &ctx);
+        assert_eq!(report.end, End::Stopped);
+        assert!(fake.acted().is_empty());
+    }
+
+    #[test]
+    fn where_input_cannot_be_held_the_persons_touch_pauses() {
+        let mut fake = Fake::settings();
+        fake.can_hold = false;
+        // A touch before the run began does not count.
+        fake.input.lock().expect("input").user = 5;
+        let tick = step(Op::Invoke, by_name(Role::CheckBox, "Use a proxy"), None);
+        let report = go(&fake, std::slice::from_ref(&tick), Level::Full, &[]);
+        assert_eq!(report.end, End::Done);
+        // One during it does.
+        let ctx = Ctx {
+            level: Level::Full,
+            approved: &[],
+            lock: true,
+            stop_area: None,
+            glide: Duration::ZERO,
+            stopped: &|| false,
+            on_step: &|_| fake.input.lock().expect("input").user += 1,
+        };
+        let report = run(&fake, &fake.info, &[tick], &mut IdBook::new(), &ctx);
+        assert_eq!(report.end, End::Paused);
+        assert_eq!(fake.acted().len(), 1, "only the first run acted");
+    }
+
+    #[test]
+    fn a_window_that_changed_hands_is_refused() {
+        let fake = Fake::settings();
+        let mut other = fake.info.clone();
+        other.pid = 43;
+        let why = read(&fake, &other, &mut IdBook::new()).expect_err("refused");
+        assert!(why.contains("another program"));
+    }
+
+    #[test]
+    fn a_missing_control_says_so() {
+        let fake = Fake::settings();
+        let press = step(Op::Invoke, by_name(Role::Button, "Apply"), None);
+        let report = go(&fake, &[press], Level::Full, &[]);
+        assert_eq!(report.end, End::Failed(0));
+        assert!(report.steps[0].result.contains("not in the window"));
+    }
+}

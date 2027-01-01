@@ -144,6 +144,7 @@ mod tests {
             agent_web_enabled: false,
             agent_browser_control_enabled: false,
             agent_device_control_enabled: false,
+            agent_desktop_control_enabled: false,
             suggested_messages_enabled: false,
             turn_pictures_enabled: false,
         };
@@ -173,6 +174,7 @@ mod tests {
             agent_web_enabled: true,
             agent_browser_control_enabled: true,
             agent_device_control_enabled: true,
+            agent_desktop_control_enabled: true,
             suggested_messages_enabled: true,
             turn_pictures_enabled: true,
         };

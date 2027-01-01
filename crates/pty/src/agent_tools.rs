@@ -152,6 +152,7 @@ pub const TOOL_NAMES: &[&str] = &[
     "noyce_workspace",
     "noyce_worktree",
     "noyce_device",
+    "noyce_desktop",
     "noyce_automation",
     "noyce_running",
     "noyce_pr_status",

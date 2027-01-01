@@ -413,6 +413,13 @@ pub fn to_actions(
     let op = step.op;
     let value = || step.value.clone().ok_or(PlanError::MissingValue(op));
     let has = |n: &DesktopNode, kind: ActionKind| n.actions.contains(&kind);
+    // Secrets are the person's to type.
+    if matches!(op, Op::SetText | Op::Type) && node.is_some_and(|n| n.states.password) {
+        return Err(PlanError::NoAction(
+            "That is a password field, and Noyce never types into one. Ask the person to fill it in."
+                .into(),
+        ));
+    }
     if let Some(Target::Point { x, y }) = &step.target {
         let at = Action::ClickAt {
             x: window.bounds.x + x,

@@ -468,6 +468,15 @@ impl ApprovalBook {
             .and_then(|item| item.answers.clone())
     }
 
+    /// Who decided a request, once it is decided.
+    #[must_use]
+    pub fn decided_by(&self, id: &str) -> Option<Decider> {
+        self.items
+            .iter()
+            .find(|item| item.id == id)
+            .and_then(|item| item.decided_by)
+    }
+
     /// Selects an explicitly advertised, exact provider session choice for this request.
     ///
     /// # Errors

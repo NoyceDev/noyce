@@ -1,0 +1,761 @@
+//! Tests of the computer use module against a window that lives in memory.
+
+use super::exec::tests::{Fake, info};
+use super::*;
+use noyce_core::desktop::{Action, DesktopNode, Role};
+use noyce_core::question::Answer;
+
+/// These tests share the desk, the status and the approval cards.
+static ONE: Mutex<()> = Mutex::const_new(());
+
+const CHAT: &str = "desk-chat";
+
+struct Bench {
+    db: Arc<Mutex<Database>>,
+    fake: Arc<Fake>,
+    _one: tokio::sync::MutexGuard<'static, ()>,
+}
+
+async fn bench_with(fake: Fake) -> Bench {
+    let one = ONE.lock().await;
+    *desk() = Desk::default();
+    status::clear();
+    // Only this module's cards: other tests have theirs open at the same time.
+    for card in crate::approvals::global().pending() {
+        if card.tool == TOOL {
+            crate::approvals::global().cancel(&card.id);
+        }
+    }
+    let db = Database::open_in_memory().expect("db");
+    let toggles = noyce_core::FeatureToggles {
+        agent_desktop_control_enabled: true,
+        ..Default::default()
+    };
+    db.set_feature_toggles(&toggles).expect("toggles");
+    // The tests do not wait for a pointer nobody sees.
+    db.conn_execute_pref(POINTER_PREF, "0").expect("pref");
+    Bench {
+        db: Arc::new(Mutex::new(db)),
+        fake: Arc::new(fake),
+        _one: one,
+    }
+}
+
+async fn bench() -> Bench {
+    bench_with(Fake::settings()).await
+}
+
+impl Bench {
+    fn request(&self, chat: &str, mut body: Value) -> Value {
+        body["session_id"] = json!(chat);
+        body
+    }
+
+    /// Calls the tool as the agent of `chat`, with nobody to answer a card.
+    async fn call_as(&self, chat: &str, body: Value) -> Value {
+        let backend: Backend = self.fake.clone();
+        handle(&self.db, &self.request(chat, body), Some(backend)).await
+    }
+
+    async fn call(&self, body: Value) -> Value {
+        self.call_as(CHAT, body).await
+    }
+
+    /// Calls the tool while the person answers the card it raises: `answers` are question
+    /// id and chosen option. Returns the reply and the questions that were asked.
+    async fn call_answering(
+        &self,
+        body: Value,
+        answers: &[(&str, &str)],
+        by: Decider,
+    ) -> (Value, Vec<Question>) {
+        let backend: Backend = self.fake.clone();
+        let (db, request) = (Arc::clone(&self.db), self.request(CHAT, body));
+        let call = tokio::spawn(async move { handle(&db, &request, Some(backend)).await });
+        let registry = crate::approvals::global();
+        let mut asked = Vec::new();
+        for _ in 0..400 {
+            if call.is_finished() {
+                break;
+            }
+            if let Some(card) = registry.pending().into_iter().find(|c| c.tool == TOOL) {
+                asked = card.questions.clone();
+                let answers: Vec<Answer> = answers
+                    .iter()
+                    .map(|(id, value)| Answer {
+                        question_id: (*id).to_owned(),
+                        values: vec![(*value).to_owned()],
+                    })
+                    .collect();
+                registry.answer(&card.id, &answers, by).expect("answer");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        (call.await.expect("call"), asked)
+    }
+
+    fn no_card(&self) -> bool {
+        !crate::approvals::global()
+            .pending()
+            .iter()
+            .any(|c| c.tool == TOOL)
+    }
+}
+
+fn snapshot_of(window: &str) -> Value {
+    json!({ "action": "snapshot", "window": window })
+}
+
+fn act(steps: Value) -> Value {
+    json!({ "action": "act", "window": "w7", "steps": steps })
+}
+
+fn tick() -> Value {
+    json!([{ "op": "invoke", "target": { "role": "checkbox", "name": "Use a proxy" },
+        "expect": { "kind": "checked", "target": { "role": "checkbox", "name": "Use a proxy" }, "on": true } }])
+}
+
+#[tokio::test]
+async fn off_until_the_person_turns_it_on() {
+    let bench = bench().await;
+    bench
+        .db
+        .lock()
+        .await
+        .set_feature_toggles(&noyce_core::FeatureToggles::default())
+        .expect("toggles");
+    let reply = bench.call(json!({ "action": "windows" })).await;
+    assert_eq!(reply["type"], "error");
+    assert!(
+        reply["message"]
+            .as_str()
+            .expect("message")
+            .contains("is off")
+    );
+    assert!(bench.fake.acted().is_empty());
+    assert!(!noyce_core::FeatureToggles::default().agent_desktop_control_enabled);
+}
+
+#[tokio::test]
+async fn clearing_the_status_keeps_its_count_going() {
+    let _bench = bench().await;
+    status::update(|status| {
+        status.active = true;
+        status.agent = "Claude".to_owned();
+    });
+    let before = status::now();
+    assert!(before.active);
+    status::clear();
+    let after = status::now();
+    assert!(!after.active && after.agent.is_empty());
+    assert!(after.seq > before.seq);
+}
+
+#[tokio::test]
+async fn a_run_nobody_watches_does_not_get_the_screen() {
+    let bench = bench().await;
+    let reply = bench
+        .call(json!({ "action": "windows", "unattended": true }))
+        .await;
+    assert_eq!(reply["message"], UNATTENDED);
+    assert!(bench.no_card());
+}
+
+#[tokio::test]
+async fn a_chat_is_needed() {
+    let bench = bench().await;
+    let backend: Backend = bench.fake.clone();
+    let reply = handle(&bench.db, &json!({ "action": "windows" }), Some(backend)).await;
+    assert_eq!(reply["message"], NO_CHAT);
+}
+
+#[tokio::test]
+async fn looking_asks_once_then_for_ten_minutes() {
+    let bench = bench().await;
+    let (reply, asked) = bench
+        .call_answering(
+            snapshot_of("w7"),
+            &[("app", "Just this once")],
+            Decider::Console,
+        )
+        .await;
+    assert_eq!(reply["type"], "desktop_ack", "{reply}");
+    assert_eq!(asked.len(), 1);
+    assert!(
+        asked[0].text.contains("look at Settings"),
+        "{}",
+        asked[0].text
+    );
+    let text = reply["desktop_content"]["text"].as_str().expect("text");
+    assert!(text.contains("button \"Save\""), "{text}");
+    assert!(text.contains("checkbox \"Use a proxy\""), "{text}");
+    assert_eq!(reply["notice"], NOTICE);
+    assert_eq!(reply["window"], "w7");
+
+    // Once was once: the next look asks again.
+    let (reply, asked) = bench
+        .call_answering(
+            json!({ "action": "snapshot" }),
+            &[("app", "For 10 minutes")],
+            Decider::Console,
+        )
+        .await;
+    assert_eq!(asked.len(), 1);
+    assert_eq!(
+        reply["desktop_content"]["text"],
+        "Nothing changed since your last look."
+    );
+    // Now it holds, and nothing is saved for later.
+    let reply = bench
+        .call(json!({ "action": "snapshot", "full": true }))
+        .await;
+    assert_eq!(reply["type"], "desktop_ack", "{reply}");
+    assert!(bench.no_card());
+    let kept: Vec<AppGrant> = pref(&*bench.db.lock().await, GRANTS_PREF);
+    assert!(kept.is_empty());
+    assert!(status::now().active);
+    assert_eq!(status::now().app, "Settings");
+}
+
+#[tokio::test]
+async fn saying_no_does_nothing() {
+    let bench = bench().await;
+    let (reply, _) = bench
+        .call_answering(snapshot_of("w7"), &[("app", "No")], Decider::Console)
+        .await;
+    assert_eq!(reply["message"], "The person said no.");
+    let (reply, _) = bench
+        .call_answering(act(tick()), &[("app", "No")], Decider::Console)
+        .await;
+    assert_eq!(reply["type"], "error");
+    assert!(bench.fake.acted().is_empty());
+}
+
+#[tokio::test]
+async fn acting_runs_checks_and_says_what_changed() {
+    let bench = bench().await;
+    let (reply, asked) = bench
+        .call_answering(act(tick()), &[("app", "Always")], Decider::Console)
+        .await;
+    assert_eq!(reply["ended"], "done", "{reply}");
+    assert!(
+        asked[0].text.contains("look at and click in Settings"),
+        "{}",
+        asked[0].text
+    );
+    assert_eq!(bench.fake.acted(), vec![(1, Action::Toggle)]);
+    assert_eq!(reply["steps"][0]["result"], "done");
+    let changes = reply["desktop_content"]["changes"]
+        .as_str()
+        .expect("changes");
+    assert!(changes.contains("Use a proxy"), "{changes}");
+    // A lasting yes is saved, at the level that was asked for.
+    let kept: Vec<AppGrant> = pref(&*bench.db.lock().await, GRANTS_PREF);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(
+        (kept[0].level, kept[0].scope),
+        (Level::Click, GrantScope::Always)
+    );
+    // The person's input was held back while it ran and is theirs again.
+    let watches = bench.fake.watches.lock().expect("watches").clone();
+    assert!(matches!(
+        watches[0],
+        noyce_platform::desktop::InputWatch::Lock { .. }
+    ));
+    assert_eq!(
+        watches.last(),
+        Some(&noyce_platform::desktop::InputWatch::Off)
+    );
+    assert!(!status::now().locked);
+
+    // Clicking was allowed; typing is more and is asked for.
+    let fill = json!([{ "op": "set_text", "target": { "role": "edit", "name": "Address" }, "value": "10.0.0.1" }]);
+    let (reply, asked) = bench
+        .call_answering(act(fill), &[("app", "Always")], Decider::Console)
+        .await;
+    assert_eq!(reply["ended"], "done", "{reply}");
+    assert!(
+        asked[0].text.contains("click and type in"),
+        "{}",
+        asked[0].text
+    );
+    let kept: Vec<AppGrant> = pref(&*bench.db.lock().await, GRANTS_PREF);
+    assert_eq!(kept.len(), 1, "one permission per app");
+    assert_eq!(kept[0].level, Level::Full);
+}
+
+#[tokio::test]
+async fn saying_the_most_needed_asks_once() {
+    let bench = bench().await;
+    let mut look = snapshot_of("w7");
+    look["access"] = json!("type");
+    let (_, asked) = bench
+        .call_answering(look, &[("app", "For 10 minutes")], Decider::Console)
+        .await;
+    assert!(
+        asked[0].text.contains("click and type in"),
+        "{}",
+        asked[0].text
+    );
+    let fill = json!([{ "op": "set_text", "target": { "role": "edit", "name": "Address" }, "value": "x" }]);
+    let reply = bench.call(act(fill)).await;
+    assert_eq!(reply["ended"], "done", "{reply}");
+    assert!(bench.no_card());
+    let mut bad = snapshot_of("w7");
+    bad["access"] = json!("everything");
+    assert_eq!(bench.call(bad).await["type"], "error");
+}
+
+#[tokio::test]
+async fn a_phone_gives_ten_minutes_at_most() {
+    let bench = bench().await;
+    let (reply, _) = bench
+        .call_answering(act(tick()), &[("app", "Always")], Decider::Phone)
+        .await;
+    assert_eq!(reply["ended"], "done", "{reply}");
+    let kept: Vec<AppGrant> = pref(&*bench.db.lock().await, GRANTS_PREF);
+    assert!(kept.is_empty(), "nothing lasting from a phone");
+    let timed = desk().timed.clone();
+    assert_eq!(timed.len(), 1);
+    assert!(matches!(timed[0].scope, GrantScope::Minutes { .. }));
+}
+
+#[tokio::test]
+async fn what_cannot_be_taken_back_is_asked_each_time() {
+    let bench = bench().await;
+    let delete =
+        json!([{ "op": "invoke", "target": { "role": "button", "name": "Delete account" } }]);
+    let (reply, asked) = bench
+        .call_answering(
+            act(delete.clone()),
+            &[("app", "Always"), ("steps", "No")],
+            Decider::Console,
+        )
+        .await;
+    assert_eq!(asked.len(), 2, "one card for the app and the step");
+    assert!(
+        asked[1].text.contains("Delete account"),
+        "{}",
+        asked[1].text
+    );
+    assert_eq!(reply["type"], "error");
+    assert!(bench.fake.acted().is_empty());
+
+    // Even with a lasting yes for the app.
+    let (_, _) = bench
+        .call_answering(act(tick()), &[("app", "Always")], Decider::Console)
+        .await;
+    let (reply, asked) = bench
+        .call_answering(act(delete.clone()), &[("steps", "Allow")], Decider::Console)
+        .await;
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].id, "steps");
+    assert_eq!(reply["ended"], "done", "{reply}");
+    assert_eq!(bench.fake.acted().last(), Some(&(5, Action::Invoke)));
+    let (_, asked) = bench
+        .call_answering(act(delete), &[("steps", "Allow")], Decider::Console)
+        .await;
+    assert_eq!(asked.len(), 1, "asked again the next time");
+}
+
+#[tokio::test]
+async fn the_agents_own_mark_is_asked_too() {
+    let bench = bench().await;
+    let marked = json!([{ "op": "invoke", "target": { "role": "button", "name": "Save" }, "consequential": true }]);
+    let (reply, asked) = bench
+        .call_answering(
+            act(marked),
+            &[("app", "Just this once"), ("steps", "Allow")],
+            Decider::Console,
+        )
+        .await;
+    assert_eq!(asked.len(), 2);
+    assert_eq!(reply["ended"], "done", "{reply}");
+}
+
+#[tokio::test]
+async fn passwords_stay_out_of_what_the_agent_reads_and_types() {
+    let bench = bench().await;
+    bench.fake.root.lock().expect("root").children[2].value = Some("hunter2".to_owned());
+    let mut look = snapshot_of("w7");
+    look["access"] = json!("type");
+    let (reply, _) = bench
+        .call_answering(look, &[("app", "For 10 minutes")], Decider::Console)
+        .await;
+    assert!(!reply.to_string().contains("hunter2"), "{reply}");
+    assert!(reply.to_string().contains("[hidden]"), "{reply}");
+    let fill = json!([{ "op": "set_text", "target": { "role": "edit", "name": "Password" }, "value": "letmein" }]);
+    let reply = bench.call(act(fill)).await;
+    assert_eq!(reply["ended"], "failed", "{reply}");
+    assert!(
+        reply["steps"][0]["result"]
+            .as_str()
+            .expect("result")
+            .contains("password field")
+    );
+    assert!(bench.fake.acted().is_empty());
+    assert!(!reply.to_string().contains("letmein"));
+}
+
+#[tokio::test]
+async fn a_password_manager_is_looked_at_only() {
+    let mut root = DesktopNode::new(Role::Window, "Vault");
+    root.children = Fake::settings().root.lock().expect("root").children.clone();
+    let bench = bench_with(Fake::new(info("keepassxc.exe", "Vault"), root)).await;
+    let (reply, _) = bench
+        .call_answering(
+            snapshot_of("w7"),
+            &[("app", "For 10 minutes")],
+            Decider::Console,
+        )
+        .await;
+    assert_eq!(reply["type"], "desktop_ack", "{reply}");
+    let reply = bench.call(act(tick())).await;
+    assert_eq!(reply["type"], "error");
+    assert!(
+        reply["message"]
+            .as_str()
+            .expect("message")
+            .contains("stays at View"),
+        "{reply}"
+    );
+    assert!(bench.no_card(), "asking would not change it");
+    assert!(bench.fake.acted().is_empty());
+    let list = bench.call(json!({ "action": "windows" })).await;
+    let note = list["desktop_content"]["windows"][0]["note"]
+        .as_str()
+        .expect("note");
+    assert!(note.starts_with("look only"), "{note}");
+}
+
+#[tokio::test]
+async fn an_app_the_person_marked_is_looked_at_only() {
+    let bench = bench().await;
+    let marked = bench
+        .remote_sets(json!({ "type": "desktop_sensitive_set", "app": "Settings.exe" }))
+        .await;
+    assert_eq!(marked["type"], "desktop_ack");
+    let (reply, _) = bench
+        .call_answering(act(tick()), &[("app", "Always")], Decider::Console)
+        .await;
+    assert_eq!(reply["type"], "error", "{reply}");
+    assert!(bench.fake.acted().is_empty());
+}
+
+impl Bench {
+    async fn remote_sets(&self, request: Value) -> Value {
+        remote_command(&self.db, &request, false).await
+    }
+}
+
+#[tokio::test]
+async fn noyce_and_elevated_windows_are_not_used() {
+    let mut own = info("app.exe", "Some window");
+    own.pid = std::process::id();
+    let bench = bench_with(Fake::new(
+        own,
+        DesktopNode::new(Role::Window, "Some window"),
+    ))
+    .await;
+    let list = bench.call(json!({ "action": "windows" })).await;
+    assert_eq!(list["desktop_content"]["windows"], json!([]));
+    let reply = bench.call(snapshot_of("w7")).await;
+    assert_eq!(reply["type"], "error");
+    assert!(bench.no_card());
+    drop(bench);
+
+    let mut admin = info("regedit.exe", "Registry Editor");
+    admin.elevated = true;
+    let bench = bench_with(Fake::new(
+        admin,
+        DesktopNode::new(Role::Window, "Registry Editor"),
+    ))
+    .await;
+    let reply = bench.call(snapshot_of("w7")).await;
+    assert!(
+        reply["message"]
+            .as_str()
+            .expect("message")
+            .contains("administrator")
+    );
+    assert!(bench.no_card());
+}
+
+#[tokio::test]
+async fn stop_ends_the_run_and_takes_the_timed_yes_away() {
+    let bench = bench().await;
+    let (reply, _) = bench
+        .call_answering(act(tick()), &[("app", "For 10 minutes")], Decider::Console)
+        .await;
+    assert_eq!(reply["ended"], "done", "{reply}");
+    assert_eq!(desk().timed.len(), 1);
+
+    let backend: Backend = bench.fake.clone();
+    stop_by_person(Some(backend)).await;
+    assert!(desk().timed.is_empty());
+    assert!(desk().session.is_none());
+    assert!(!status::now().active);
+    assert_eq!(
+        bench.fake.watches.lock().expect("watches").last(),
+        Some(&noyce_platform::desktop::InputWatch::Off)
+    );
+    // The agent hears it once, and the person is asked anew after that.
+    let reply = bench.call(act(tick())).await;
+    assert_eq!(reply["message"], STOPPED);
+    let acted = bench.fake.acted().len();
+    let (reply, asked) = bench
+        .call_answering(
+            act(json!([{ "op": "invoke", "target": { "role": "button", "name": "Save" } }])),
+            &[("app", "No")],
+            Decider::Console,
+        )
+        .await;
+    assert_eq!(asked.len(), 1);
+    assert_eq!(reply["type"], "error");
+    assert_eq!(bench.fake.acted().len(), acted);
+}
+
+#[tokio::test]
+async fn esc_during_a_run_stops_and_revokes() {
+    let bench = bench().await;
+    let mut look = snapshot_of("w7");
+    look["access"] = json!("click");
+    bench
+        .call_answering(look, &[("app", "For 10 minutes")], Decider::Console)
+        .await;
+    // The person pressed Esc before the steps began.
+    bench.fake.input.lock().expect("input").stop += 0;
+    let fake = Arc::clone(&bench.fake);
+    let press = tokio::spawn(async move {
+        // Esc arrives as soon as the input is being watched.
+        for _ in 0..2_000 {
+            if !fake.watches.lock().expect("watches").is_empty() {
+                fake.input.lock().expect("input").stop += 1;
+                return;
+            }
+            tokio::time::sleep(Duration::from_micros(200)).await;
+        }
+    });
+    let slow = json!([
+        { "op": "wait_for", "expect": { "kind": "title_contains", "text": "never" } },
+        { "op": "invoke", "target": { "role": "button", "name": "Save" } }
+    ]);
+    let reply = bench.call(act(slow)).await;
+    press.await.expect("press");
+    assert_eq!(reply["ended"], "stopped", "{reply}");
+    assert_eq!(reply["message"], STOPPED);
+    assert!(bench.fake.acted().is_empty());
+    assert!(desk().timed.is_empty(), "the timed yes is gone");
+    assert!(!status::now().active);
+}
+
+#[tokio::test]
+async fn one_chat_at_a_time() {
+    let bench = bench().await;
+    bench
+        .call_answering(act(tick()), &[("app", "Always")], Decider::Console)
+        .await;
+    let reply = bench.call_as("other-chat", snapshot_of("w7")).await;
+    assert!(
+        reply["message"]
+            .as_str()
+            .expect("message")
+            .contains("Another chat"),
+        "{reply}"
+    );
+    // The first chat says it is done; the other may go.
+    assert_eq!(
+        bench.call(json!({ "action": "stop" })).await["type"],
+        "desktop_ack"
+    );
+    let reply = bench.call_as("other-chat", snapshot_of("w7")).await;
+    assert_eq!(reply["type"], "desktop_ack", "{reply}");
+}
+
+#[tokio::test]
+async fn a_screenshot_comes_with_how_to_point() {
+    let bench = bench().await;
+    let shot = json!({ "action": "screenshot", "window": "w7", "ocr": true });
+    let (reply, _) = bench
+        .call_answering(shot, &[("app", "Just this once")], Decider::Console)
+        .await;
+    assert_eq!(reply["action"], "screenshot", "{reply}");
+    let content = &reply["desktop_content"];
+    assert!(
+        content["png_base64"]
+            .as_str()
+            .is_some_and(|png| png.starts_with("iVBOR"))
+    );
+    assert!(content["points"].as_str().is_some());
+    assert_eq!(content["text"], json!([]));
+    let bad = json!({ "action": "screenshot", "region": { "x": 1 } });
+    let reply = bench.call(bad).await;
+    assert_eq!(reply["type"], "error");
+}
+
+#[tokio::test]
+async fn steps_that_worked_become_a_routine_without_the_value() {
+    let bench = bench().await;
+    let steps = json!([
+        { "op": "invoke", "target": { "role": "checkbox", "name": "Use a proxy" } },
+        { "op": "set_text", "target": { "role": "edit", "name": "Address" }, "value": "10.0.0.1" }
+    ]);
+    let (reply, _) = bench
+        .call_answering(act(steps), &[("app", "Always")], Decider::Console)
+        .await;
+    assert_eq!(reply["ended"], "done", "{reply}");
+    let saved = bench
+        .call(json!({ "action": "routine_save", "name": "proxy-on", "params": { "address": "10.0.0.1" } }))
+        .await;
+    assert_eq!(saved["steps"], 2, "{saved}");
+    let raw = bench
+        .db
+        .lock()
+        .await
+        .conn_query_pref(ROUTINES_PREF)
+        .expect("pref")
+        .expect("saved");
+    assert!(
+        !raw.contains("10.0.0.1"),
+        "the value of a run is not kept: {raw}"
+    );
+    let list = bench.call(json!({ "action": "routines" })).await;
+    assert_eq!(list["routines"][0]["name"], "proxy-on");
+    assert_eq!(list["routines"][0]["params"], json!(["address"]));
+
+    // Replayed in a later chat session, with another value and no snapshot.
+    bench.call(json!({ "action": "stop" })).await;
+    let before = bench.fake.acted().len();
+    let run = bench
+        .call(json!({ "action": "routine_run", "name": "proxy-on", "params": { "address": "10.9.9.9" } }))
+        .await;
+    assert_eq!(run["ended"], "done", "{run}");
+    assert_eq!(
+        bench.fake.acted()[before..],
+        [
+            (1, Action::Toggle),
+            (2, Action::SetValue("10.9.9.9".into()))
+        ]
+    );
+    let missing = bench
+        .call(json!({ "action": "routine_run", "name": "proxy-on" }))
+        .await;
+    assert!(
+        missing["message"]
+            .as_str()
+            .expect("message")
+            .contains("address"),
+        "{missing}"
+    );
+    assert_eq!(
+        bench
+            .call(json!({ "action": "routine_run", "name": "nope" }))
+            .await["type"],
+        "error"
+    );
+    assert_eq!(
+        bench
+            .call(json!({ "action": "routine_save", "name": "Bad Name" }))
+            .await["type"],
+        "error"
+    );
+    let gone = bench
+        .remote_sets(json!({ "type": "desktop_routine_delete", "name": "proxy-on" }))
+        .await;
+    assert_eq!(gone["type"], "desktop_ack");
+    assert_eq!(
+        bench.call(json!({ "action": "routines" })).await["routines"],
+        json!([])
+    );
+}
+
+#[tokio::test]
+async fn a_phone_may_stop_and_take_away_but_not_give() {
+    let bench = bench().await;
+    bench
+        .call_answering(act(tick()), &[("app", "Always")], Decider::Console)
+        .await;
+    for kind in [
+        "desktop_sensitive_set",
+        "desktop_pointer_set",
+        "desktop_overlay",
+        "desktop_routine_delete",
+    ] {
+        let reply = remote_command(&bench.db, &json!({ "type": kind, "app": "x" }), true).await;
+        assert_eq!(reply["type"], "error", "{kind}");
+    }
+    let access = remote_command(&bench.db, &json!({ "type": "desktop_access" }), true).await;
+    assert_eq!(access["grants"][0]["app"], "settings.exe", "{access}");
+    assert_eq!(access["show_pointer"], false);
+    let removed = remote_command(
+        &bench.db,
+        &json!({ "type": "desktop_grant_remove", "app": "settings.exe" }),
+        true,
+    )
+    .await;
+    assert_eq!(removed["type"], "desktop_ack");
+    let access = remote_command(&bench.db, &json!({ "type": "desktop_access" }), false).await;
+    assert_eq!(access["grants"], json!([]));
+}
+
+#[tokio::test]
+async fn the_overlay_says_where_stop_is() {
+    let bench = bench().await;
+    let area = json!({ "x": 900, "y": 10, "w": 80, "h": 30 });
+    bench
+        .remote_sets(json!({ "type": "desktop_overlay", "stop_area": area }))
+        .await;
+    bench
+        .call_answering(act(tick()), &[("app", "Just this once")], Decider::Console)
+        .await;
+    let watches = bench.fake.watches.lock().expect("watches").clone();
+    assert_eq!(
+        watches[0],
+        noyce_platform::desktop::InputWatch::Lock {
+            stop_area: Some(Rect {
+                x: 900,
+                y: 10,
+                w: 80,
+                h: 30
+            })
+        }
+    );
+    // The overlay's own windows are Noyce's: never listed, never used.
+    bench
+        .remote_sets(json!({ "type": "desktop_overlay", "stop_area": null, "pid": 42 }))
+        .await;
+    let list = bench.call(json!({ "action": "windows" })).await;
+    assert_eq!(list["desktop_content"]["windows"], json!([]), "{list}");
+}
+
+#[tokio::test]
+async fn bad_calls_say_what_is_wrong() {
+    let bench = bench().await;
+    for (body, needle) in [
+        (json!({ "action": "dance" }), "Unknown action"),
+        (json!({ "action": "snapshot" }), "Say which window"),
+        (
+            json!({ "action": "snapshot", "window": "seven" }),
+            "window must be an id",
+        ),
+        (json!({ "action": "snapshot", "window": "w99" }), "not open"),
+        (
+            json!({ "action": "act", "window": "w7", "steps": "go" }),
+            "steps could not be read",
+        ),
+        (
+            json!({ "action": "act", "window": "w7", "steps": [] }),
+            "no steps",
+        ),
+        (
+            json!({ "action": "routine_save", "name": "x" }),
+            "no steps to save",
+        ),
+    ] {
+        let reply = bench.call(body.clone()).await;
+        assert_eq!(reply["type"], "error", "{body}");
+        let message = reply["message"].as_str().expect("message");
+        assert!(message.contains(needle), "{body}: {message}");
+    }
+}
