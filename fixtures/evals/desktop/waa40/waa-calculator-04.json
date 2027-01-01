@@ -1,0 +1,39 @@
+{
+  "id": "waa-calculator-04",
+  "suite": "waa40",
+  "upstream_id": "",
+  "app": "calculatorapp.exe",
+  "instruction": "Use the programmer mode of Calculator to convert 255 to hexadecimal. Type just the hexadecimal value into the open hex.txt and save it.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}\\hex.txt",
+        "text": ""
+      }
+    },
+    {
+      "launch": {
+        "app": "notepad.exe",
+        "args": [
+          "{work}\\hex.txt"
+        ]
+      }
+    },
+    {
+      "launch": {
+        "app": "calculatorapp.exe",
+        "args": []
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_equals": {
+        "path": "{work}\\hex.txt",
+        "text": "FF"
+      }
+    }
+  ],
+  "human_steps": null,
+  "small": false
+}

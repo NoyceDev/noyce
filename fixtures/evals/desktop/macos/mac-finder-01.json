@@ -1,0 +1,39 @@
+{
+  "id": "mac-finder-01",
+  "suite": "macos",
+  "upstream_id": "",
+  "app": "com.apple.finder",
+  "instruction": "Create a folder named Archive here and move report.txt into it.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}/report.txt",
+        "text": "r"
+      }
+    },
+    {
+      "launch": {
+        "app": "com.apple.finder",
+        "args": [
+          "{work}"
+        ]
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_exists": {
+        "path": "{work}/Archive/report.txt",
+        "exists": true
+      }
+    },
+    {
+      "file_exists": {
+        "path": "{work}/report.txt",
+        "exists": false
+      }
+    }
+  ],
+  "human_steps": null,
+  "small": false
+}

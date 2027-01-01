@@ -1,0 +1,33 @@
+{
+  "id": "waa-notepad-14",
+  "suite": "waa40",
+  "upstream_id": "",
+  "app": "notepad.exe",
+  "instruction": "Put the names in the open file in alphabetical order, one per line, and save it.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}\\names.txt",
+        "text": "Carol\nAlice\nBob"
+      }
+    },
+    {
+      "launch": {
+        "app": "notepad.exe",
+        "args": [
+          "{work}\\names.txt"
+        ]
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_equals": {
+        "path": "{work}\\names.txt",
+        "text": "Alice\nBob\nCarol"
+      }
+    }
+  ],
+  "human_steps": null,
+  "small": false
+}

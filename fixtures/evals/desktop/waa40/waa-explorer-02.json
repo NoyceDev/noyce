@@ -1,0 +1,39 @@
+{
+  "id": "waa-explorer-02",
+  "suite": "waa40",
+  "upstream_id": "",
+  "app": "explorer.exe",
+  "instruction": "Rename report-draft.txt to report-final.txt.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}\\report-draft.txt",
+        "text": "r"
+      }
+    },
+    {
+      "launch": {
+        "app": "explorer.exe",
+        "args": [
+          "{work}"
+        ]
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_exists": {
+        "path": "{work}\\report-final.txt",
+        "exists": true
+      }
+    },
+    {
+      "file_exists": {
+        "path": "{work}\\report-draft.txt",
+        "exists": false
+      }
+    }
+  ],
+  "human_steps": 4,
+  "small": true
+}

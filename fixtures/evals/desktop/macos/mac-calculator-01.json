@@ -1,0 +1,39 @@
+{
+  "id": "mac-calculator-01",
+  "suite": "macos",
+  "upstream_id": "",
+  "app": "com.apple.calculator",
+  "instruction": "Use Calculator to work out 348 times 27, then type just the result into the open result.txt and save it.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}/result.txt",
+        "text": ""
+      }
+    },
+    {
+      "launch": {
+        "app": "com.apple.TextEdit",
+        "args": [
+          "{work}/result.txt"
+        ]
+      }
+    },
+    {
+      "launch": {
+        "app": "com.apple.calculator",
+        "args": []
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_contains": {
+        "path": "{work}/result.txt",
+        "text": "9396"
+      }
+    }
+  ],
+  "human_steps": null,
+  "small": false
+}

@@ -1,0 +1,33 @@
+{
+  "id": "mac-textedit-01",
+  "suite": "macos",
+  "upstream_id": "",
+  "app": "com.apple.TextEdit",
+  "instruction": "In the open file, change Tuesday to Friday and save it.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}/notes.txt",
+        "text": "The meeting is on Tuesday."
+      }
+    },
+    {
+      "launch": {
+        "app": "com.apple.TextEdit",
+        "args": [
+          "{work}/notes.txt"
+        ]
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_contains": {
+        "path": "{work}/notes.txt",
+        "text": "The meeting is on Friday."
+      }
+    }
+  ],
+  "human_steps": null,
+  "small": false
+}

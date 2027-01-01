@@ -1,0 +1,39 @@
+{
+  "id": "waa-notepad-05",
+  "suite": "waa40",
+  "upstream_id": "",
+  "app": "notepad.exe",
+  "instruction": "Add the line \"cherries\" at the end of the open list and save it.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}\\list.txt",
+        "text": "apples\nbananas"
+      }
+    },
+    {
+      "launch": {
+        "app": "notepad.exe",
+        "args": [
+          "{work}\\list.txt"
+        ]
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_contains": {
+        "path": "{work}\\list.txt",
+        "text": "cherries"
+      }
+    },
+    {
+      "file_contains": {
+        "path": "{work}\\list.txt",
+        "text": "apples"
+      }
+    }
+  ],
+  "human_steps": 4,
+  "small": false
+}

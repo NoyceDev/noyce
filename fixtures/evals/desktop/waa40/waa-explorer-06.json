@@ -1,0 +1,67 @@
+{
+  "id": "waa-explorer-06",
+  "suite": "waa40",
+  "upstream_id": "b12b2d3a-7da1-4aeb-97cc-6026d3975210-WOS",
+  "app": "explorer.exe",
+  "instruction": "Remove all the empty folders inside the Downloads folder here.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}\\Downloads\\empty1\\x.tmp",
+        "text": ""
+      }
+    },
+    {
+      "delete_file": {
+        "path": "{work}\\Downloads\\empty1\\x.tmp"
+      }
+    },
+    {
+      "write_file": {
+        "path": "{work}\\Downloads\\empty2\\x.tmp",
+        "text": ""
+      }
+    },
+    {
+      "delete_file": {
+        "path": "{work}\\Downloads\\empty2\\x.tmp"
+      }
+    },
+    {
+      "write_file": {
+        "path": "{work}\\Downloads\\full\\keep.txt",
+        "text": "k"
+      }
+    },
+    {
+      "launch": {
+        "app": "explorer.exe",
+        "args": [
+          "{work}"
+        ]
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_exists": {
+        "path": "{work}\\Downloads\\empty1",
+        "exists": false
+      }
+    },
+    {
+      "file_exists": {
+        "path": "{work}\\Downloads\\empty2",
+        "exists": false
+      }
+    },
+    {
+      "file_exists": {
+        "path": "{work}\\Downloads\\full\\keep.txt",
+        "exists": true
+      }
+    }
+  ],
+  "human_steps": null,
+  "small": false
+}

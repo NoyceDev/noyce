@@ -1,0 +1,47 @@
+{
+  "id": "waa-notepad-12",
+  "suite": "waa40",
+  "upstream_id": "",
+  "app": "notepad.exe",
+  "instruction": "Two files are open in Notepad. Copy the code word from first.txt into second.txt after \"Code: \" and save second.txt.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}\\first.txt",
+        "text": "The code word is HARBOR."
+      }
+    },
+    {
+      "write_file": {
+        "path": "{work}\\second.txt",
+        "text": "Code: "
+      }
+    },
+    {
+      "launch": {
+        "app": "notepad.exe",
+        "args": [
+          "{work}\\first.txt"
+        ]
+      }
+    },
+    {
+      "launch": {
+        "app": "notepad.exe",
+        "args": [
+          "{work}\\second.txt"
+        ]
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_equals": {
+        "path": "{work}\\second.txt",
+        "text": "Code: HARBOR"
+      }
+    }
+  ],
+  "human_steps": null,
+  "small": false
+}

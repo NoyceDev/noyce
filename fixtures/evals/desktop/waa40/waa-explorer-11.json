@@ -1,0 +1,45 @@
+{
+  "id": "waa-explorer-11",
+  "suite": "waa40",
+  "upstream_id": "",
+  "app": "explorer.exe",
+  "instruction": "Delete old.log but leave the other files alone.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}\\old.log",
+        "text": "o"
+      }
+    },
+    {
+      "write_file": {
+        "path": "{work}\\new.log",
+        "text": "n"
+      }
+    },
+    {
+      "launch": {
+        "app": "explorer.exe",
+        "args": [
+          "{work}"
+        ]
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_exists": {
+        "path": "{work}\\old.log",
+        "exists": false
+      }
+    },
+    {
+      "file_exists": {
+        "path": "{work}\\new.log",
+        "exists": true
+      }
+    }
+  ],
+  "human_steps": 2,
+  "small": false
+}

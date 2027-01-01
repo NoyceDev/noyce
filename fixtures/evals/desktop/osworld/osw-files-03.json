@@ -1,0 +1,78 @@
+{
+  "id": "osw-files-03",
+  "suite": "os_world",
+  "upstream_id": "6f56bf42-85b8-4fbb-8e06-6c44960184ba",
+  "app": "nautilus",
+  "instruction": "Copy file1 into each of the folders dir1, dir2 and dir3.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}/file1",
+        "text": "one"
+      }
+    },
+    {
+      "write_file": {
+        "path": "{work}/dir1/x",
+        "text": ""
+      }
+    },
+    {
+      "delete_file": {
+        "path": "{work}/dir1/x"
+      }
+    },
+    {
+      "write_file": {
+        "path": "{work}/dir2/x",
+        "text": ""
+      }
+    },
+    {
+      "delete_file": {
+        "path": "{work}/dir2/x"
+      }
+    },
+    {
+      "write_file": {
+        "path": "{work}/dir3/x",
+        "text": ""
+      }
+    },
+    {
+      "delete_file": {
+        "path": "{work}/dir3/x"
+      }
+    },
+    {
+      "launch": {
+        "app": "nautilus",
+        "args": [
+          "{work}"
+        ]
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_equals": {
+        "path": "{work}/dir1/file1",
+        "text": "one"
+      }
+    },
+    {
+      "file_equals": {
+        "path": "{work}/dir2/file1",
+        "text": "one"
+      }
+    },
+    {
+      "file_equals": {
+        "path": "{work}/dir3/file1",
+        "text": "one"
+      }
+    }
+  ],
+  "human_steps": null,
+  "small": false
+}

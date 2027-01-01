@@ -1,0 +1,63 @@
+{
+  "id": "waa-explorer-07",
+  "suite": "waa40",
+  "upstream_id": "ac46b5cb-616a-46e0-b287-9628fd0dab06-WOS",
+  "app": "explorer.exe",
+  "instruction": "Move everything in the Downloads folder here into the OldDownloads folder next to it, keeping the folder structure.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}\\Downloads\\a.txt",
+        "text": "a"
+      }
+    },
+    {
+      "write_file": {
+        "path": "{work}\\Downloads\\sub\\b.txt",
+        "text": "b"
+      }
+    },
+    {
+      "write_file": {
+        "path": "{work}\\OldDownloads\\old.txt",
+        "text": "o"
+      }
+    },
+    {
+      "launch": {
+        "app": "explorer.exe",
+        "args": [
+          "{work}"
+        ]
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_exists": {
+        "path": "{work}\\OldDownloads\\a.txt",
+        "exists": true
+      }
+    },
+    {
+      "file_exists": {
+        "path": "{work}\\OldDownloads\\sub\\b.txt",
+        "exists": true
+      }
+    },
+    {
+      "file_exists": {
+        "path": "{work}\\Downloads\\a.txt",
+        "exists": false
+      }
+    },
+    {
+      "file_exists": {
+        "path": "{work}\\Downloads\\sub\\b.txt",
+        "exists": false
+      }
+    }
+  ],
+  "human_steps": null,
+  "small": false
+}

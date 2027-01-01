@@ -1,0 +1,39 @@
+{
+  "id": "waa-clock-01",
+  "suite": "waa40",
+  "upstream_id": "",
+  "app": "time.exe",
+  "instruction": "In the Clock app, run the stopwatch, record three laps and pause it. Then type the number of laps into the open laps.txt and save it.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}\\laps.txt",
+        "text": ""
+      }
+    },
+    {
+      "launch": {
+        "app": "notepad.exe",
+        "args": [
+          "{work}\\laps.txt"
+        ]
+      }
+    },
+    {
+      "launch": {
+        "app": "time.exe",
+        "args": []
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_equals": {
+        "path": "{work}\\laps.txt",
+        "text": "3"
+      }
+    }
+  ],
+  "human_steps": null,
+  "small": false
+}

@@ -1,0 +1,33 @@
+{
+  "id": "osw-editor-01",
+  "suite": "os_world",
+  "upstream_id": "",
+  "app": "gnome-text-editor",
+  "instruction": "In the open file, change \"staging\" to \"production\" and save it.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}/deploy.txt",
+        "text": "target: staging"
+      }
+    },
+    {
+      "launch": {
+        "app": "gnome-text-editor",
+        "args": [
+          "{work}/deploy.txt"
+        ]
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_contains": {
+        "path": "{work}/deploy.txt",
+        "text": "target: production"
+      }
+    }
+  ],
+  "human_steps": null,
+  "small": false
+}

@@ -1,0 +1,69 @@
+{
+  "id": "waa-explorer-01",
+  "suite": "waa40",
+  "upstream_id": "0c9dda13-428c-492b-900b-f48562111f93-WOS",
+  "app": "explorer.exe",
+  "instruction": "In the open folder, create a folder named Archive and move every .docx file into it.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}\\a.docx",
+        "text": "a"
+      }
+    },
+    {
+      "write_file": {
+        "path": "{work}\\b.docx",
+        "text": "b"
+      }
+    },
+    {
+      "write_file": {
+        "path": "{work}\\keep.txt",
+        "text": "k"
+      }
+    },
+    {
+      "launch": {
+        "app": "explorer.exe",
+        "args": [
+          "{work}"
+        ]
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_exists": {
+        "path": "{work}\\Archive\\a.docx",
+        "exists": true
+      }
+    },
+    {
+      "file_exists": {
+        "path": "{work}\\Archive\\b.docx",
+        "exists": true
+      }
+    },
+    {
+      "file_exists": {
+        "path": "{work}\\a.docx",
+        "exists": false
+      }
+    },
+    {
+      "file_exists": {
+        "path": "{work}\\b.docx",
+        "exists": false
+      }
+    },
+    {
+      "file_exists": {
+        "path": "{work}\\keep.txt",
+        "exists": true
+      }
+    }
+  ],
+  "human_steps": null,
+  "small": true
+}

@@ -1,0 +1,33 @@
+{
+  "id": "waa-settings-03",
+  "suite": "waa40",
+  "upstream_id": "",
+  "app": "systemsettings.exe",
+  "instruction": "In Settings, make the clock in the taskbar show seconds.",
+  "setup": [
+    {
+      "registry": {
+        "key": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "name": "ShowSecondsInSystemClock",
+        "value": "0"
+      }
+    },
+    {
+      "launch": {
+        "app": "systemsettings.exe",
+        "args": []
+      }
+    }
+  ],
+  "checks": [
+    {
+      "registry_equals": {
+        "key": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "name": "ShowSecondsInSystemClock",
+        "value": "1"
+      }
+    }
+  ],
+  "human_steps": null,
+  "small": false
+}

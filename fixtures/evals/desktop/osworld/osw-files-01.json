@@ -1,0 +1,57 @@
+{
+  "id": "osw-files-01",
+  "suite": "os_world",
+  "upstream_id": "23393935-50c7-4a86-aeea-2b78fd089c5c",
+  "app": "nautilus",
+  "instruction": "Go through all the folders under photos and copy every .jpg file into a folder named cpjpg next to photos.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}/photos/a.jpg",
+        "text": "a"
+      }
+    },
+    {
+      "write_file": {
+        "path": "{work}/photos/trip/b.jpg",
+        "text": "b"
+      }
+    },
+    {
+      "write_file": {
+        "path": "{work}/photos/trip/c.png",
+        "text": "c"
+      }
+    },
+    {
+      "launch": {
+        "app": "nautilus",
+        "args": [
+          "{work}"
+        ]
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_equals": {
+        "path": "{work}/cpjpg/a.jpg",
+        "text": "a"
+      }
+    },
+    {
+      "file_equals": {
+        "path": "{work}/cpjpg/b.jpg",
+        "text": "b"
+      }
+    },
+    {
+      "file_exists": {
+        "path": "{work}/cpjpg/c.png",
+        "exists": false
+      }
+    }
+  ],
+  "human_steps": null,
+  "small": false
+}

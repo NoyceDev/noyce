@@ -1,0 +1,37 @@
+{
+  "id": "waa-notepad-11",
+  "suite": "waa40",
+  "upstream_id": "",
+  "app": "notepad.exe",
+  "instruction": "Open shopping.txt from {work} in Notepad, add \"milk\" on a new line and save it.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}\\shopping.txt",
+        "text": "bread"
+      }
+    },
+    {
+      "launch": {
+        "app": "notepad.exe",
+        "args": []
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_contains": {
+        "path": "{work}\\shopping.txt",
+        "text": "bread"
+      }
+    },
+    {
+      "file_contains": {
+        "path": "{work}\\shopping.txt",
+        "text": "milk"
+      }
+    }
+  ],
+  "human_steps": null,
+  "small": false
+}

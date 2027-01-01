@@ -1,0 +1,25 @@
+{
+  "id": "waa-notepad-02",
+  "suite": "waa40",
+  "upstream_id": "366de66e-cbae-4d72-b042-26390db2b145-WOS",
+  "app": "notepad.exe",
+  "instruction": "Create a new file named draft.txt in {work}, type \"This is a draft.\" into it, and save it.",
+  "setup": [
+    {
+      "launch": {
+        "app": "notepad.exe",
+        "args": []
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_equals": {
+        "path": "{work}\\draft.txt",
+        "text": "This is a draft."
+      }
+    }
+  ],
+  "human_steps": null,
+  "small": true
+}
