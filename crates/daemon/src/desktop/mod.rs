@@ -473,27 +473,65 @@ fn show_session(agent: &str, chat: &str, window: &WindowInfo) {
     });
 }
 
-/// Ends the session when the agent leaves it alone.
+/// Whether the watcher of [`end_when_idle`] runs: one is enough for every call.
+static WATCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Ends the session when the agent leaves it alone, or as soon as its window is closed.
 fn end_when_idle(backend: &Backend) {
+    const LOOK_EVERY: Duration = Duration::from_secs(5);
+    if WATCHING.swap(true, Ordering::SeqCst) {
+        return;
+    }
     let backend = Arc::clone(backend);
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(CACHE_IDLE_SECS + 1)).await;
-        let gone = {
-            let mut desk = desk();
-            let idle = desk
-                .session
-                .as_ref()
-                .is_some_and(|s| s.used.elapsed() > Duration::from_secs(CACHE_IDLE_SECS));
-            idle.then(|| desk.session.take()).flatten()
-        };
-        if let Some(session) = gone {
-            let _ = blocking(move || {
-                backend.release(session.window.window);
-                Ok(())
-            })
-            .await;
-            status::clear();
+        loop {
+            tokio::time::sleep(LOOK_EVERY).await;
+            let Some((window, idle)) = desk().session.as_ref().map(|s| {
+                (
+                    s.window.window,
+                    s.used.elapsed() > Duration::from_secs(CACHE_IDLE_SECS),
+                )
+            }) else {
+                break;
+            };
+            // While a call runs, the call itself finds out.
+            if RUNNING.try_lock().is_err() {
+                continue;
+            }
+            let closed = {
+                let backend = Arc::clone(&backend);
+                blocking(move || {
+                    Ok(backend
+                        .windows()
+                        .is_ok_and(|open| open.iter().all(|w| w.window != window)))
+                })
+                .await
+                .unwrap_or(false)
+            };
+            if !(idle || closed) {
+                continue;
+            }
+            // Only the session that was looked at: a new one may have begun meanwhile.
+            let gone = {
+                let mut desk = desk();
+                let same = desk
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| s.window.window == window);
+                same.then(|| desk.session.take()).flatten()
+            };
+            if let Some(session) = gone {
+                let backend = Arc::clone(&backend);
+                let _ = blocking(move || {
+                    backend.release(session.window.window);
+                    Ok(())
+                })
+                .await;
+                status::clear();
+            }
+            break;
         }
+        WATCHING.store(false, Ordering::SeqCst);
     });
 }
 
