@@ -18,6 +18,10 @@ test.afterAll(async () => { await daemon.stop(); });
 
 const SWITCH = 'Let agents use apps on this computer';
 
+const open = (page: import('@playwright/test').Page) => page.goto(`${daemon.consoleUrl}#/settings/computer-use`);
+/** A fresh load: the app drops the settings address once it has opened it, so it is asked for again. */
+const reopen = async (page: import('@playwright/test').Page) => { await page.reload(); await open(page); };
+
 test('the page sits in the Agents group, with nothing allowed yet', async ({ page }) => {
   await page.goto(`${daemon.consoleUrl}#/settings/Agents`);
   const nav = page.getByRole('navigation', { name: 'Settings sections' });
@@ -30,7 +34,7 @@ test('the page sits in the Agents group, with nothing allowed yet', async ({ pag
 });
 
 test('turning it on stays after a reload', async ({ page }) => {
-  await page.goto(`${daemon.consoleUrl}#/settings/computer-use`);
+  await open(page);
   const one = page.getByRole('switch', { name: SWITCH });
   // A computer with no screen Noyce can use (a server) says so and keeps the switch off.
   await expect(page.getByText('No routines yet.')).toBeVisible();
@@ -42,30 +46,30 @@ test('turning it on stays after a reload', async ({ page }) => {
   const saved = page.waitForResponse((r) => r.url().includes('/settings/features') && r.request().method() === 'POST');
   await one.click();
   expect((await saved).ok()).toBe(true);
-  await page.reload();
+  await reopen(page);
   await expect(one).toHaveAttribute('aria-checked', 'true');
 });
 
 test('the pointer switch stays after a reload', async ({ page }) => {
-  await page.goto(`${daemon.consoleUrl}#/settings/computer-use`);
+  await open(page);
   const one = page.getByRole('switch', { name: "Show the agent's pointer" });
   const before = await one.getAttribute('aria-checked');
   const after = before === 'true' ? 'false' : 'true';
   const saved = page.waitForResponse((r) => r.url().includes('/api/v1/command') && r.request().postData()?.includes('desktop_pointer_set') === true);
   await one.click();
   expect((await saved).ok()).toBe(true);
-  await page.reload();
+  await reopen(page);
   await expect(one).toHaveAttribute('aria-checked', after);
 });
 
 test('an app can be marked look-only and unmarked', async ({ page }) => {
-  await page.goto(`${daemon.consoleUrl}#/settings/computer-use`);
+  await open(page);
   await page.getByRole('textbox', { name: 'Program name' }).fill('outlook.exe');
   await page.getByRole('button', { name: 'Add', exact: true }).click();
   const remove = page.getByRole('button', { name: 'Remove outlook.exe from apps to look at only' });
   await expect(remove).toBeVisible();
   await expect(page.getByRole('textbox', { name: 'Program name' })).toHaveValue('');
-  await page.reload();
+  await reopen(page);
   await remove.click();
   await expect(remove).toBeHidden();
 });
