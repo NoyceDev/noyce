@@ -557,7 +557,20 @@ fn a_password_field_with_the_keyboard_ends_the_hold() {
     // The keyboard goes to the password field while the hold is on. Within the second after
     // which the watch looks, nothing is held any more: a person's click goes through.
     focus("Password");
-    std::thread::sleep(Duration::from_millis(2_500));
+    let secure = || macos_diagnostics().contains("secure keyboard entry true");
+    let until = Instant::now() + Duration::from_secs(3);
+    while !secure() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // Without this the rest shows nothing about Noyce: it is the fixture, or this Mac, that
+    // does not do what a password field does for a person.
+    assert!(
+        secure(),
+        "the password field has the keyboard and secure keyboard entry is not on: {}",
+        macos_diagnostics()
+    );
+    // The watch looks every second.
+    std::thread::sleep(Duration::from_millis(1_500));
     person::clicks(on_box);
     let root = fx.read(|r| ticked(r) == Some(true));
     assert_eq!(
