@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- A signed-in computer with Remote on sent the times its limits are expected to reset to noyce.dev every 5 seconds, also when nothing had changed. It now sends them when they change, and again every 6 hours.
+
 ## 2.7.1 - 2027-01-01
 
 ### Improvements

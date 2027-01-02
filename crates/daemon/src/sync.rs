@@ -378,6 +378,7 @@ pub fn spawn_cloud_sync(
                 let mut backoff_secs = 0u64;
                 let mut push_backoff_secs = 0u64;
                 let mut next_push = tokio::time::Instant::now();
+                let mut resets = ResetSchedule::default();
                 loop {
                     tokio::select! {
                         _ = devices_ticker.tick() => {},
@@ -392,7 +393,9 @@ pub fn spawn_cloud_sync(
                             };
                             // Notices wait on their own. When they cannot be sent, a lost device
                             // is still shut out, and a new one let in, at the next look.
-                            match push_notifications(&client, &db, &auth, &devices).await {
+                            match push_notifications(&client, &db, &auth, &devices, &mut resets)
+                                .await
+                            {
                                 Ok(()) => push_backoff_secs = 0,
                                 Err(error) => {
                                     push_backoff_secs = (push_backoff_secs * 2).clamp(5, 60);
@@ -548,16 +551,126 @@ async fn poll_devices(
     Ok(None)
 }
 
+/// The expected resets stay in the account until they are due, so they are sent when they change,
+/// not on every look at the devices. Only this computer's memory of what the account took stops a
+/// repeat, so a set is also sent again after this long, which puts back rows the account lost in
+/// a way this computer cannot see: each request replaces all rows of one computer, so a copy of
+/// this home that runs elsewhere replaces them, and the account's data can be restored. A row is
+/// otherwise deleted only once it is due, and by then it has left the set here too. Six hours,
+/// because a five-hour limit window changes the set by itself: only a reset that is days away
+/// depends on this, and it is back long before it is due.
+const RESET_SCHEDULE_REFRESH: Duration = Duration::from_secs(6 * 60 * 60);
+/// The shortest time between two requests, whatever the readings do, and the wait after the
+/// first refusal. A reset is minutes away at the least and the account looks for due ones every
+/// five minutes, so nothing is late for it.
+const RESET_SCHEDULE_GAP: Duration = Duration::from_secs(60);
+/// The longest wait between two tries while the account refuses the set or cannot be reached.
+const RESET_SCHEDULE_MAX_WAIT: Duration = Duration::from_secs(60 * 60);
+
+/// The expected resets of one sign-in on this computer, as the account is told them.
+#[derive(Clone, Debug, PartialEq)]
+struct ResetSet {
+    /// Whose they are: another sign-in on this computer starts from nothing.
+    account: String,
+    /// The request: the resets in a fixed order, and this computer.
+    body: Value,
+}
+
+impl ResetSet {
+    fn is_empty(&self) -> bool {
+        self.body["schedules"].as_array().is_none_or(Vec::is_empty)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScheduleStep {
+    Post,
+    Wait,
+}
+
+/// Whether the expected resets go to the account now.
+///
+/// A set that differs from the last one the account took is sent at once, also an empty one, so
+/// the account drops what no longer holds. The set it has is sent again only for the refresh, and
+/// an empty one never. No request follows another within a minute. `attempt` is the set last sent
+/// with when, and `failures` how often in a row it was refused: each refusal doubles the wait,
+/// from a minute to an hour. Refusals of another set do not count, so a change is not held back
+/// by them.
+fn reset_schedule_step(
+    accepted: Option<&ResetSet>,
+    attempt: Option<(&ResetSet, std::time::Instant)>,
+    failures: u32,
+    now: std::time::Instant,
+    wanted: &ResetSet,
+) -> ScheduleStep {
+    let since = attempt.map(|(_, at)| now.saturating_duration_since(at));
+    let failures = match attempt {
+        Some((last, _)) if last == wanted => failures,
+        _ => 0,
+    };
+    if since.is_some_and(|since| since < reset_schedule_wait(failures)) {
+        return ScheduleStep::Wait;
+    }
+    let refresh = failures > 0 || since.is_none_or(|since| since >= RESET_SCHEDULE_REFRESH);
+    if accepted != Some(wanted) || !wanted.is_empty() && refresh {
+        ScheduleStep::Post
+    } else {
+        ScheduleStep::Wait
+    }
+}
+
+/// The wait after a request before the next one: a minute, doubled by each refusal after the
+/// first, an hour at the most.
+fn reset_schedule_wait(failures: u32) -> Duration {
+    RESET_SCHEDULE_GAP
+        .saturating_mul(1 << failures.saturating_sub(1).min(6))
+        .min(RESET_SCHEDULE_MAX_WAIT)
+}
+
+/// What this computer remembers of the expected resets it gave the account. It is kept in memory
+/// only: after a restart the set is sent once more.
+#[derive(Default)]
+struct ResetSchedule {
+    /// The last set the account took.
+    accepted: Option<ResetSet>,
+    /// The set last sent, with when.
+    attempt: Option<(ResetSet, std::time::Instant)>,
+    /// How often in a row the set last sent was refused.
+    failures: u32,
+}
+
+impl ResetSchedule {
+    fn step(&self, now: std::time::Instant, wanted: &ResetSet) -> ScheduleStep {
+        let attempt = self.attempt.as_ref().map(|(set, at)| (set, *at));
+        reset_schedule_step(self.accepted.as_ref(), attempt, self.failures, now, wanted)
+    }
+
+    /// Notes one request and whether the account took the set.
+    fn sent(&mut self, set: ResetSet, at: std::time::Instant, taken: bool) {
+        let again = self.attempt.as_ref().is_some_and(|(last, _)| *last == set);
+        self.failures = match (taken, again) {
+            (true, _) => 0,
+            (false, true) => self.failures.saturating_add(1),
+            (false, false) => 1,
+        };
+        if taken {
+            self.accepted = Some(set.clone());
+        }
+        self.attempt = Some((set, at));
+    }
+}
+
 async fn push_notifications(
     client: &reqwest::Client,
     db: &Arc<Mutex<Database>>,
     auth: &CloudAuth,
     devices: &Value,
+    resets: &mut ResetSchedule,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let Some(brand) = noyce_core::branding::branding() else {
         return Ok(());
     };
-    push_notifications_to_url(client, db, auth, &brand.base_url, devices).await
+    push_notifications_to_url(client, db, auth, &brand.base_url, devices, resets).await
 }
 
 async fn push_notifications_to_url(
@@ -566,6 +679,7 @@ async fn push_notifications_to_url(
     auth: &CloudAuth,
     base_url: &str,
     devices: &Value,
+    resets: &mut ResetSchedule,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // A push leaves this computer through the account and the phone's push service. They see only
     // what the phone needs to open the chat; its words are sealed for the paired phones. Nothing
@@ -606,7 +720,7 @@ async fn push_notifications_to_url(
     // under his key.
     let his = crate::jake::sealed::push_keys(&keys);
     // Arm expected reset notices while a computer is online.
-    let schedules = {
+    let mut schedules = {
         let guard = db.lock().await;
         let settings = guard.get_notification_settings()?;
         let now = chrono::Utc::now();
@@ -638,12 +752,31 @@ async fn push_notifications_to_url(
         }
         schedules
     };
-    let _scheduled = client
-        .post(format!("{base_url}/api/push/schedule"))
-        .bearer_auth(&auth.access_token)
-        .json(&json!({"schedules":schedules,"desktop_id":desktop}))
-        .send()
-        .await;
+    // The same resets are the same set, in whatever order the readings come.
+    schedules.sort_by_cached_key(Value::to_string);
+    let wanted = ResetSet {
+        account: auth.user_id.clone(),
+        body: json!({"schedules":schedules,"desktop_id":desktop}),
+    };
+    let now = std::time::Instant::now();
+    if resets.step(now, &wanted) == ScheduleStep::Post {
+        let taken = client
+            .post(format!("{base_url}/api/push/schedule"))
+            .bearer_auth(&auth.access_token)
+            .json(&wanted.body)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status);
+        resets.sent(wanted, now, taken.is_ok());
+        // The notices below go out all the same.
+        if let Err(error) = taken {
+            tracing::warn!(
+                "Expected limit resets not saved to the account (retry in {}s): {}",
+                reset_schedule_wait(resets.failures).as_secs(),
+                loggable(&error)
+            );
+        }
+    }
 
     for (notice, said) in pending {
         let to = if notice.conversation_id == noyce_store::JAKE {
@@ -2114,9 +2247,16 @@ mod tests {
 
         // 1st attempt: 502 transient error -> stays pending for retry
         assert!(
-            push_notifications_to_url(&client, &shared, &auth, &auth.base_url, &json!({}))
-                .await
-                .is_err()
+            push_notifications_to_url(
+                &client,
+                &shared,
+                &auth,
+                &auth.base_url,
+                &json!({}),
+                &mut ResetSchedule::default(),
+            )
+            .await
+            .is_err()
         );
         assert_eq!(
             shared
@@ -2130,9 +2270,16 @@ mod tests {
 
         // 2nd attempt: 401 revoked pairing -> stays pending, not marked pushed
         assert!(
-            push_notifications_to_url(&client, &shared, &auth, &auth.base_url, &json!({}))
-                .await
-                .is_err()
+            push_notifications_to_url(
+                &client,
+                &shared,
+                &auth,
+                &auth.base_url,
+                &json!({}),
+                &mut ResetSchedule::default(),
+            )
+            .await
+            .is_err()
         );
         assert_eq!(
             shared
@@ -2145,9 +2292,16 @@ mod tests {
         );
 
         // 3rd attempt: 200 duplicate:true -> marked pushed
-        push_notifications_to_url(&client, &shared, &auth, &auth.base_url, &json!({}))
-            .await
-            .expect("ok");
+        push_notifications_to_url(
+            &client,
+            &shared,
+            &auth,
+            &auth.base_url,
+            &json!({}),
+            &mut ResetSchedule::default(),
+        )
+        .await
+        .expect("ok");
         assert!(
             shared
                 .lock()
@@ -2232,6 +2386,7 @@ mod tests {
             &auth,
             &auth.base_url,
             &json!({"devices": [{"id": "phone"}]}),
+            &mut ResetSchedule::default(),
         )
         .await
         .expect("push");
@@ -2311,6 +2466,7 @@ mod tests {
             &auth,
             &base,
             &json!({"desktop_id": desktop, "devices": [{"id": "phone"}]}),
+            &mut ResetSchedule::default(),
         )
         .await
         .expect("push");
@@ -2480,9 +2636,16 @@ mod tests {
             public_key: "pk".to_owned(),
         };
 
-        push_notifications_to_url(&client, &shared, &auth, &auth.base_url, &json!({}))
-            .await
-            .expect("suppressed push succeeds cleanly");
+        push_notifications_to_url(
+            &client,
+            &shared,
+            &auth,
+            &auth.base_url,
+            &json!({}),
+            &mut ResetSchedule::default(),
+        )
+        .await
+        .expect("suppressed push succeeds cleanly");
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         assert_eq!(
             shared
@@ -2493,6 +2656,325 @@ mod tests {
                 .len(),
             1
         );
+        server.abort();
+    }
+
+    const MINUTE: Duration = Duration::from_secs(60);
+    const HOUR: Duration = Duration::from_secs(60 * 60);
+
+    /// One sign-in's expected resets, named by their ids.
+    fn reset_set(account: &str, ids: &[&str]) -> ResetSet {
+        let schedules: Vec<Value> = ids.iter().map(|id| json!({"event_id": id})).collect();
+        ResetSet {
+            account: account.to_owned(),
+            body: json!({"schedules": schedules, "desktop_id": "d"}),
+        }
+    }
+
+    /// How many of the looks the 5-second loop takes in `lasting` would send `wanted`, when the
+    /// account answers each request with `taken`.
+    fn posts_in(
+        schedule: &mut ResetSchedule,
+        from: std::time::Instant,
+        lasting: Duration,
+        wanted: &ResetSet,
+        taken: bool,
+    ) -> u32 {
+        let mut posts = 0;
+        for look in 0..lasting.as_secs() / 5 {
+            let now = from + Duration::from_secs(look * 5);
+            if schedule.step(now, wanted) == ScheduleStep::Post {
+                schedule.sent(wanted.clone(), now, taken);
+                posts += 1;
+            }
+        }
+        posts
+    }
+
+    #[test]
+    fn an_unchanged_reset_schedule_is_not_sent_again() {
+        let start = std::time::Instant::now();
+        let mut schedule = ResetSchedule::default();
+        let resets = reset_set("u1", &["codex:5h"]);
+        assert_eq!(schedule.step(start, &resets), ScheduleStep::Post);
+        schedule.sent(resets.clone(), start, true);
+        // Every look of the 5-second loop for the rest of five hours.
+        assert_eq!(
+            posts_in(
+                &mut schedule,
+                start + Duration::from_secs(5),
+                5 * HOUR,
+                &resets,
+                true
+            ),
+            0
+        );
+    }
+
+    #[test]
+    fn a_changed_reset_schedule_is_sent_at_once() {
+        let start = std::time::Instant::now();
+        let mut schedule = ResetSchedule::default();
+        schedule.sent(reset_set("u1", &["codex:5h"]), start, true);
+        let later = start + 10 * MINUTE;
+        let more = reset_set("u1", &["codex:5h", "claude:week"]);
+        assert_eq!(schedule.step(later, &more), ScheduleStep::Post);
+        schedule.sent(more.clone(), later, true);
+        assert_eq!(
+            schedule.step(later + Duration::from_secs(5), &more),
+            ScheduleStep::Wait
+        );
+        // Readings that go back and forth still make one request a minute at the most.
+        let back = reset_set("u1", &["codex:5h"]);
+        assert_eq!(
+            schedule.step(later + Duration::from_secs(5), &back),
+            ScheduleStep::Wait
+        );
+        assert_eq!(schedule.step(later + MINUTE, &back), ScheduleStep::Post);
+        // The same resets under another sign-in are not the ones the account has.
+        assert_eq!(
+            schedule.step(
+                later + MINUTE,
+                &reset_set("u2", &["codex:5h", "claude:week"])
+            ),
+            ScheduleStep::Post
+        );
+    }
+
+    #[test]
+    fn an_empty_reset_schedule_is_sent_once_after_one_with_resets() {
+        let start = std::time::Instant::now();
+        let mut schedule = ResetSchedule::default();
+        schedule.sent(reset_set("u1", &["codex:5h"]), start, true);
+        let none = reset_set("u1", &[]);
+        // Over two days, so the refresh time passes many times: nothing is left to put back.
+        assert_eq!(
+            posts_in(&mut schedule, start + 5 * MINUTE, 48 * HOUR, &none, true),
+            1
+        );
+        assert_eq!(schedule.accepted, Some(none));
+    }
+
+    #[test]
+    fn a_reset_schedule_is_sent_again_after_the_refresh_time() {
+        let start = std::time::Instant::now();
+        let mut schedule = ResetSchedule::default();
+        let resets = reset_set("u1", &["claude:week"]);
+        schedule.sent(resets.clone(), start, true);
+        let before = start + RESET_SCHEDULE_REFRESH - Duration::from_secs(1);
+        assert_eq!(schedule.step(before, &resets), ScheduleStep::Wait);
+        let due = start + RESET_SCHEDULE_REFRESH;
+        assert_eq!(schedule.step(due, &resets), ScheduleStep::Post);
+        schedule.sent(resets.clone(), due, true);
+        assert_eq!(schedule.step(due + HOUR, &resets), ScheduleStep::Wait);
+        // Four times a day and no more.
+        let mut day = ResetSchedule::default();
+        assert_eq!(posts_in(&mut day, start, 24 * HOUR, &resets, true), 4);
+        // A refresh that was refused is tried again after the wait, not six hours later.
+        let mut refused = ResetSchedule::default();
+        refused.sent(resets.clone(), start, true);
+        refused.sent(resets.clone(), due, false);
+        assert_eq!(
+            refused.step(due + Duration::from_secs(59), &resets),
+            ScheduleStep::Wait
+        );
+        assert_eq!(refused.step(due + MINUTE, &resets), ScheduleStep::Post);
+    }
+
+    #[test]
+    fn a_refused_reset_schedule_waits_longer_each_time_until_it_is_taken_or_changes() {
+        let start = std::time::Instant::now();
+        let resets = reset_set("u1", &["codex:5h"]);
+        let mut schedule = ResetSchedule::default();
+        let mut at = start;
+        let mut waits = Vec::new();
+        for _ in 0..9 {
+            assert_eq!(schedule.step(at, &resets), ScheduleStep::Post);
+            schedule.sent(resets.clone(), at, false);
+            let wait = reset_schedule_wait(schedule.failures);
+            assert_eq!(
+                schedule.step(at + wait - Duration::from_secs(1), &resets),
+                ScheduleStep::Wait
+            );
+            waits.push(wait.as_secs() / 60);
+            at += wait;
+        }
+        assert_eq!(waits, [1, 2, 4, 8, 16, 32, 60, 60, 60]);
+        // A day the account cannot be reached costs a few requests, not 17,280.
+        let mut outage = ResetSchedule::default();
+        assert_eq!(posts_in(&mut outage, start, 24 * HOUR, &resets, false), 29);
+
+        // Other resets are not held back by the refusals of these: only by the minute.
+        let other = reset_set("u1", &["codex:5h", "claude:week"]);
+        let last = at - HOUR;
+        assert_eq!(
+            schedule.step(last + Duration::from_secs(59), &other),
+            ScheduleStep::Wait
+        );
+        assert_eq!(schedule.step(last + MINUTE, &other), ScheduleStep::Post);
+        schedule.sent(other.clone(), last + MINUTE, false);
+        assert_eq!(schedule.failures, 1);
+
+        // Once the account takes a set, the next refusal starts at a minute again.
+        schedule.sent(other.clone(), at, true);
+        assert_eq!(schedule.failures, 0);
+        assert_eq!(schedule.accepted, Some(other.clone()));
+        schedule.sent(resets.clone(), at + HOUR, false);
+        assert_eq!(reset_schedule_wait(schedule.failures), MINUTE);
+        // What the account has is still the set it took.
+        assert_eq!(schedule.accepted, Some(other));
+    }
+
+    #[test]
+    fn after_a_restart_the_reset_schedule_is_sent_once() {
+        let start = std::time::Instant::now();
+        // Nothing is remembered, so the account is told once, also that there is nothing: it may
+        // hold resets from before.
+        let sets: [&[&str]; 2] = [&[], &["codex:5h"]];
+        for ids in sets {
+            let wanted = reset_set("u1", ids);
+            let mut schedule = ResetSchedule::default();
+            assert_eq!(schedule.step(start, &wanted), ScheduleStep::Post);
+            assert_eq!(posts_in(&mut schedule, start, HOUR, &wanted, true), 1);
+        }
+    }
+
+    /// A stand-in for the site that counts what it is asked to schedule and answers `status`.
+    async fn schedule_server(
+        status: axum::http::StatusCode,
+    ) -> (
+        String,
+        Arc<std::sync::Mutex<Vec<Value>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use axum::{Json, Router, extract::State, routing::post};
+        type Seen = Arc<std::sync::Mutex<Vec<Value>>>;
+        let seen = Seen::default();
+        let app = Router::new()
+            .route(
+                "/api/push/schedule",
+                post(
+                    move |State(seen): State<Seen>, Json(body): Json<Value>| async move {
+                        seen.lock().expect("seen").push(body);
+                        (status, Json(json!({"ok": status.is_success()})))
+                    },
+                ),
+            )
+            .with_state(seen.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let base = format!("http://{}", listener.local_addr().expect("addr"));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+        (base, seen, server)
+    }
+
+    /// A database with Remote on and one fresh reading whose limit resets in two hours.
+    fn db_with_a_reset_ahead() -> Database {
+        let mut db = Database::open_in_memory().expect("db");
+        let now = Utc::now();
+        let quota = noyce_core::QuotaSnapshot {
+            provider: "codex".into(),
+            limit_id: "codex".into(),
+            window: noyce_core::QuotaWindow::FiveHour,
+            used_pct: 40.0,
+            resets_at: Some(now + chrono::Duration::hours(2)),
+            plan: None,
+            basis: TrustLevel::Exact,
+            observed_at: now,
+            origin: String::new(),
+        };
+        let read = SourceCheckpoint {
+            file_path: "limits".into(),
+            last_read_offset: 0,
+            file_size: 0,
+            fingerprint: String::new(),
+            last_ingested_at: now,
+        };
+        db.commit_batch(&[], &[], &[], &[], &[quota], &read)
+            .expect("reading");
+        crate::remote_scope::save_settings(
+            &db,
+            &crate::remote_scope::DesktopRemoteSettings {
+                enabled: true,
+                auto_on_lock: false,
+            },
+        )
+        .expect("remote on");
+        db
+    }
+
+    #[tokio::test]
+    async fn the_reset_schedule_is_posted_when_it_changes_not_on_every_pass() {
+        const DESK: &str = "cccccccccccccccccccccccccccccccc";
+        let (base, seen, server) = schedule_server(axum::http::StatusCode::OK).await;
+        let shared = Arc::new(Mutex::new(db_with_a_reset_ahead()));
+        let auth = CloudAuth {
+            user_id: "u1".to_owned(),
+            access_token: "tok".to_owned(),
+            base_url: base.clone(),
+            public_key: "pk".to_owned(),
+        };
+        let client = reqwest::Client::new();
+        let devices = json!({"desktop_id": DESK, "devices": []});
+        let mut resets = ResetSchedule::default();
+        for _ in 0..5 {
+            push_notifications_to_url(&client, &shared, &auth, &base, &devices, &mut resets)
+                .await
+                .expect("pass");
+        }
+        {
+            let seen = seen.lock().expect("seen");
+            assert_eq!(seen.len(), 1, "five passes, one request");
+            assert_eq!(seen[0]["desktop_id"], DESK);
+            assert_eq!(seen[0]["schedules"][0]["event"], "limit_reset");
+            assert_eq!(seen[0]["schedules"][0]["agent"], "Codex");
+        }
+        assert!(resets.accepted.as_ref().is_some_and(|set| !set.is_empty()));
+
+        // The person turns the reset notice off: the account is told once that nothing is left.
+        {
+            let guard = shared.lock().await;
+            let mut settings = guard.get_notification_settings().expect("settings");
+            settings.limit_reset = false;
+            guard.save_notification_settings(&settings).expect("save");
+        }
+        // As if the last request was long ago, not in this same second.
+        resets.attempt = None;
+        for _ in 0..5 {
+            push_notifications_to_url(&client, &shared, &auth, &base, &devices, &mut resets)
+                .await
+                .expect("pass");
+        }
+        let seen = seen.lock().expect("seen").clone();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[1]["schedules"], json!([]));
+        assert!(resets.accepted.as_ref().is_some_and(ResetSet::is_empty));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_refused_reset_schedule_is_not_repeated_on_the_next_pass() {
+        let (base, seen, server) =
+            schedule_server(axum::http::StatusCode::SERVICE_UNAVAILABLE).await;
+        let shared = Arc::new(Mutex::new(db_with_a_reset_ahead()));
+        let auth = CloudAuth {
+            user_id: "u1".to_owned(),
+            access_token: "tok".to_owned(),
+            base_url: base.clone(),
+            public_key: "pk".to_owned(),
+        };
+        let client = reqwest::Client::new();
+        let mut resets = ResetSchedule::default();
+        for _ in 0..5 {
+            // The pass itself does not fail: notices still go out.
+            push_notifications_to_url(&client, &shared, &auth, &base, &json!({}), &mut resets)
+                .await
+                .expect("pass");
+        }
+        assert_eq!(seen.lock().expect("seen").len(), 1);
+        assert_eq!(resets.failures, 1);
+        assert_eq!(resets.accepted, None);
         server.abort();
     }
 

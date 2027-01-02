@@ -16,5 +16,7 @@ Notices older than one hour are discarded.
 
 The queue contains provider names, reset times and notification links. It contains
 no conversation content or provider credentials. Each desktop replaces its own
-future schedules. Disabling reset alerts clears its schedules at the next online
-sync. Revoking push subscriptions prevents delivery.
+future schedules. It sends them when they change and again every six hours, at
+most once a minute, and waits from a minute up to an hour after a refusal.
+Disabling reset alerts clears its schedules at the next online sync. Revoking
+push subscriptions prevents delivery.
