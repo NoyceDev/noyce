@@ -1,7 +1,8 @@
 //! The Linux desktop backend against a real GTK window. These open a small window on the
 //! screen and need a desktop session with an accessibility bus; without one they say so and
-//! pass. The tests that send real mouse and keyboard input run only with
-//! `NOYCE_DESKTOP_INPUT_TESTS=1`, because they take the pointer and the focus for a moment.
+//! pass, or fail with `NOYCE_DESKTOP_MUST_RUN=1`, which CI sets. The tests that send real mouse
+//! and keyboard input run only with `NOYCE_DESKTOP_INPUT_TESTS=1`, because they take the pointer
+//! and the focus for a moment.
 //!
 //! The display decides what is covered: `XDG_SESSION_TYPE=x11` (and no `WAYLAND_DISPLAY`) for
 //! X11, a session with `WAYLAND_DISPLAY` for Wayland. Under `dbus-run-session` nothing of the
@@ -46,6 +47,11 @@ fn screen() -> Option<MutexGuard<'static, ()>> {
     } else {
         return Some(guard);
     };
+    // Where these have to run, as in CI, a screen that cannot be used is a failure.
+    assert!(
+        !std::env::var("NOYCE_DESKTOP_MUST_RUN").is_ok_and(|v| v == "1"),
+        "these tests have to run here and cannot: {missing}"
+    );
     eprintln!("skipped: {missing}");
     None
 }
@@ -708,7 +714,7 @@ fn real_input_types_clicks_and_is_not_taken_for_the_person() {
     ] {
         let refused = b.act(window, 0, &action);
         assert!(
-            matches!(refused, Err(Error::DesktopNoPattern)),
+            matches!(refused, Err(Error::DesktopSecureFocus)),
             "{refused:?}"
         );
     }
@@ -750,6 +756,14 @@ fn the_lock_holds_the_person_back_until_esc() {
     let person = person::Person::new();
     b.bring_to_front(window).expect("front");
     fx.tell("focus proxy");
+    // A line of text, which takes no focus when clicked. The pointer rests there when the lock
+    // begins: a held mouse keeps the place it had, and an earlier test may have left it on Save.
+    let (x, y) = root
+        .find(&|n| n.name == "Row 3")
+        .and_then(|row| row.bounds)
+        .expect("a row")
+        .center();
+    person.points_at(x, y);
     // Shift is down when the lock begins.
     person.holds(SHIFT);
     let save = find(&root, Role::Button, "Save").bounds.expect("bounds");
@@ -772,8 +786,9 @@ fn the_lock_holds_the_person_back_until_esc() {
     assert_eq!(fx.until(|i| i.proxy == "ok").proxy, "ok");
 
     // Noyce's own click goes through the lock; the person's, outside the stop area, does not.
+    // On the line of text: the mouse acts in the app's own window only.
     let clicks = clicks::watch();
-    b.act(window, 0, &Action::ClickAt { x: 1, y: 1 })
+    b.act(window, 0, &Action::ClickAt { x, y })
         .expect("pointer away");
     assert_eq!(clicks.seen(), 1);
     person.clicks();
@@ -861,7 +876,8 @@ fn clicks_in_the_stop_area_pass_the_lock() {
     let before = b.input();
     person.clicks();
     assert_eq!(clicks.seen(), 1, "Stop could not be clicked");
-    assert_eq!(b.input(), before, "a click on Stop is not interference");
+    // A click on Stop is a stop, and the keyboard and mouse are the person's again.
+    assert_eq!(b.input().stop, before.stop + 1);
     // The same lock asked for again with another stop area.
     let elsewhere = Rect {
         x: x + 50,

@@ -413,7 +413,7 @@ fn real_input_types_clicks_and_is_not_taken_for_the_person() {
     // The focus is in the password field now: typing there is refused.
     let refused = b.act(fx.window(), 0, &Action::TypeText("x".into()));
     assert!(
-        matches!(refused, Err(Error::DesktopNoPattern)),
+        matches!(refused, Err(Error::DesktopSecureFocus)),
         "{refused:?}"
     );
 
@@ -557,17 +557,20 @@ fn the_lock_holds_the_person_back_until_esc() {
     wait_for(|| fx.proxy_text() == "ok");
     assert_eq!(fx.proxy_text(), "ok");
 
-    // The stop area stays clickable (here it is the Save button).
+    // The stop area stays clickable (here it is the Save button), and a click there is a stop.
     let (x, y) = save.center();
     person::clicks(x, y);
     wait_for(|| fx.clicks() == 1);
     assert_eq!(fx.clicks(), 1);
+    assert_eq!(b.input().stop, before.stop + 1);
 
-    // Esc: counted as stop, kept from the app, and the keyboard is the person's again at once.
+    // Locked again. Esc: counted as stop, kept from the app, and the keyboard is the person's
+    // again at once.
+    assert!(b.watch_input(lock).expect("lock again"));
     fx.focus_proxy();
     std::thread::sleep(Duration::from_millis(150));
     person::presses_esc();
-    assert_eq!(b.input().stop, before.stop + 1);
+    assert_eq!(b.input().stop, before.stop + 2);
     person::types('b');
     assert_eq!(fx.proxy_text(), "okb");
     // And the click that was held back before now lands.

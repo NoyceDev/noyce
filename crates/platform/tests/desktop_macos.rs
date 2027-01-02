@@ -407,7 +407,7 @@ fn real_input_types_clicks_and_is_not_taken_for_the_person() {
     std::thread::sleep(Duration::from_millis(150));
     let refused = on_window(&Action::TypeText("x".into()));
     assert!(
-        matches!(refused, Err(Error::DesktopNoPattern)),
+        matches!(refused, Err(Error::DesktopSecureFocus)),
         "{refused:?}"
     );
 
@@ -453,11 +453,15 @@ fn the_lock_holds_the_person_back_until_esc() {
     assert_eq!(fx.proxy("ok"), "ok");
     person::clicks(save.center());
     fx.saved(1);
+    // A click there is a stop.
+    assert_eq!(b.input().stop, before.stop + 1);
 
-    // Esc is counted as stop, and the keyboard and mouse are the person's again at once.
+    // Locked again. Esc is counted as stop, and the keyboard and mouse are the person's again
+    // at once.
+    assert!(b.watch_input(lock).expect("lock again"));
     fx.focus_proxy();
     person::presses(ESC);
-    assert_eq!(b.input().stop, before.stop + 1);
+    assert_eq!(b.input().stop, before.stop + 2);
     person::clicks(check.center());
     let root = fx.read(|r| ticked(r) == Some(true));
     assert_eq!(ticked(&root), Some(true));
