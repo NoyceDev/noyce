@@ -15,6 +15,7 @@
 
 - The desktop app no longer says "Noyce could not start" when Noyce was already running in the background.
 - Windows Settings no longer stops responding when an agent opens System > Advanced.
+- When the lock screen or a security prompt of the system takes the screen in the middle of a run of computer use, the run stops there and says so, instead of going on unseen or reporting a refusal of the system.
 - On a Linux desktop whose accessibility setting is off, an agent is told why a Chromium, Electron or Qt app shows no controls and how the person can turn the setting on. Noyce does not change it.
 - A Codex turn that could not run (a model the account may not use, for example) now says why in the chat.
 - In a diff pane of middling width, Close no longer drops to a second row of the header: the file name shortens instead. In the header of any pane whose buttons wrap, such as a file's in a narrow pane or on a phone, Close stays at the end of the first row.

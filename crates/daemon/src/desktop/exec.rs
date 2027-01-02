@@ -22,6 +22,8 @@ use serde::Serialize;
 
 /// How long a step without a check lets the app settle.
 const SETTLE: Duration = Duration::from_millis(300);
+/// What a step says when the lock screen or a security prompt took the screen.
+const SCREEN_TAKEN: &str = "The screen was locked or a security prompt of the system came up, so this step and the ones after it were not done. Nothing is done while the person cannot see it. Try again when they are back.";
 /// How often a check is tried again while it does not hold.
 const POLL: Duration = Duration::from_millis(150);
 
@@ -517,6 +519,12 @@ pub(super) fn run(
             break;
         }
 
+        // Behind the lock screen or a security prompt nothing more is done: controls could
+        // still be pressed there, unseen.
+        if backend.screen_taken() {
+            fail(&mut report, did, SCREEN_TAKEN.to_owned());
+            break;
+        }
         // Ask for the hold again: it ends by itself when nobody does.
         if ctx.lock {
             held = backend.watch_input(mode()).unwrap_or(false);
@@ -574,7 +582,13 @@ pub(super) fn run(
             break;
         }
         if let Err(error) = done {
-            fail(&mut report, did, words(&error));
+            // Input is refused when the screen was taken part way through: say that.
+            let why = if backend.screen_taken() {
+                SCREEN_TAKEN.to_owned()
+            } else {
+                words(&error)
+            };
+            fail(&mut report, did, why);
             break;
         }
         seen = backend.input().user;
@@ -737,6 +751,8 @@ pub(super) mod tests {
         pub(in crate::desktop) pictures: AtomicUsize,
         /// Whether the window was closed.
         gone: std::sync::atomic::AtomicBool,
+        /// The lock screen takes the screen once this many steps were done.
+        taken_after: Option<usize>,
         on_act: OnAct,
     }
 
@@ -816,6 +832,7 @@ pub(super) mod tests {
                 turns_into: Mutex::new(None),
                 pictures: AtomicUsize::new(0),
                 gone: std::sync::atomic::AtomicBool::new(false),
+                taken_after: None,
                 on_act: Box::new(|root, handle, action| {
                     let Some(node) = root.children.iter_mut().find(|n| n.handle == handle) else {
                         return;
@@ -944,6 +961,10 @@ pub(super) mod tests {
             *self.input.lock().expect("input")
         }
         fn release(&self, _window: WindowRef) {}
+        fn screen_taken(&self) -> bool {
+            self.taken_after
+                .is_some_and(|after| self.acted().len() >= after)
+        }
     }
 
     fn by_name(role: Role, name: &str) -> Option<Target> {
@@ -1107,6 +1128,17 @@ pub(super) mod tests {
             }),
             "{watches:?}"
         );
+    }
+
+    #[test]
+    fn nothing_is_done_behind_the_lock_screen() {
+        let mut fake = Fake::settings();
+        fake.taken_after = Some(1);
+        let fill = |text| step(Op::SetText, by_name(Role::Edit, "Address"), Some(text));
+        let report = go(&fake, &[fill("a"), fill("b"), fill("c")], Level::Full, &[]);
+        assert_eq!(report.end, End::Failed(1));
+        assert_eq!(report.steps[1].result, SCREEN_TAKEN);
+        assert_eq!(fake.acted().len(), 1, "the steps after it did not run");
     }
 
     #[test]

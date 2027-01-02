@@ -643,6 +643,10 @@ impl DesktopBackend for LinuxBackend {
         input::seq()
     }
 
+    fn screen_taken(&self) -> bool {
+        matches!(session(), super::DesktopSession::Locked)
+    }
+
     fn release(&self, window: WindowRef) {
         let _ = self.call(move |worker| {
             worker.forget(window.0);

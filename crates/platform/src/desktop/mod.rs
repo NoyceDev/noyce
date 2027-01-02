@@ -145,6 +145,11 @@ pub trait DesktopBackend: Send + Sync {
     fn input(&self) -> InputSeq;
     /// Forgets a window: its controls and its change listeners.
     fn release(&self, window: WindowRef);
+    /// Whether the lock screen or a security prompt of the system has the screen right now, so
+    /// that the person cannot see what is done in their apps.
+    fn screen_taken(&self) -> bool {
+        false
+    }
 }
 
 /// Whether this computer has a desktop session computer use may run in.
