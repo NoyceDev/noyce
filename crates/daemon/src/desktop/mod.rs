@@ -999,7 +999,7 @@ async fn run_steps(
                 after.text()
             }
         }
-        None => "The window could not be read afterwards.".to_owned(),
+        None => "The window closed or could not be read afterwards.".to_owned(),
     };
     let mut reply = content(&tree.window, json!({ "changes": changes }));
     reply["type"] = json!("desktop_ack");

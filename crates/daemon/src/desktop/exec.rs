@@ -443,6 +443,27 @@ pub(super) fn run(
                 report.end = End::Stopped;
                 break;
             }
+            // The step closed its own window (Escape or OK in a question): it did its work.
+            Err(_)
+                if backend
+                    .windows()
+                    .is_ok_and(|open| open.iter().all(|w| w.window != win)) =>
+            {
+                report.steps.push(StepReport {
+                    step: index + 1,
+                    did,
+                    result: "done, and the window closed".to_owned(),
+                });
+                if let Some(next) = steps.get(index + 1) {
+                    report.steps.push(StepReport {
+                        step: index + 2,
+                        did: next.op.as_str().to_owned(),
+                        result: words(&noyce_platform::Error::DesktopWindowGone),
+                    });
+                    report.end = End::Failed(index + 1);
+                }
+                break;
+            }
             Err(why) => {
                 fail(&mut report, did, why);
                 break;
@@ -481,6 +502,8 @@ pub(super) mod tests {
         pub(in crate::desktop) can_hold: bool,
         /// The longest text this system types in one go.
         pub(in crate::desktop) type_max: usize,
+        /// Whether the window was closed.
+        gone: std::sync::atomic::AtomicBool,
         on_act: OnAct,
     }
 
@@ -554,6 +577,7 @@ pub(super) mod tests {
                 input: Mutex::new(InputSeq::default()),
                 can_hold: true,
                 type_max: usize::MAX,
+                gone: std::sync::atomic::AtomicBool::new(false),
                 on_act: Box::new(|root, handle, action| {
                     let Some(node) = root.children.iter_mut().find(|n| n.handle == handle) else {
                         return;
@@ -577,10 +601,13 @@ pub(super) mod tests {
 
     impl DesktopBackend for Fake {
         fn windows(&self) -> Result<Vec<WindowInfo>, noyce_platform::Error> {
+            if self.gone.load(std::sync::atomic::Ordering::Relaxed) {
+                return Ok(Vec::new());
+            }
             Ok(vec![self.info.clone()])
         }
         fn snapshot(&self, window: WindowRef) -> Result<DesktopTree, noyce_platform::Error> {
-            if window != self.info.window {
+            if window != self.info.window || self.gone.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err(noyce_platform::Error::DesktopWindowGone);
             }
             Ok(DesktopTree {
@@ -605,6 +632,9 @@ pub(super) mod tests {
                 .lock()
                 .expect("acts")
                 .push((handle, action.clone()));
+            if *action == Action::CloseWindow {
+                self.gone.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             (self.on_act)(&mut self.root.lock().expect("root"), handle, action);
             Ok(())
         }
@@ -687,6 +717,26 @@ pub(super) mod tests {
             on_step: &|_| {},
         };
         run(fake, &fake.info, steps, &mut IdBook::new(), &ctx)
+    }
+
+    #[test]
+    fn a_step_that_closes_its_window_is_done() {
+        let close = step(Op::CloseWindow, None, None);
+        let report = go(
+            &Fake::settings(),
+            std::slice::from_ref(&close),
+            Level::Full,
+            &[],
+        );
+        assert_eq!(report.end, End::Done);
+        assert_eq!(report.steps[0].result, "done, and the window closed");
+        // A step after it has no window to act in.
+        let save = step(Op::Invoke, by_name(Role::Button, "Save"), None);
+        let fake = Fake::settings();
+        let report = go(&fake, &[close, save], Level::Full, &[]);
+        assert_eq!(report.end, End::Failed(1));
+        assert_eq!(report.steps.len(), 2);
+        assert_eq!(fake.acted().len(), 1);
     }
 
     #[test]
