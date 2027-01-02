@@ -184,7 +184,7 @@ jobs:
             cargo test -p noyce-platform --test desktop_linux -- --test-threads=1
       - name: macOS, a Cocoa window and the accessibility API
         if: runner.os == 'macOS'
-        run: cargo test -p noyce-platform --test desktop_macos -- --test-threads=1
+        run: cargo test -p noyce-platform --test desktop_macos -- --test-threads=1 --show-output
 
   embedded-key:
     needs: changes
