@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use futures_util::future::{Either, join_all, select};
-use futures_util::stream::{StreamExt as _, select_all};
+use futures_util::stream::StreamExt as _;
 use zbus::{Connection, MessageStream};
 
 use super::Shared;
@@ -29,6 +29,10 @@ const INTERFACES: &[&str] = &[
     "org.a11y.atspi.Event.Window",
     "org.a11y.atspi.Event.Focus",
 ];
+/// One rule for all of them. With a rule each, the first fills up with what a new window says
+/// about itself before anybody reads it, the connection stops reading to wait for room, and
+/// the next rule then waits for the connection for good.
+const RULE: &str = "type='signal',path_namespace='/org/a11y/atspi'";
 
 /// Listens on a connection of its own until dropped, so a burst of events never delays a read.
 /// The registry forgets what was asked for when the connection closes, and apps then stop
@@ -40,7 +44,7 @@ pub(super) struct Listener {
 
 impl Listener {
     pub(super) fn start(shared: Arc<Shared>) -> Result<Self, Error> {
-        let (conn, streams) = zbus::block_on(async {
+        let (conn, mut events) = zbus::block_on(async {
             let conn = Bus::open().await?.conn;
             let asked = EVENTS.iter().map(|event| async {
                 conn.call_method(
@@ -58,25 +62,19 @@ impl Listener {
                     code: 0,
                 })?;
             }
-            let mut streams = Vec::new();
-            for interface in INTERFACES {
-                let rule = format!("type='signal',interface='{interface}'");
-                let stream = MessageStream::for_match_rule(rule.as_str(), &conn, None)
-                    .await
-                    .map_err(|_| Error::DesktopOs {
-                        call: "AddMatch",
-                        code: 0,
-                    })?;
-                streams.push(stream);
-            }
-            Ok::<_, Error>((conn, streams))
+            let events = MessageStream::for_match_rule(RULE, &conn, None)
+                .await
+                .map_err(|_| Error::DesktopOs {
+                    call: "AddMatch",
+                    code: 0,
+                })?;
+            Ok::<_, Error>((conn, events))
         })?;
         let ends = conn.clone();
         let thread = std::thread::Builder::new()
             .name("noyce-desktop-events".into())
             .spawn(move || {
                 zbus::block_on(async {
-                    let mut events = select_all(streams);
                     loop {
                         let closed = std::pin::pin!(ends.closed());
                         let Either::Left((Some(Ok(event)), _)) =
@@ -84,7 +82,11 @@ impl Listener {
                         else {
                             break;
                         };
-                        if let Some(sender) = event.header().sender() {
+                        let header = event.header();
+                        let told = header
+                            .interface()
+                            .is_some_and(|i| INTERFACES.contains(&i.as_str()));
+                        if let Some(sender) = header.sender().filter(|_| told) {
                             shared.bump_app(sender.as_str());
                         }
                     }
