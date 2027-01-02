@@ -1449,7 +1449,7 @@ function chatStateLabel(item: ChatT, short = false): string {
  * two agents can be watched and answered side by side. Closing the pane only hides it; the
  * agent keeps running.
  */
-function ChatPane({ paneId, source, chat, limits, position, onChanged, onSwitchedSession, onOpenMain, onClose, onOpenPreview, onOpenChange, onOpenBrowser, onOpenTerminal, onAskSideChat, onOpenChat, onOpenTask }: {
+export function ChatPane({ paneId, source, chat, limits, position, onChanged, onSwitchedSession, onOpenMain, onClose, onOpenPreview, onOpenChange, onOpenBrowser, onOpenTerminal, onAskSideChat, onOpenChat, onOpenTask }: {
   paneId: WorkspacePane;
   source: Source;
   chat: ChatT;

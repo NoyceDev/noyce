@@ -2,8 +2,9 @@
 // Close: the button stays at the end of the first row (issue 1039). The style sheet does that for the
 // header's last control, so two things have to hold in the source: every rule that lets a header wrap
 // comes with the rules that keep Close in place, and Close is the last control of every header.
-// A header that holds buttons with words has to wrap: they do not get narrower, so in a narrow pane a
-// header of one row pushes its last buttons, Close first, past the pane's edge (issue 1065).
+// A header that holds more than a name and a few icons has to wrap: buttons with words, menus and a
+// summary do not get narrower, so in a narrow pane a header of one row pushes its name away and then
+// its last controls, Close first, past the pane's edge (issue 1065).
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -43,15 +44,15 @@ const CLOSE = '> .icon-btn:last-child';
 // `.diff-head.diff-head` only raises the rule above each header's own padding: it is the same header.
 const headOf = (selector) => selector.replaceAll('.diff-head.diff-head', '.diff-head');
 const inside = (rule, other) => other.within.length === 0 || other.within.join() === rule.within.join();
-// The panes whose header wraps at any width, not only on a phone.
-const WRAPS = ['diff-pane', 'term-pane', 'wk-pane'];
+// The panes whose header wraps at any width, not only on a phone: diff and file, terminal, Workers, chat, agent graph.
+const WRAPS = ['ag-pane', 'chat-pane', 'diff-pane', 'term-pane', 'wk-pane'];
 
 test('a pane header that may wrap keeps Close on its first row', () => {
   const wrapping = sheet.flatMap((rule) => (/flex-wrap:\s*wrap\b/.test(rule.body)
     ? rule.selectors.filter((it) => /\.diff-head(:has\([^)]*\))?$/.test(it)).map((selector) => ({ rule, head: selector.replace(/:has\([^)]*\)$/, '') }))
     : []));
-  // The diff, file, terminal and Workers panes at any width, the diff's narrow layout, and every header on a phone.
-  assert.deepEqual([...new Set(wrapping.map((it) => it.head))].sort(), ['.diff-head', ...WRAPS.map((pane) => `.${pane} > .diff-head`)]);
+  // The panes of WRAPS at any width, the diff's narrow layout, and every header on a phone.
+  assert.deepEqual([...new Set(wrapping.map((it) => it.head))].sort(), ['.diff-head', ...WRAPS.map((pane) => `.${pane} > .diff-head`)].sort());
   assert.ok(wrapping.some((it) => it.head === '.diff-head' && it.rule.within.join() === '@media (max-width: 760px)'), 'headers wrap on a phone');
   for (const { rule, head } of wrapping) {
     const where = `${head} in ${rule.within.join(' ') || 'the whole sheet'}`;
@@ -93,25 +94,36 @@ test('a header with more than a name and icons wraps, and its name keeps some ro
   // Buttons with words, menus and the like are as wide as their words. Icons and the drag handle are small and few.
   const small = new Set(['Icon', 'PaneDragHandle']);
   const found = [];
+  let browser = 0;
   for (const { name, text } of pages) {
-    for (let start = text.indexOf(`${HEADER}">`); start >= 0; start = text.indexOf(`${HEADER}">`, start + 1)) {
+    for (let start = text.indexOf(HEADER); start >= 0; start = text.indexOf(HEADER, start + 1)) {
       const inner = text.slice(start, text.indexOf('</header>', start));
       const wide = /className=(?:"|\{`)(?:[^"`]* )?btn[ "`]/.test(inner) || [...inner.matchAll(/<([A-Z]\w*)/g)].some((tag) => !small.has(tag[1]));
       if (!wide) continue;
       const around = [...text.slice(Math.max(0, start - 600), start).matchAll(/<(?:section|div|aside)[^>]*className=(?:"|\{`)([^"`]+)/g)].pop();
       const where = `${name}:${text.slice(0, start).split('\n').length}`;
       assert.ok(around, `${where}: the header is in a pane`);
-      const pane = around[1].split(/[ $]/).find((it) => WRAPS.includes(it));
+      const classes = around[1].split(/[ $]/);
+      if (classes.includes('browser-pane')) { browser += 1; continue; }
+      const pane = classes.find((it) => WRAPS.includes(it));
       assert.ok(pane, `${where}: the header of "${around[1]}" holds more than a name and icons, so it has to wrap (see WRAPS)`);
       found.push(pane);
     }
   }
-  assert.deepEqual([...new Set(found)].sort(), WRAPS, 'the diff, file, terminal and Workers headers are the ones with such buttons');
+  assert.deepEqual([...new Set(found)].sort(), WRAPS, 'the headers with such controls are the ones that wrap');
   for (const pane of WRAPS) {
     const named = sheet.find((rule) => rule.within.length === 0 && rule.selectors.includes(`.${pane} > .diff-head > .grow`) && /min-width:/.test(rule.body));
     assert.ok(named, `.${pane}: the name in its header has a least width`);
     assert.match(named.body, /min-width:\s*[1-9][\d.]*rem/, `.${pane}: the buttons wrap before the name is gone`);
   }
+  // The browser's header is the one that stays a single row. Its button with words, Tabs (n), shows only on a
+  // phone, where every header wraps; on a wider screen the profile's name shortens and "Browser" stays whole.
+  assert.equal(browser, 1, 'the browser pane has one header');
+  const rule = (selector, within = '') => sheet.find((it) => it.within.join() === within && it.selectors.includes(selector));
+  assert.match(rule('.browser-switcher')?.body ?? '', /display:\s*none/, 'Tabs (n) is not shown on a wide screen');
+  assert.match(rule('.browser-switcher', '@media (max-width: 760px)')?.body ?? '', /display:\s*inline-flex/, 'Tabs (n) is shown on a phone');
+  assert.match(rule('.browser-pane-head > .grow')?.body ?? '', /min-width:\s*max-content/, '"Browser" stays whole');
+  assert.match(rule('.browser-profile-chip > span:last-child')?.body ?? '', /text-overflow:\s*ellipsis/, "the profile's name shortens");
 });
 
 test('Close is the last control of every pane header', () => {
