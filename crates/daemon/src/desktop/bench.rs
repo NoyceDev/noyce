@@ -45,9 +45,7 @@ pub(super) fn allows(arm: Arm, action: &str, steps: &Value) -> Result<(), String
     let fits = match arm {
         Arm::TreeBatch => true,
         Arm::TreeSingle => count <= 1,
-        Arm::ScreenshotOnly => {
-            action != "snapshot" && count <= 1 && steps.iter().all(by_picture)
-        }
+        Arm::ScreenshotOnly => action != "snapshot" && count <= 1 && steps.iter().all(by_picture),
         Arm::Replay => matches!(
             action,
             "routine_run" | "routines" | "windows" | "snapshot" | "stop"

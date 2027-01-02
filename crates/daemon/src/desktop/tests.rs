@@ -1003,7 +1003,10 @@ async fn arm_restrictions() {
     ]);
     for arm in [Arm::TreeSingle, Arm::ScreenshotOnly] {
         let refused = bench::allows(arm, "act", &by_id).expect_err("two steps");
-        assert!(refused.starts_with("act takes one step per call"), "{refused}");
+        assert!(
+            refused.starts_with("act takes one step per call"),
+            "{refused}"
+        );
     }
     let clicked = ask(
         Arm::ScreenshotOnly,
