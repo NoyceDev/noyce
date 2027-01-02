@@ -39,7 +39,7 @@ The server exposes the Noyce tools below, plus one typed tool for each connected
   when asked. `routine_save` keeps the steps that just worked under a name, `routine_run` replays
   them and `routines` lists them. The person is asked for each app (once, for 10 minutes or
   always; from a phone for 10 minutes at most) and again for every step marked as one that cannot
-  be taken back (a control named Send, Delete, Pay and the like, Ctrl+Enter in a text field, deleting past the bin, and Yes in a small window that asks about one of these). Password managers, banking apps, terminals and other agents' apps can be looked
+  be taken back (a control named Send, Delete, Pay and the like, Ctrl+Enter in a window that has a Send button, deleting past the bin, and Yes in a small window that asks about one of these). Password managers, banking apps, terminals and other agents' apps can be looked
   at only; Noyce itself and windows that run as administrator are refused, and passwords are
   neither read nor typed. One chat uses the computer at a time. While steps run, the person's
   mouse and keyboard are held back where the system allows it; Esc or Stop ends the run and takes

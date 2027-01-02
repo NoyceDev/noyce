@@ -141,10 +141,46 @@ pub const CONSEQUENTIAL_WORDS: &[(&str, &[&str])] = &[
     ),
 ];
 
+/// The words of a button that sends what was written: a message, a post, a form. Ctrl+Enter
+/// presses such a button in the window that has one.
+const SENDING_WORDS: &[&str] = &[
+    "send",
+    "submit",
+    "publish",
+    "post",
+    "senden",
+    "absenden",
+    "einreichen",
+    "veröffentlichen",
+    "envoyer",
+    "soumettre",
+    "publier",
+    "enviar",
+    "publicar",
+    "submeter",
+    "invia",
+    "inviare",
+    "pubblica",
+];
+
+/// Whether a control's name says it sends what was written. Whole words only.
+#[must_use]
+pub(super) fn names_sending(name: &str) -> bool {
+    has_entry(name, SENDING_WORDS.iter())
+}
+
 /// Whether a control's name says it does one of those things. Whole words only, so "Sender
 /// name" and "Formatting" do not count; `&` accelerators and a trailing "..." are ignored.
 #[must_use]
 pub fn names_consequence(name: &str) -> bool {
+    has_entry(
+        name,
+        CONSEQUENTIAL_WORDS.iter().flat_map(|(_, list)| list.iter()),
+    )
+}
+
+/// Whether the name holds one of the entries as whole words, in order.
+fn has_entry<'a>(name: &str, mut entries: impl Iterator<Item = &'a &'a str>) -> bool {
     let clean: String = name
         .chars()
         .filter(|c| *c != '&')
@@ -154,13 +190,10 @@ pub fn names_consequence(name: &str) -> bool {
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .collect();
-    CONSEQUENTIAL_WORDS
-        .iter()
-        .flat_map(|(_, list)| list.iter())
-        .any(|entry| {
-            let wanted: Vec<&str> = entry.split(' ').collect();
-            words.windows(wanted.len()).any(|w| w == wanted.as_slice())
-        })
+    entries.any(|entry| {
+        let wanted: Vec<&str> = entry.split(' ').collect();
+        words.windows(wanted.len()).any(|w| w == wanted.as_slice())
+    })
 }
 
 #[cfg(test)]

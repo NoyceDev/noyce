@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::node::{ActionKind, DesktopNode, NodeId, Role, WindowInfo};
 use super::selector::{self, Selector};
-use super::words::names_consequence;
+use super::words::{names_consequence, names_sending};
 
 /// Most steps in one batch.
 pub const MAX_STEPS: usize = 20;
@@ -904,11 +904,6 @@ pub fn is_consequential(
     match step.op {
         Op::Invoke | Op::Select | Op::Click | Op::Drag => names(node),
         Op::Key => match step.value.as_deref().and_then(|v| parse_key(v).ok()) {
-            // Sends the message in mail and chat apps. A bare surface (a canvas, a window's
-            // own background) holds no message to send.
-            Some(k) if k.key == "enter" && (k.ctrl || k.meta) => !node
-                .or(focused)
-                .is_some_and(|f| matches!(f.role, Role::Pane | Role::Window | Role::Image)),
             // Deletes for good, past the bin, whatever is selected: Shift+Delete, and
             // Option+Command+Delete on a Mac. In a text field it only edits the text.
             Some(k)
@@ -961,11 +956,47 @@ fn asks_consequence(window: &DesktopNode) -> bool {
             .is_some()
 }
 
+/// Whether the step is Ctrl+Enter (Command+Enter on a Mac) in a window that has something to
+/// send: a control that can be pressed and whose name says send, post, submit or publish.
+/// There the key sends the message or the form. In a window with nothing to send (a picture
+/// editor, where it ends a text edit) it only confirms what is being typed.
+fn sends_with_key(
+    step: &Step,
+    node: Option<&DesktopNode>,
+    focused: Option<&DesktopNode>,
+    root: &DesktopNode,
+) -> bool {
+    let chord = step.op == Op::Key
+        && step
+            .value
+            .as_deref()
+            .and_then(|v| parse_key(v).ok())
+            .is_some_and(|k| k.key == "enter" && (k.ctrl || k.meta));
+    if !chord {
+        return false;
+    }
+    let at = node.or(focused);
+    // A bare surface (a canvas, a window's own background) holds no message to send.
+    if at.is_some_and(|f| matches!(f.role, Role::Pane | Role::Window | Role::Image)) {
+        return false;
+    }
+    at.and_then(|at| window_around(root, at))
+        .unwrap_or(root)
+        .find(&|n| {
+            names_sending(&n.name)
+                && n.actions
+                    .iter()
+                    .any(|a| matches!(a, ActionKind::Invoke | ActionKind::Toggle))
+        })
+        .is_some()
+}
+
 /// Whether the step answers a small window that asks about something that cannot be taken back
 /// ("Are you sure you want to permanently delete this file?"): there the button is only called
 /// Yes or OK, and the consequence is in the question the window asks. Pressing a button counts,
 /// and so does every key that can press one: Enter wherever the keyboard is, Space on a button,
-/// and a letter, which is a button's shortcut there.
+/// and a letter, which is a button's shortcut there. Ctrl+Enter in a window that has a Send
+/// button counts too: it presses that button.
 #[must_use]
 pub fn answers_consequence(
     step: &Step,
@@ -973,6 +1004,9 @@ pub fn answers_consequence(
     focused: Option<&DesktopNode>,
     root: &DesktopNode,
 ) -> bool {
+    if sends_with_key(step, node, focused, root) {
+        return true;
+    }
     let at = node.or(focused.filter(|_| step.target.is_none()));
     let on_button = at.is_none_or(|n| n.role == Role::Button);
     let presses = match step.op {
@@ -1751,10 +1785,16 @@ mod tests {
             Some(&search)
         ));
         // The keyboard is on a bare pane, the step sends from the compose box.
-        assert!(is_consequential(
+        let mut mail = node(Role::Window, "New message", &[]);
+        mail.children = vec![
+            body.clone(),
+            node(Role::Button, "Send", &[ActionKind::Invoke]),
+        ];
+        assert!(answers_consequence(
             &on("ctrl+enter"),
-            Some(&body),
-            Some(&canvas)
+            mail.children.first(),
+            Some(&canvas),
+            &mail
         ));
         assert!(!is_consequential(
             &on("shift+delete"),
@@ -1809,12 +1849,31 @@ mod tests {
         let delete = node(Role::Button, "Delete", &[ActionKind::Invoke]);
         let body = node(Role::Edit, "Message body", &[ActionKind::SetValue]);
         let key = |value| step(Op::Key, None, Some(value));
-        // Ctrl+Enter sends wherever the keyboard is.
-        assert!(is_consequential(&key("ctrl+enter"), None, Some(&body)));
-        assert!(is_consequential(&key("ctrl+enter"), None, None));
+        // Ctrl+Enter sends in a window that has something to send, wherever the keyboard is.
+        let mut mail = node(Role::Window, "New message", &[]);
+        mail.children = vec![
+            body.clone(),
+            node(Role::Pane, "", &[]),
+            node(Role::Button, "Send", &[ActionKind::Invoke]),
+        ];
+        let sends = |at: Option<&DesktopNode>, root: &DesktopNode| {
+            answers_consequence(&key("ctrl+enter"), None, at, root)
+        };
+        assert!(sends(mail.children.first(), &mail));
+        assert!(sends(None, &mail));
         // On a bare canvas it only ends the editing of a text layer.
-        let canvas = node(Role::Pane, "", &[]);
-        assert!(!is_consequential(&key("ctrl+enter"), None, Some(&canvas)));
+        assert!(!sends(mail.children.get(1), &mail));
+        // A picture editor has nothing to send: the key ends a text edit from a panel's field,
+        // and a Delete layer button beside it changes nothing about that.
+        let mut editor = node(Role::Window, "Photoshop", &[]);
+        editor.children = vec![
+            node(Role::Edit, "Character", &[ActionKind::SetValue]),
+            node(Role::Button, "Delete layer", &[ActionKind::Invoke]),
+            node(Role::Text, "Post", &[]),
+        ];
+        assert!(!sends(editor.children.first(), &editor));
+        assert!(!sends(None, &editor));
+        assert!(!is_consequential(&key("ctrl+enter"), None, Some(&body)));
         assert!(!is_consequential(&key("enter"), None, Some(&body)));
         // Deleting past the bin asks; in a text field the same keys only edit.
         let file = node(Role::ListItem, "notes.txt", &[ActionKind::Select]);
