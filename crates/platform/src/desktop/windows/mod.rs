@@ -127,6 +127,21 @@ const WATCHED_EVENTS: &[UIA_EVENT_ID] = &[
     UIA_Invoke_InvokedEventId,
 ];
 
+/// How long an app is left alone after something was pressed in it, before it is read again.
+/// Windows Settings, read in the first milliseconds after System > Advanced was pressed, stops
+/// for good, with any program that reads it (its own thread never comes back; seen on Windows
+/// 11 26300 with a plain UI Automation client too). Read 50 ms later it is fine.
+const TAKE_IN: Duration = Duration::from_millis(60);
+
+/// Whether an action may make the app go somewhere else, so that it gets [`TAKE_IN`]. Text
+/// being typed, the pointer moving and scrolling do not.
+const fn rests_after(action: &Action) -> bool {
+    !matches!(
+        action,
+        Action::TypeText(_) | Action::Hover { .. } | Action::Scroll(_) | Action::ScrollAt { .. }
+    )
+}
+
 struct Cached {
     tree: Tree<IUIAutomationElement>,
     used: Instant,
@@ -335,6 +350,9 @@ impl Worker {
     fn act(&mut self, window: WindowRef, handle: u32, action: &Action) -> Result<(), Error> {
         Self::usable(window)?;
         let done = self.act_inner(window, handle, action);
+        if done.is_ok() && rests_after(action) {
+            std::thread::sleep(TAKE_IN);
+        }
         // Whatever the app reports, what Noyce just did counts as a change.
         self.shared.bump(window.0);
         done
@@ -563,4 +581,23 @@ pub(super) fn backend() -> Result<Arc<dyn DesktopBackend>, Error> {
             call: "UI Automation",
             code: 0,
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_app_is_left_alone_after_a_press_and_not_while_text_is_typed() {
+        for pressed in [
+            Action::Invoke,
+            Action::Select,
+            Action::Toggle,
+            Action::Expand(true),
+            Action::ClickAt { x: 1, y: 1 },
+        ] {
+            assert!(rests_after(&pressed), "{pressed:?}");
+        }
+        assert!(!rests_after(&Action::TypeText("a".to_owned())));
+    }
 }
