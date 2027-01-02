@@ -1,0 +1,33 @@
+{
+  "id": "waa-notepad-13",
+  "suite": "waa40",
+  "upstream_id": "",
+  "app": "notepad.exe",
+  "instruction": "Rewrite the text in the open file in capital letters and save it.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}\\upper.txt",
+        "text": "quarterly results"
+      }
+    },
+    {
+      "launch": {
+        "app": "notepad.exe",
+        "args": [
+          "{work}\\upper.txt"
+        ]
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_equals": {
+        "path": "{work}\\upper.txt",
+        "text": "QUARTERLY RESULTS"
+      }
+    }
+  ],
+  "human_steps": 3,
+  "small": false
+}

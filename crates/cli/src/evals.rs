@@ -1,8 +1,11 @@
-//! `noyce evals handoff`: run the handoff quality evals and print a report (ADR 0055).
+//! `noyce evals`: run the handoff quality evals (ADR 0055) or the desktop benchmark and print a
+//! report.
 
 use anyhow::{Context, Result};
 use clap::Subcommand;
+use noyce_core::desktop_eval::{Arm, DesktopCase, Suite};
 use noyce_core::handoff_eval::{Comparison, EvalReport};
+use noyce_daemon::desktop_eval;
 use std::path::PathBuf;
 
 /// Evaluation suites.
@@ -26,11 +29,142 @@ pub(crate) enum EvalsCommands {
         #[arg(long, requires = "compare")]
         gate: bool,
     },
+    /// Let agents do small tasks in desktop apps and measure how well that goes. Report only.
+    Desktop(DesktopArgs),
+}
+
+/// What `noyce evals desktop` runs.
+#[derive(clap::Args, Debug)]
+pub(crate) struct DesktopArgs {
+    /// The set of cases: waa40 (Windows), osworld (Linux) or macos.
+    #[arg(long, default_value = "waa40", value_parser = suite)]
+    suite: Suite,
+    /// Only the cases of the short run.
+    #[arg(long)]
+    small: bool,
+    /// Only this case. Can be given more than once.
+    #[arg(long = "case", value_name = "ID")]
+    cases: Vec<String>,
+    /// The agent to run. Can be given more than once.
+    #[arg(long = "agent", required = true, value_parser = ["claude-code", "codex", "antigravity"])]
+    agents: Vec<String>,
+    /// How the agent is given the desktop: screenshot-only, tree-single, tree-batch or replay.
+    /// Can be given more than once; every one when left out.
+    #[arg(long = "arm", value_parser = str::parse::<Arm>)]
+    arms: Vec<Arm>,
+    /// How often each case is run.
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
+    runs: u32,
+    /// The model an agent runs, as `agent=model`, instead of the agent's own default. Can be
+    /// given more than once.
+    #[arg(long = "model", value_name = "AGENT=MODEL", value_parser = agent_model)]
+    models: Vec<(String, String)>,
+    /// Print the report as JSON.
+    #[arg(long)]
+    json: bool,
+    /// Use the `*.json` cases in this folder instead of the built-in ones.
+    #[arg(long)]
+    dir: Option<PathBuf>,
+    /// Where to store the report, instead of the `evals` folder of Noyce.
+    #[arg(long)]
+    out: Option<PathBuf>,
+}
+
+fn agent_model(word: &str) -> Result<(String, String), String> {
+    match word.split_once('=') {
+        Some((agent, model)) if !agent.is_empty() && !model.is_empty() => {
+            Ok((agent.to_owned(), model.to_owned()))
+        }
+        _ => Err("write it as agent=model, such as codex=gpt-6-luna".to_owned()),
+    }
+}
+
+/// The word for a suite on the command line.
+const SUITES: [(&str, Suite, &str); 3] = [
+    ("waa40", Suite::Waa40, "Windows"),
+    ("osworld", Suite::OsWorld, "Linux"),
+    ("macos", Suite::Macos, "macOS"),
+];
+
+fn suite(word: &str) -> Result<Suite, String> {
+    SUITES
+        .iter()
+        .find(|(name, ..)| *name == word)
+        .map(|(_, suite, _)| *suite)
+        .ok_or_else(|| "use waa40, osworld or macos".to_owned())
+}
+
+/// The cases asked for. An id that is not among them is an error, not a shorter run.
+fn chosen(args: &DesktopArgs, all: Vec<DesktopCase>) -> Result<Vec<DesktopCase>> {
+    let of_suite: Vec<DesktopCase> = all.into_iter().filter(|c| c.suite == args.suite).collect();
+    for id in &args.cases {
+        anyhow::ensure!(
+            of_suite.iter().any(|case| case.id == *id),
+            "There is no case {id} in this suite."
+        );
+    }
+    let cases: Vec<DesktopCase> = of_suite
+        .into_iter()
+        .filter(|case| !args.small || case.small)
+        .filter(|case| args.cases.is_empty() || args.cases.contains(&case.id))
+        .collect();
+    anyhow::ensure!(!cases.is_empty(), "No case fits what you asked for.");
+    Ok(cases)
+}
+
+async fn run_desktop(args: DesktopArgs) -> Result<()> {
+    let (word, _, system) = SUITES
+        .into_iter()
+        .find(|(_, suite, _)| *suite == args.suite)
+        .context("unknown suite")?;
+    anyhow::ensure!(
+        desktop_eval::suite_here() == Some(args.suite),
+        "The {word} suite runs on {system} only."
+    );
+    let all = match &args.dir {
+        Some(dir) => desktop_eval::cases_in(dir)
+            .with_context(|| format!("could not read the cases in {}", dir.display()))?,
+        None => noyce_core::desktop_eval::embedded_cases().map_err(anyhow::Error::msg)?,
+    };
+    let cases = chosen(&args, all)?;
+    let arms = if args.arms.is_empty() {
+        Arm::ALL.to_vec()
+    } else {
+        args.arms.clone()
+    };
+    eprintln!(
+        "The agent will use your mouse and keyboard. Esc stops what it is doing; Ctrl+C here ends the benchmark."
+    );
+    let plan = desktop_eval::Plan {
+        cases: &cases,
+        agents: &args.agents,
+        arms: &arms,
+        runs: args.runs,
+    };
+    let launcher = desktop_eval::NoyceLauncher::with_models(args.models.clone());
+    let report = desktop_eval::run_suite(plan, &launcher, |line| eprintln!("{line}")).await?;
+    // Printed first, so that a report that cannot be stored is not lost.
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print!("{}", noyce_core::desktop_eval::render_markdown(&report));
+    }
+    let path = args.out.unwrap_or_else(|| {
+        let at = chrono::Local::now().format("%Y-%m-%d-%H%M%S");
+        noyce_platform::noyce_home()
+            .join("evals")
+            .join(format!("desktop-{word}-{at}.json"))
+    });
+    desktop_eval::save_report(&path, &report)
+        .with_context(|| format!("could not store the report at {}", path.display()))?;
+    eprintln!("Stored in {}", path.display());
+    Ok(())
 }
 
 /// Runs an evals subcommand. A low score never fails the command: this is a report.
-pub(crate) fn run(action: EvalsCommands) -> Result<()> {
+pub(crate) async fn run(action: EvalsCommands) -> Result<()> {
     match action {
+        EvalsCommands::Desktop(args) => run_desktop(args).await,
         EvalsCommands::Handoff {
             json,
             compare: true,
@@ -167,6 +301,73 @@ fn render(report: &EvalReport) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use clap::Parser as _;
+
+    #[derive(clap::Parser)]
+    struct Line {
+        #[command(subcommand)]
+        action: EvalsCommands,
+    }
+
+    fn desktop(words: &str) -> Result<DesktopArgs, String> {
+        let words = ["evals", "desktop"]
+            .into_iter()
+            .chain(words.split_whitespace());
+        match Line::try_parse_from(words)
+            .map_err(|e| e.to_string())?
+            .action
+        {
+            EvalsCommands::Desktop(args) => Ok(args),
+            EvalsCommands::Handoff { .. } => Err("handoff".to_owned()),
+        }
+    }
+
+    #[test]
+    fn desktop_arguments() {
+        let args = desktop("--agent codex").expect("defaults");
+        assert_eq!((args.suite, args.runs), (Suite::Waa40, 1));
+        assert!(args.arms.is_empty() && !args.small && !args.json);
+        let args = desktop(
+            "--suite osworld --agent codex --agent claude-code --arm replay --arm tree-batch --runs 3 --case a --case b --json",
+        )
+        .expect("all");
+        assert_eq!(args.suite, Suite::OsWorld);
+        assert_eq!(args.agents, ["codex", "claude-code"]);
+        assert_eq!(args.arms, [Arm::Replay, Arm::TreeBatch]);
+        assert_eq!((args.runs, args.cases.len()), (3, 2));
+        for wrong in [
+            "",
+            "--agent ../x",
+            "--agent codex --arm fast",
+            "--agent codex --suite windows",
+            "--agent codex --runs 0",
+        ] {
+            assert!(desktop(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn only_cases_that_exist_are_chosen() {
+        let all = || noyce_core::desktop_eval::embedded_cases().expect("cases");
+        let small = chosen(&desktop("--agent codex --small").expect("args"), all());
+        let small = small.expect("small");
+        assert_eq!(small.len(), 8);
+        let one = format!("--agent codex --case {}", small[0].id);
+        let one = chosen(&desktop(&one).expect("args"), all()).expect("one");
+        assert_eq!(one.len(), 1);
+        let none = chosen(&desktop("--agent codex --case nope").expect("args"), all());
+        assert!(none.expect_err("unknown").to_string().contains("nope"));
+    }
+
+    #[tokio::test]
+    async fn a_suite_of_another_system_is_refused() {
+        let other = if cfg!(windows) { "osworld" } else { "waa40" };
+        let args = desktop(&format!("--agent codex --suite {other}")).expect("args");
+        let refused = run_desktop(args).await.expect_err("refused").to_string();
+        assert!(refused.contains("only."), "{refused}");
+    }
+
     #[test]
     fn report_lists_each_case_provider_and_total() {
         let report = noyce_daemon::handoff_eval::run_embedded().expect("run");

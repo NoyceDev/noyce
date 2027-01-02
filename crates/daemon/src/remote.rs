@@ -899,7 +899,7 @@ async fn run_connection(
                 // told apart only by arrival order, which the concurrent reads below do not keep.
                 let request_id = value.get("request_id").filter(|id| id.is_string()).cloned();
                 if request_type.as_str()==Some("interrupt") {room.activity().await;}
-                if matches!(request_type.as_str(),Some("terminal_screen"|"terminal_input"|"terminal_subscribe"|"terminal_unsubscribe"|"activity"|"prompt"|"go_back"|"go_back_undo"|"launch"|"switch"|"workspaces"|"schedule"|"cancel_schedule"|"requeue_message"|"dismiss_message"|"send_now" | "send_all"|"resume_on_reset"|"approval"|"repo_files"|"repo_file"|"read_document"|"read_media"|"save_repo_file"|"workspace_terminal"|"close_workspace_terminal"|"changes"|"artifacts"|"upload_attachment"|"quick_actions"|"continue_here"|"worktree_status"|"worktree_merge"|"worktree_discard"|"worktree_open_pr"|"worktree_archive"|"worktree_recover"|"git_pr_status"|"git_stage"|"git_unstage"|"git_commit"|"git_push"|"git_sync"|"git_branches" | "git_switch_branch"|"git_open_pr"|"git_stashes"|"git_stash_apply"|"git_stash_pop"|"git_stash_drop"|"git_log"|"git_commit_diff"|"git_file_diff"|"git_apply_selection"|"git_discard_file"|"git_pull"|"git_amend"|"git_force_push_preview"|"git_force_push"|"git_repo_state"|"git_conflict_details"|"git_continue"|"git_abort"|"git_write_commit_message"|"git_merge_pr"|"git_approve_pr"|"git_ready_pr"|"git_unapprove_pr"|"worktree_ports"|"worktree_move"|"approvals"|"trust_folder"|"profiles"|"save_profile"|"delete_profile"|"unified_profiles"|"unified_profile_save"|"unified_profile_delete"|"unified_profile_activate"|"unified_profile_resolve"|"unified_profile_agent_enabled"|"unified_profile_agent_unlink"|"tasks"|"task_preview"|"task_start_worktree"|"orchestration_list"|"orchestration_add"|"orchestration_create"|"orchestration_run"|"orchestration_cancel"|"orchestration_cleanup"|"orchestration_worker_update"|"remote_design_start"|"remote_design_status"|"remote_design_frame"|"remote_design_input"|"remote_design_revoke"|"playwright_status"|"playwright_configure"|"playwright_run"|"playwright_cancel"|"android_devices"|"android_action"|"ios_simulators"|"ios_action"|"desktop_qa_windows"|"desktop_qa_authorize"|"desktop_qa_action"|"desktop_qa_stop"|"host_capabilities"|"host_readiness"|"set_profile_secret"|"host_repo_map_get"|"host_repo_map_set"|"host_affinity_get"|"host_affinity_set"|"byovm_auto_clone_set"|"preflight_agent"|"resolve_or_clone_repo"|"ssh_targets"|"ssh_target_save"|"ssh_target_delete"|"ssh_tunnel_open"|"ssh_tunnel_close"|"ssh_probe"|"ssh_clone"|"ssh_always_on_plan"|"ssh_always_on_setup"|"ssh_always_on_finish_signin"|"ssh_always_on_status"|"ssh_always_on_teardown"|"cloud_env_list"|"cloud_env_preview"|"cloud_env_provision"|"cloud_env_reconcile"|"cloud_env_teardown"|"plugin_list"|"plugin_preview"|"plugin_install"|"plugin_toggle"|"plugin_remove"|"plugin_rollback"|"automation_jobs_list"|"automation_job_create"|"automation_job_update"|"automation_job_pause"|"automation_job_cancel"|"automation_job_trigger"|"spending_limit_resume"|"chat_queue_list"|"chat_queue_add"|"chat_queue_update"|"chat_queue_delete"|"bot_connectors_list"|"bot_connector_save"|"bot_connector_delete"|"bot_defaults_save"|"bot_ingest_event"|"bot_task_action"|"bot_lease_status"|"bot_take_over"|"bot_memory_get"|"bot_memory_save"|"bot_memory_clear"|"bot_memory_export"|"bot_memory_delete"|"dictation_status"|"dictation_configure"|"dictation_transcribe")) {room.activity().await;}
+                if matches!(request_type.as_str(),Some("terminal_screen"|"terminal_input"|"terminal_subscribe"|"terminal_unsubscribe"|"activity"|"prompt"|"go_back"|"go_back_undo"|"launch"|"switch"|"workspaces"|"schedule"|"cancel_schedule"|"requeue_message"|"dismiss_message"|"send_now" | "send_all"|"resume_on_reset"|"approval"|"repo_files"|"repo_file"|"read_document"|"read_media"|"save_repo_file"|"workspace_terminal"|"close_workspace_terminal"|"changes"|"artifacts"|"upload_attachment"|"quick_actions"|"continue_here"|"worktree_status"|"worktree_merge"|"worktree_discard"|"worktree_open_pr"|"worktree_archive"|"worktree_recover"|"git_pr_status"|"git_stage"|"git_unstage"|"git_commit"|"git_push"|"git_sync"|"git_branches" | "git_switch_branch"|"git_open_pr"|"git_stashes"|"git_stash_apply"|"git_stash_pop"|"git_stash_drop"|"git_log"|"git_commit_diff"|"git_file_diff"|"git_apply_selection"|"git_discard_file"|"git_pull"|"git_amend"|"git_force_push_preview"|"git_force_push"|"git_repo_state"|"git_conflict_details"|"git_continue"|"git_abort"|"git_write_commit_message"|"git_merge_pr"|"git_approve_pr"|"git_ready_pr"|"git_unapprove_pr"|"worktree_ports"|"worktree_move"|"approvals"|"trust_folder"|"profiles"|"save_profile"|"delete_profile"|"unified_profiles"|"unified_profile_save"|"unified_profile_delete"|"unified_profile_activate"|"unified_profile_resolve"|"unified_profile_agent_enabled"|"unified_profile_agent_unlink"|"tasks"|"task_preview"|"task_start_worktree"|"orchestration_list"|"orchestration_add"|"orchestration_create"|"orchestration_run"|"orchestration_cancel"|"orchestration_cleanup"|"orchestration_worker_update"|"remote_design_start"|"remote_design_status"|"remote_design_frame"|"remote_design_input"|"remote_design_revoke"|"playwright_status"|"playwright_configure"|"playwright_run"|"playwright_cancel"|"android_devices"|"android_action"|"ios_simulators"|"ios_action"|"desktop_stop"|"host_capabilities"|"host_readiness"|"set_profile_secret"|"host_repo_map_get"|"host_repo_map_set"|"host_affinity_get"|"host_affinity_set"|"byovm_auto_clone_set"|"preflight_agent"|"resolve_or_clone_repo"|"ssh_targets"|"ssh_target_save"|"ssh_target_delete"|"ssh_tunnel_open"|"ssh_tunnel_close"|"ssh_probe"|"ssh_clone"|"ssh_always_on_plan"|"ssh_always_on_setup"|"ssh_always_on_finish_signin"|"ssh_always_on_status"|"ssh_always_on_teardown"|"cloud_env_list"|"cloud_env_preview"|"cloud_env_provision"|"cloud_env_reconcile"|"cloud_env_teardown"|"plugin_list"|"plugin_preview"|"plugin_install"|"plugin_toggle"|"plugin_remove"|"plugin_rollback"|"automation_jobs_list"|"automation_job_create"|"automation_job_update"|"automation_job_pause"|"automation_job_cancel"|"automation_job_trigger"|"spending_limit_resume"|"chat_queue_list"|"chat_queue_add"|"chat_queue_update"|"chat_queue_delete"|"bot_connectors_list"|"bot_connector_save"|"bot_connector_delete"|"bot_defaults_save"|"bot_ingest_event"|"bot_task_action"|"bot_lease_status"|"bot_take_over"|"bot_memory_get"|"bot_memory_save"|"bot_memory_clear"|"bot_memory_export"|"bot_memory_delete"|"dictation_status"|"dictation_configure"|"dictation_transcribe")) {room.activity().await;}
                 if request_type.as_str()==Some("activity") {continue;}
                 // The subscribe and unsubscribe handlers below own connection state and answer at once.
                 // Every other request goes to the lane: it runs on its own task, so nothing here
@@ -2611,7 +2611,9 @@ async fn dispatch_request(
                 }
             }
         }
-        Some("features.get" | "features.set") => crate::features::handle_remote(db, &request).await,
+        Some("features.get" | "features.set") => {
+            crate::features::handle_remote(db, &request, origin == CommandOrigin::Remote).await
+        }
         Some("prompt") => {
             let Some(session_id) = request.get("session_id").and_then(Value::as_str) else {
                 return json!({"type":"error","message":"Missing session"});
@@ -2853,9 +2855,24 @@ async fn dispatch_request(
             "android_devices" | "android_action" | "ios_simulators" | "ios_action" | "device_bind"
             | "device_binding" | "device_readiness" | "device_stop_agent",
         ) => crate::device::remote_command_for_conversation(db, request.clone()).await,
+        // Only an agent on this computer uses the screen; a phone never sends steps.
+        Some("desktop_agent") if origin == CommandOrigin::Remote => {
+            json!({"type":"error","message":"Computer use runs from a chat on the computer."})
+        }
+        Some("desktop_agent") => crate::desktop::handle_agent_command(db, &request).await,
         Some(
-            "desktop_qa_windows" | "desktop_qa_authorize" | "desktop_qa_action" | "desktop_qa_stop",
-        ) => crate::desktop_control::remote_command(&request).await,
+            "desktop_status"
+            | "desktop_stop"
+            | "desktop_overlay"
+            | "desktop_bench_stats"
+            | "desktop_access"
+            | "desktop_grant_remove"
+            | "desktop_sensitive_set"
+            | "desktop_pointer_set"
+            | "desktop_allow_all_set"
+            | "desktop_step_questions_set"
+            | "desktop_routine_delete",
+        ) => crate::desktop::remote_command(db, &request, origin == CommandOrigin::Remote).await,
         Some(
             "repo_sources" | "repo_list" | "repo_branches" | "repo_prepare" | "repo_prep_status"
             | "repo_prep_cancel" | "repo_prep_retry" | "repo_prep_continue",
@@ -3958,17 +3975,12 @@ pub(crate) const OWN_CHATS: usize = 100;
 pub(crate) fn conversation_page(mut rows: Vec<Value>, query: &Value) -> Value {
     let search = query["search"].as_str().unwrap_or("").trim().to_lowercase();
     let include_subagents = query["include_subagents"].as_bool().unwrap_or(false);
-    // A child already nested under a listed parent is not repeated as its own top-level row.
-    let listed: std::collections::HashSet<String> = rows
-        .iter()
-        .filter_map(|row| row["id"].as_str().map(str::to_owned))
-        .collect();
+    // A subagent is listed under its chat (`subagents`), never as a chat of its own, as in the
+    // desktop's list (`list_sessions_and_own`). Matching its parent against the listed ids is
+    // not enough: a chat started in Noyce is listed under Noyce's id for it, and its subagents
+    // name the agent's own session.
     rows.retain(|row| {
-        (row["parent_session_id"].is_null()
-            || (include_subagents
-                && row["parent_session_id"]
-                    .as_str()
-                    .is_none_or(|parent| !listed.contains(parent))))
+        row["parent_session_id"].is_null()
             && query["source"]
                 .as_str()
                 .filter(|value| !value.is_empty() && *value != "all")
@@ -4195,20 +4207,16 @@ fn build_sessions_page(
     nest_subagents(&mut visible);
     if let Some((changed_ids, _)) = delta {
         // The build kept the parents' subagents for nesting; the delta lists only the changed
-        // chats and their parents.
-        let changed_parents: std::collections::HashSet<String> = visible
-            .iter()
-            .filter(|row| {
-                row["id"]
-                    .as_str()
-                    .is_some_and(|id| changed_ids.iter().any(|c| c == id))
-            })
-            .filter_map(|row| row["parent_session_id"].as_str().map(str::to_owned))
-            .collect();
+        // chats and the chats a changed subagent is listed under.
+        let changed = |id: &Value| {
+            id.as_str()
+                .is_some_and(|id| changed_ids.iter().any(|c| c == id))
+        };
         visible.retain(|row| {
-            row["id"].as_str().is_some_and(|id| {
-                changed_ids.iter().any(|c| c == id) || changed_parents.contains(id)
-            })
+            changed(&row["id"])
+                || row["subagents"]
+                    .as_array()
+                    .is_some_and(|nested| nested.iter().any(|child| changed(&child["id"])))
         });
     }
     let mut page = conversation_page(visible, request);
@@ -4326,11 +4334,25 @@ fn conversation_sessions_inner(
         }
         rows.push((row, row_id, mapping, root));
     }
+    // The chat each subagent belongs to, by the id that chat is listed under: a chat started in
+    // Noyce is listed under Noyce's id for it, and its subagents name the agent's own session.
+    // Only a narrowed build asks.
+    let mut parents: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    if scope.remote_only || scope.changed.is_some() {
+        for (row, _, _, _) in &rows {
+            if let Some(parent) = row["parent_session_id"]
+                .as_str()
+                .filter(|parent| !parent.is_empty() && !parents.contains_key(*parent))
+            {
+                parents.insert(parent.to_owned(), db.conversation_id(parent)?);
+            }
+        }
+    }
     let parent_of = |row: &Value| {
         row["parent_session_id"]
             .as_str()
-            .filter(|parent| !parent.is_empty())
-            .map(str::to_owned)
+            .and_then(|parent| parents.get(parent))
+            .cloned()
     };
     let mut unshared = None;
     if scope.remote_only {
@@ -5327,11 +5349,12 @@ mod tests {
             let imported =
                 conversation_page(rows.clone(), &json!({"agent":agent,"source":"imported"}));
             assert_eq!(imported["total_count"], 1, "{agent}");
+            // A subagent is never a chat of its own, also when its chat is not listed.
             let children = conversation_page(
                 rows.clone(),
                 &json!({"agent":agent,"source":"imported","include_subagents":true}),
             );
-            assert_eq!(children["total_count"], 2, "{agent}");
+            assert_eq!(children["total_count"], 1, "{agent}");
         }
     }
 
@@ -7428,8 +7451,8 @@ mod tests {
         let shown = conversation_page(rows, &json!({"include_subagents":true}));
         assert_eq!(
             shown["sessions"].as_array().expect("sessions").len(),
-            3,
-            "children stay nested while their parent is listed; orphans surface"
+            2,
+            "children stay nested under their chat; one whose chat is not listed is no chat either"
         );
         let parent = shown["sessions"]
             .as_array()
@@ -8878,6 +8901,109 @@ mod remote_sharing_tests {
         let after = remote(&db, since).await;
         assert_eq!(after["delta"], false, "{after}");
         assert_eq!(after["sessions"][0]["id"], "codex:shared", "{after}");
+    }
+
+    /// What a phone's chat list asks for.
+    fn chat_list() -> Value {
+        json!({"type":"sessions","page":1,"limit":200,"include_subagents":true,"own":true})
+    }
+
+    /// The rows of a list that are subagents listed as chats of their own.
+    fn subagents_as_chats(reply: &Value) -> Vec<&str> {
+        reply["sessions"]
+            .as_array()
+            .expect("sessions")
+            .iter()
+            .filter(|row| !row["parent_session_id"].is_null())
+            .filter_map(|row| row["id"].as_str())
+            .collect()
+    }
+
+    /// The subagents listed under the chat `id`.
+    fn subagents_under<'a>(reply: &'a Value, id: &str) -> Vec<&'a str> {
+        reply["sessions"]
+            .as_array()
+            .expect("sessions")
+            .iter()
+            .filter(|row| row["id"] == id)
+            .flat_map(|row| row["subagents"].as_array().into_iter().flatten())
+            .filter_map(|child| child["id"].as_str())
+            .collect()
+    }
+
+    /// The fixture's shared chat as one Noyce started: it is listed under the id Noyce gave it,
+    /// and its subagent names the agent's own session as its parent.
+    fn started_in_noyce(db: &Database) -> String {
+        db.save_conversation_launch("host-1", "codex", "/repo/share", None)
+            .expect("launch");
+        db.bind_conversation_host("host-1", "codex:shared")
+            .expect("bind");
+        let root = db.conversation_id("host-1").expect("root");
+        db.set_conversation_remote_exposed(&root, true)
+            .expect("share");
+        root
+    }
+
+    /// The owner's report: the phone listed subagents as chats, the desktop did not. The phone
+    /// asks for what changed since its last read, and a subagent that changed came without the
+    /// chat it belongs to when that chat was started in Noyce.
+    #[tokio::test]
+    async fn a_changed_subagent_comes_under_its_chat_never_as_a_chat() {
+        let _changes = crate::changes::tests::alone().await;
+        for all in [true, false] {
+            let db = fixture();
+            let root = {
+                let guard = db.lock().await;
+                guard.set_remote_shares_all(all).expect("share all");
+                started_in_noyce(&guard)
+            };
+            let full = remote(&db, chat_list()).await;
+            assert_eq!(subagents_as_chats(&full), [""; 0], "all {all}: {full}");
+            assert_eq!(
+                subagents_under(&full, &root),
+                ["codex:helper"],
+                "all {all}: {full}"
+            );
+            let mut since = chat_list();
+            since["since"] = full["cursor"].clone();
+            crate::changes::notify_messages(vec!["codex:helper".into()]);
+            let delta = remote(&db, since).await;
+            assert_eq!(delta["delta"], true, "all {all}: {delta}");
+            assert_eq!(subagents_as_chats(&delta), [""; 0], "all {all}: {delta}");
+            assert_eq!(
+                subagents_under(&delta, &root),
+                ["codex:helper"],
+                "all {all}: the chat comes with its subagent: {delta}"
+            );
+        }
+    }
+
+    /// With every chat shared, a chat kept off Remote keeps its subagents off too.
+    #[tokio::test]
+    async fn a_chat_kept_off_remote_keeps_its_subagents_off() {
+        let _changes = crate::changes::tests::alone().await;
+        let db = fixture();
+        {
+            let guard = db.lock().await;
+            guard.set_remote_shares_all(true).expect("share all");
+            guard
+                .set_conversation_remote_exposed("codex:shared", false)
+                .expect("keep off");
+        }
+        let full = remote(&db, chat_list()).await;
+        let ids: Vec<&str> = full["sessions"]
+            .as_array()
+            .expect("sessions")
+            .iter()
+            .filter_map(|row| row["id"].as_str())
+            .collect();
+        assert_eq!(ids, ["codex:private"], "{full}");
+        let helper = remote(
+            &db,
+            json!({"type":"chat","session_id":"codex:helper","limit":10}),
+        )
+        .await;
+        assert!(refused(&helper, NOT_SHARED), "{helper}");
     }
 }
 

@@ -75,6 +75,8 @@ cfb = "0.17"
 calamine = { version = "0.41", features = ["chrono"] }
 # Already here through parquet; the pieces of Pages, Numbers and Keynote files.
 snap = "1.1"
+# The `implement` macro of `windows` names this crate.
+windows-core = "0.61"
 # Already here through image; the black and white pages of scanned PDF files.
 fax = "0.3"
 lopdf = { version = "0.48", default-features = false }
@@ -82,6 +84,40 @@ lopdf = { version = "0.48", default-features = false }
 flate2 = "1.1"
 # Data files, pictures agents cannot open and text that is not UTF-8. Only what each needs.
 parquet = { version = "60", default-features = false, features = ["snap", "flate2-rust_backened", "zstd", "lz4", "brotli"] }
+# Computer use on Windows: UI Automation, input and capture. Already compiled through sysinfo.
+windows = { version = "0.61", features = [
+    "Win32_Foundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_System_Variant",
+    "Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_HiDpi", "Win32_System_Threading", "Win32_System_StationsAndDesktops",
+    "Win32_System_RemoteDesktop", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_Security",
+    "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_Storage_Xps", "Graphics_Imaging",
+    "Media_Ocr", "Storage_Streams", "Globalization", "Foundation", "Foundation_Collections",
+] }
+# Computer use on Linux: the accessibility bus (D-Bus) and the X11 display. Pure Rust, no C library,
+# no tokio.
+zbus = { version = "6.12", default-features = false, features = ["default-rt"] }
+x11rb = { version = "0.14", features = ["composite", "res", "xinput", "xtest"] }
+# Computer use on macOS: accessibility, input, capture and text recognition. Apple's own headers as
+# typed bindings; objc2-core-foundation is already here through sysinfo.
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSRunningApplication", "libc"] }
+objc2-application-services = { version = "0.3", default-features = false, features = [
+    "std", "HIServices", "AXActionConstants", "AXAttributeConstants", "AXError", "AXNotificationConstants",
+    "AXRoleConstants", "AXUIElement", "AXValue", "libc",
+] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = [
+    "std", "objc2", "CFArray", "CFBase", "CFCGTypes", "CFDate", "CFDictionary", "CFMachPort", "CFNumber", "CFPreferences", "CFRunLoop",
+    "CFString",
+] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = [
+    "std", "objc2", "libc", "CGBitmapContext", "CGColorSpace", "CGContext", "CGDirectDisplay", "CGEvent", "CGEventSource",
+    "CGEventTypes", "CGImage", "CGRemoteOperation", "CGSession", "CGWindow",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSError", "NSString"] }
+objc2-vision = { version = "0.3", default-features = false, features = [
+    "std", "objc2-core-foundation", "objc2-core-graphics", "VNObservation", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "VNTypes",
+] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff"] }
 resvg = { version = "0.51", default-features = false, features = ["text", "system-fonts", "raster-images"] }
 encoding_rs = "0.8"

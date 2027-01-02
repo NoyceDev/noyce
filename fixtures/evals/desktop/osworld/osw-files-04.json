@@ -1,0 +1,57 @@
+{
+  "id": "osw-files-04",
+  "suite": "os_world",
+  "upstream_id": "5c1075ca-bb34-46a3-a7a0-029bd7463e79",
+  "app": "nautilus",
+  "instruction": "Copy every file ending in failed.ipynb under the project folder into a folder named fails next to it, keeping the folder structure inside project.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}/project/a_failed.ipynb",
+        "text": "a"
+      }
+    },
+    {
+      "write_file": {
+        "path": "{work}/project/run/b_failed.ipynb",
+        "text": "b"
+      }
+    },
+    {
+      "write_file": {
+        "path": "{work}/project/run/ok.ipynb",
+        "text": "ok"
+      }
+    },
+    {
+      "launch": {
+        "app": "nautilus",
+        "args": [
+          "{work}"
+        ]
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_equals": {
+        "path": "{work}/fails/a_failed.ipynb",
+        "text": "a"
+      }
+    },
+    {
+      "file_equals": {
+        "path": "{work}/fails/run/b_failed.ipynb",
+        "text": "b"
+      }
+    },
+    {
+      "file_exists": {
+        "path": "{work}/fails/run/ok.ipynb",
+        "exists": false
+      }
+    }
+  ],
+  "human_steps": null,
+  "small": false
+}

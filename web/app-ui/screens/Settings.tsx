@@ -6,7 +6,7 @@ import { AgentToolsRow, type AgentToolProvider } from './AgentToolsRow';
 import { onRovingKey } from '../ui/roving';
 import { useFocusTrap } from '../ui/focus-trap';
 import { Select, SelectOption } from '../ui/Select';
-import { Fragment, type ReactNode, createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { Fragment, type ReactNode, type Ref, createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { DesktopApi, RemoteToggleState, Source } from '../data/source';
 import { PHONE_CHATS, phoneChatsText, REMOTE_ON_LOCK, REMOTE_SWITCH } from '../ui/remote-toggle';
 import { ProjectTrustList } from '../ui/ProjectTrust';
@@ -59,6 +59,7 @@ import { SlackSettings } from './SlackSettings';
 import { DiscordSettings } from './DiscordSettings';
 import { ProfilesSettings } from './ProfilesSettings';
 import { McpServersSettings } from './McpServersSettings';
+import { ComputerUseSettings } from './ComputerUseSettings';
 import { ClaudeTokenSettings } from './ClaudeTokenSettings';
 import { useDataChanged, type ChangeFeed } from '../data/changes';
 import { useKept } from '../data/kept';
@@ -77,7 +78,7 @@ const PRIVACY_EMAIL = 'privacy@noyce.dev';
 /** Every settings page, in the groups the nav shows. A page belongs to exactly one group. */
 const GROUPS = [
   { name: 'General', sections: ['General', 'Jake', 'Profiles', 'Appearance', 'Keyboard', 'Notifications'] },
-  { name: 'Agents', sections: ['Agents', 'Machines', 'Agent habits', 'Quick actions', 'MCP servers', 'Plugins'] },
+  { name: 'Agents', sections: ['Agents', 'Machines', 'Agent habits', 'Quick actions', 'MCP servers', 'Computer use', 'Plugins'] },
   { name: 'Integrations', sections: ['GitHub', 'GitLab', 'Bitbucket', 'Jira', 'Linear', 'Slack', 'Discord', 'Spotify'] },
   { name: 'Phone and account', sections: ['Devices and phone', 'Account', 'Security'] },
   { name: 'Advanced', sections: ['Advanced', 'Diagnostics'] },
@@ -89,7 +90,7 @@ const SECTIONS: readonly Section[] = GROUPS.flatMap((g) => g.sections);
 /** The settings page a link names (`#/settings/mcp-servers`), when there is one. */
 export const sectionOf = (slug?: string) => SECTIONS.find((s) => settingsSlug(s) === slug);
 /** What the website and phone can change; the rest is set on the desktop itself. */
-const ACCOUNT_SECTIONS: Section[] = ['Account', 'Jake', 'Profiles', 'Devices and phone', 'Appearance', 'Keyboard', 'Notifications', 'Quick actions', 'Security', 'GitHub', 'GitLab', 'Bitbucket', 'Jira', 'Linear', 'Slack', 'Discord', 'About'];
+const ACCOUNT_SECTIONS: Section[] = ['Account', 'Jake', 'Profiles', 'Devices and phone', 'Appearance', 'Keyboard', 'Notifications', 'Quick actions', 'Computer use', 'Security', 'GitHub', 'GitLab', 'Bitbucket', 'Jira', 'Linear', 'Slack', 'Discord', 'About'];
 /** Integrations the phone shows read-only (whether connected, and Agent tools); they are connected on the desktop. */
 const PHONE_INTEGRATIONS: Partial<Record<Section, AgentToolProvider>> = { GitHub: 'github', GitLab: 'gitlab', Bitbucket: 'bitbucket', Jira: 'jira', Linear: 'linear', Slack: 'slack' };
 /** Words each page answers to in the settings search, besides its own and its group's name. */
@@ -105,6 +106,7 @@ const SECTION_TERMS: Record<Section, string> = {
   'Agent habits': 'instructions check limits project overrides',
   'Quick actions': 'saved prompts slash commands review',
   'MCP servers': 'mcp tools servers',
+  'Computer use': 'desktop screen mouse keyboard apps windows control click type permission allow routines pointer lock stop',
   Plugins: 'add plugin extensions install update remove',
   GitHub: 'gh cli issues pull requests tasks sign in auth login forge agent tools writes ask first allow',
   Linear: 'tickets issues api key tasks LINEAR_API_KEY agent tools writes ask first allow',
@@ -172,11 +174,12 @@ function hibernationOptions(minutes: number): [string, string][] {
   return ([...HIBERNATE_STEPS, [String(minutes), label]] as [string, string][]).sort((a, b) => Number(a[0]) - Number(b[0]));
 }
 
-export function Group({ title, children }: { title?: string; children: ReactNode }) {
+export function Group({ title, headingRef, note, children }: { title?: string; /** Set when focus can be sent to the heading. */ headingRef?: Ref<HTMLHeadingElement>; /** Words under the card. */ note?: ReactNode; children: ReactNode }) {
   return (
     <section className="set-group">
-      {title && <h2>{title}</h2>}
+      {title && <h2 ref={headingRef} tabIndex={headingRef ? -1 : undefined}>{title}</h2>}
       <div className="set-card">{children}</div>
+      {note && <p className="set-desc">{note}</p>}
     </section>
   );
 }
@@ -288,7 +291,7 @@ function useIntegrationStatus(api: DesktopApi | null, section: Section | null, s
 }
 
 /** Loads a desktop setting and offers a save that reloads it; errors show inline. */
-function useSetting<T>(api: DesktopApi | null, path: string) {
+export function useSetting<T>(api: DesktopApi | null, path: string) {
   const [value, setValue] = useKept<T | null>(api, `setting ${path}`, null);
   const [error, setError] = useState('');
   const [loadReason, setLoadReason] = useState('');
@@ -464,12 +467,13 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
           {section === 'Machines' && <MachinesSettings source={source} />}
           {section === 'Plugins' && <PluginsPanel source={source} />}
           {section === 'Discord' && <><DiscordSettings source={source} /><AgentToolsRow source={source} provider="discord" name="Discord" /></>}
+          {section === 'Computer use' && <ComputerUseSettings source={source} />}
           {section === 'Notifications' && <Notifications source={source} />}
           {remote && PHONE_INTEGRATIONS[section] && <>
             <p className="set-desc">{integrations[section] === 'Connected' ? `${section} is connected on your desktop.` : integrations[section] === 'Not connected' ? `${section} is not connected on your desktop.` : `Could not read whether ${section} is connected on your desktop.`} To sign in or change it, open Noyce on your desktop, then Settings, {section}.</p>
             <AgentToolsRow source={source} provider={PHONE_INTEGRATIONS[section]!} name={section} />
           </>}
-          {(remote && PHONE_INTEGRATIONS[section]) || ['Security', 'Jake', 'Profiles', 'Quick actions', 'Notifications', 'Plugins', 'Discord', 'Machines'].includes(section) || (section === 'Account' && source.account) || (section === 'Devices and phone' && source.kind === 'account') || (section === 'About' && source.kind === 'account') ? null : !api && section !== 'Appearance' && section !== 'Keyboard' ? (
+          {(remote && PHONE_INTEGRATIONS[section]) || ['Security', 'Jake', 'Profiles', 'Quick actions', 'Notifications', 'Plugins', 'Discord', 'Machines', 'Computer use'].includes(section) || (section === 'Account' && source.account) || (section === 'Devices and phone' && source.kind === 'account') || (section === 'About' && source.kind === 'account') ? null : !api && section !== 'Appearance' && section !== 'Keyboard' ? (
             <p className="set-desc">Open Noyce on your desktop, or connect to it, to change this.</p>
           ) : (
             <>

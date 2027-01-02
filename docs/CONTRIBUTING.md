@@ -30,4 +30,6 @@ No emojis anywhere (code, docs, UI, commits). Fixtures must be anonymized with t
 
 Maintainers: the site's `/api/report` route (`web/app/api/report/route.ts`) emails problem reports through Resend. It needs `RESEND_API_KEY` and optionally `REPORT_INBOX` in the site's environment; the desktop posts to it through the daemon, and `NOYCE_REPORT_URL` points a daemon at another address for testing.
 
+Building and testing asks noyce.dev for nothing. A development build does not check for updates or download the price list unless it runs with `NOYCE_AUTO_UPDATE=1`, and the test harnesses (`crates/cli/tests/common`, `web/e2e/daemon.ts`) set `NOYCE_AUTO_UPDATE=0` for the programs they start, also for a release build. `NOYCE_PUSH_URL` points the notifications a signed-in daemon posts at a copy of the site on this computer (`http://127.0.0.1:...`).
+
 By contributing you agree to follow [`CODE_OF_CONDUCT.md`](../CODE_OF_CONDUCT.md).

@@ -1,0 +1,27 @@
+{
+  "id": "waa-explorer-10",
+  "suite": "waa40",
+  "upstream_id": "",
+  "app": "explorer.exe",
+  "instruction": "Create a new folder named Invoices here.",
+  "setup": [
+    {
+      "launch": {
+        "app": "explorer.exe",
+        "args": [
+          "{work}"
+        ]
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_exists": {
+        "path": "{work}\\Invoices",
+        "exists": true
+      }
+    }
+  ],
+  "human_steps": 3,
+  "small": false
+}

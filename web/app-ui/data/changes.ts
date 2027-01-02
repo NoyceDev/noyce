@@ -11,7 +11,7 @@ import { useEffect, useRef } from 'react';
 export type DataTopic =
   | 'chats' | 'projects' | 'activity' | 'approvals' | 'worktrees' | 'git' | 'graph'
   | 'settings' | 'devices' | 'mcp' | 'plugins' | 'ssh' | 'profiles' | 'cloud' | 'limits'
-  | 'workers' | 'orchestration' | 'tasks' | 'automations' | 'bots' | 'messages' | 'jake' | 'browser' | 'guests' | '*';
+  | 'workers' | 'orchestration' | 'tasks' | 'automations' | 'bots' | 'messages' | 'jake' | 'browser' | 'guests' | 'desktop' | '*';
 
 export type DataChange = {
   topics: string[];

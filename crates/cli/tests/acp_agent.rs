@@ -162,7 +162,6 @@ async fn an_acp_agent_added_as_a_command_is_a_chat_with_approvals_that_goes_on()
         .port();
     let daemon = common::noyce(home.path())
         .args(["daemon", "--headless", "--port", &port.to_string()])
-        .env("NOYCE_AUTO_UPDATE", "0")
         .env("NOYCE_DISABLE_WSL", "1")
         .env("PATH", "/usr/bin:/bin")
         .stdin(Stdio::null())

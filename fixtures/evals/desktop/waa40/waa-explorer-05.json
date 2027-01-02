@@ -1,0 +1,51 @@
+{
+  "id": "waa-explorer-05",
+  "suite": "waa40",
+  "upstream_id": "016c9a9d-f2b9-4428-8fdb-f74f4439ece6-WOS",
+  "app": "explorer.exe",
+  "instruction": "Find all .png files in the Pictures folder here and list their full file names in png_files.txt in that same folder.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}\\Pictures\\cat.png",
+        "text": "x"
+      }
+    },
+    {
+      "write_file": {
+        "path": "{work}\\Pictures\\dog.png",
+        "text": "x"
+      }
+    },
+    {
+      "write_file": {
+        "path": "{work}\\Pictures\\tree.jpg",
+        "text": "x"
+      }
+    },
+    {
+      "launch": {
+        "app": "explorer.exe",
+        "args": [
+          "{work}"
+        ]
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_contains": {
+        "path": "{work}\\Pictures\\png_files.txt",
+        "text": "cat.png"
+      }
+    },
+    {
+      "file_contains": {
+        "path": "{work}\\Pictures\\png_files.txt",
+        "text": "dog.png"
+      }
+    }
+  ],
+  "human_steps": null,
+  "small": false
+}

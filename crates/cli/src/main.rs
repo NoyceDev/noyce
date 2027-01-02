@@ -574,7 +574,7 @@ async fn run() -> Result<()> {
             no_approvals,
             mcp,
         } => cmd_integrate(&agent, remove, !no_approvals, mcp),
-        Commands::Evals { action } => evals::run(action),
+        Commands::Evals { action } => Box::pin(evals::run(action)).await,
         Commands::Hook { launch } => cmd_hook(launch),
         Commands::Limits {
             action,
@@ -2350,6 +2350,7 @@ async fn cmd_pty_host(
         Ok(toggles) => {
             noyce_pty::agent_tools::set_enabled(toggles.agent_tools_enabled);
             noyce_pty::agent_tools::set_suggestions(toggles.suggested_messages_enabled);
+            noyce_pty::agent_tools::set_desktop(toggles.agent_desktop_control_enabled);
             web = toggles.agent_web_enabled;
         }
         Err(error) => {

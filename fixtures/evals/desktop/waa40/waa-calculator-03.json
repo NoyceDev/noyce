@@ -1,0 +1,39 @@
+{
+  "id": "waa-calculator-03",
+  "suite": "waa40",
+  "upstream_id": "28b91a24-5d97-4c2a-891c-dccbd3820c62-WOS-3",
+  "app": "calculatorapp.exe",
+  "instruction": "Use Calculator to find how many days are between January 13, 2023 and August 20, 2024. Type just the number into the open numdays.txt and save it.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}\\numdays.txt",
+        "text": ""
+      }
+    },
+    {
+      "launch": {
+        "app": "notepad.exe",
+        "args": [
+          "{work}\\numdays.txt"
+        ]
+      }
+    },
+    {
+      "launch": {
+        "app": "calculatorapp.exe",
+        "args": []
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_equals": {
+        "path": "{work}\\numdays.txt",
+        "text": "585"
+      }
+    }
+  ],
+  "human_steps": null,
+  "small": false
+}

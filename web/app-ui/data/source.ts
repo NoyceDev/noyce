@@ -224,6 +224,8 @@ export interface Approval {
   bot?: boolean;
   /** What Jake finished and wants to send; the buttons are under his message about it. */
   jake?: boolean;
+  /** Noyce asks before an agent uses an app on the computer. */
+  desktop?: boolean;
   /** Set when the agent asks questions instead of asking to run a tool. */
   questions?: Question[];
 }
@@ -239,6 +241,7 @@ export const approvalFromWire = (i: ApprovalWire): Approval => ({
   ...(i.detail ? { detail: i.detail } : {}),
   bot: i.agent === 'bot',
   ...(i.tool === 'jake_publish' ? { jake: true } : {}),
+  ...(i.tool === 'noyce_desktop' ? { desktop: true } : {}),
   ...(i.questions?.length ? { questions: i.questions } : {}),
 });
 

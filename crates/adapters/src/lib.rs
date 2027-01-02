@@ -1383,6 +1383,50 @@ mod tests {
         );
     }
 
+    /// Codex ends a turn it could not run (a model the account may not use) with its reason and
+    /// no message. The chat showed the question and nothing after it.
+    #[test]
+    fn a_codex_turn_that_could_not_run_says_why_in_the_chat() {
+        use super::{FileCtx, SourceAdapter, codex::CodexAdapter};
+        let ctx = FileCtx {
+            source_path: "rollout-2027-01-02T16-36-14-01a2d62f-9bf8-7601-bfaf-05538c059ee4.jsonl"
+                .into(),
+            ..FileCtx::default()
+        };
+        let meta = r#"{"timestamp":"2027-01-02T11:36:14Z","type":"session_meta","payload":{"id":"01a2d62f-9bf8-7601-bfaf-05538c059ee4","cwd":"C:/work/app","originator":"noyce","source":"vscode"}}"#;
+        let ended = |rest: &str| {
+            let end = format!(
+                r#"{{"timestamp":"2027-01-02T11:36:17Z","type":"event_msg","payload":{{"type":"task_complete","turn_id":"t1",{rest}}}}}"#
+            );
+            CodexAdapter::new().parse(&ctx, format!("{meta}\n{end}\n").as_bytes())
+        };
+        let refused = ended(
+            r#""last_agent_message":null,"error":{"message":"The 'gpt-x' model is not supported when using Codex with a ChatGPT account.","codex_error_info":"model_not_found"}"#,
+        );
+        assert_eq!(refused.sessions[0].state, noyce_core::SessionState::Error);
+        let said = refused.chat_events.last().expect("the reason");
+        assert_eq!(said.role, noyce_core::ChatRole::Assistant);
+        assert_eq!(said.status.as_deref(), Some("error"));
+        assert!(said.content.contains("is not supported"));
+        assert!(refused.activity_events.iter().any(|e| {
+            e.kind == noyce_core::ActivityKind::Error
+                && e.summary_redacted.as_deref() == Some("Requested model unavailable")
+        }));
+        // A turn that ended well says nothing more, and a reached limit is shown as a limit.
+        let fine = ended(r#""last_agent_message":"DONE","error":null"#);
+        assert_eq!(fine.sessions[0].state, noyce_core::SessionState::Idle);
+        assert!(fine.chat_events.iter().all(|e| e.status.is_none()));
+        let limit = ended(
+            r#""last_agent_message":null,"error":{"message":"You have hit your usage limit.","codex_error_info":"usage_limit_reached"}"#,
+        );
+        assert!(
+            limit
+                .chat_events
+                .iter()
+                .all(|e| e.status.as_deref() != Some("error"))
+        );
+    }
+
     #[test]
     fn claude_api_error_and_stream_json_rate_limit_emit_error_or_rate_limited() {
         use super::{FileCtx, SourceAdapter, claude::ClaudeAdapter};

@@ -1,0 +1,45 @@
+{
+  "id": "waa-explorer-03",
+  "suite": "waa40",
+  "upstream_id": "1876fe7f-6fdc-5dd6-c9e0-237d4c8411f0-WOS",
+  "app": "explorer.exe",
+  "instruction": "Move the folder named MyFolder from the Inbox folder to the Documents folder, both inside this folder.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}\\Inbox\\MyFolder\\file.txt",
+        "text": "f"
+      }
+    },
+    {
+      "write_file": {
+        "path": "{work}\\Documents\\readme.txt",
+        "text": "d"
+      }
+    },
+    {
+      "launch": {
+        "app": "explorer.exe",
+        "args": [
+          "{work}"
+        ]
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_exists": {
+        "path": "{work}\\Documents\\MyFolder\\file.txt",
+        "exists": true
+      }
+    },
+    {
+      "file_exists": {
+        "path": "{work}\\Inbox\\MyFolder",
+        "exists": false
+      }
+    }
+  ],
+  "human_steps": null,
+  "small": false
+}

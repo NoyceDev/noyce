@@ -1,0 +1,33 @@
+{
+  "id": "waa-notepad-10",
+  "suite": "waa40",
+  "upstream_id": "",
+  "app": "notepad.exe",
+  "instruction": "Remove the line that says DELETE ME from the open file and save it.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}\\remove.txt",
+        "text": "Keep this line.\nDELETE ME\nKeep this one too."
+      }
+    },
+    {
+      "launch": {
+        "app": "notepad.exe",
+        "args": [
+          "{work}\\remove.txt"
+        ]
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_equals": {
+        "path": "{work}\\remove.txt",
+        "text": "Keep this line.\nKeep this one too."
+      }
+    }
+  ],
+  "human_steps": null,
+  "small": false
+}

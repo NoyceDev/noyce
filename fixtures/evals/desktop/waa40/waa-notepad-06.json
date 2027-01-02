@@ -1,0 +1,33 @@
+{
+  "id": "waa-notepad-06",
+  "suite": "waa40",
+  "upstream_id": "",
+  "app": "notepad.exe",
+  "instruction": "Replace every \"colour\" with \"color\" in the open file and save it.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}\\colours.txt",
+        "text": "The colour of the box is the colour of the lid."
+      }
+    },
+    {
+      "launch": {
+        "app": "notepad.exe",
+        "args": [
+          "{work}\\colours.txt"
+        ]
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_equals": {
+        "path": "{work}\\colours.txt",
+        "text": "The color of the box is the color of the lid."
+      }
+    }
+  ],
+  "human_steps": 6,
+  "small": false
+}

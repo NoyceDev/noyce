@@ -1,0 +1,33 @@
+{
+  "id": "waa-settings-02",
+  "suite": "waa40",
+  "upstream_id": "",
+  "app": "systemsettings.exe",
+  "instruction": "Move the taskbar icons to the left side using Settings.",
+  "setup": [
+    {
+      "registry": {
+        "key": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "name": "TaskbarAl",
+        "value": "1"
+      }
+    },
+    {
+      "launch": {
+        "app": "systemsettings.exe",
+        "args": []
+      }
+    }
+  ],
+  "checks": [
+    {
+      "registry_equals": {
+        "key": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "name": "TaskbarAl",
+        "value": "0"
+      }
+    }
+  ],
+  "human_steps": null,
+  "small": false
+}

@@ -100,7 +100,7 @@ pub(crate) fn host_capabilities() -> Value {
             "worktrees": true,
             "receipts": true,
             "jake_late": true,
-            "desktop_qa": has_gui,
+            "computer_use": has_gui,
             "ios_simulators": cfg!(target_os = "macos") && has_gui,
             "android_adb": true,
         }

@@ -39,7 +39,7 @@ test('the downloads page and docs pages read the facts from platforms.json', () 
 });
 
 test('every desktop installer is named and served', () => {
-  for (const file of ['docs/PLATFORMS.md', 'README.md', ...translations, 'web/app/downloads/PlatformDownloads.tsx', 'web/app/downloads/[asset]/route.ts']) {
+  for (const file of ['docs/PLATFORMS.md', 'README.md', ...translations, 'web/app/downloads/PlatformDownloads.tsx', 'web/static-downloads.mjs']) {
     const source = read(file);
     for (const { platform, installer } of facts.desktop) assert.ok(has(source, installer, file), `${file} does not name the ${platform} installer ${installer}`);
   }

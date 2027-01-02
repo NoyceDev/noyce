@@ -1,0 +1,33 @@
+{
+  "id": "waa-explorer-09",
+  "suite": "waa40",
+  "upstream_id": "7AB09EF1-331B-4A21-90C9-996ADE3B6E1A-WOS",
+  "app": "explorer.exe",
+  "instruction": "Create a shortcut to the Projects folder in this folder and name it \"Projects - Shortcut\".",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}\\Projects\\plan.txt",
+        "text": "p"
+      }
+    },
+    {
+      "launch": {
+        "app": "explorer.exe",
+        "args": [
+          "{work}"
+        ]
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_exists": {
+        "path": "{work}\\Projects - Shortcut.lnk",
+        "exists": true
+      }
+    }
+  ],
+  "human_steps": null,
+  "small": false
+}

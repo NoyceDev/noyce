@@ -14,7 +14,7 @@ async function openTokenForm(page: import('@playwright/test').Page) {
 // setting on it, not only by its name.
 const GROUPS: [string, string[]][] = [
   ['General', ['General', 'Jake', 'Profiles', 'Appearance', 'Keyboard', 'Notifications']],
-  ['Agents', ['Agents', 'Machines', 'Agent habits', 'Quick actions', 'MCP servers', 'Plugins']],
+  ['Agents', ['Agents', 'Machines', 'Agent habits', 'Quick actions', 'MCP servers', 'Computer use', 'Plugins']],
   ['Integrations', ['GitHub', 'GitLab', 'Bitbucket', 'Jira', 'Linear', 'Slack', 'Discord', 'Spotify']],
   ['Phone and account', ['Devices and phone', 'Account']],
   ['Advanced', ['Advanced', 'Diagnostics']],

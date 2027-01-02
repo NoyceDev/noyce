@@ -3,6 +3,8 @@
 
 pub mod app_update;
 pub mod containers;
+pub mod desktop;
+pub mod desktop_bench;
 pub mod editor;
 pub mod executables;
 pub mod home_migration;
@@ -35,6 +37,48 @@ pub enum Error {
     /// I/O failure when inspecting paths or reading log files.
     #[error("platform I/O error: {0}")]
     Io(#[from] io::Error),
+    /// Computer use is not built for this system.
+    #[error("Using desktop apps is not available on this system yet.")]
+    DesktopUnsupported,
+    /// There is no desktop a person can see, or it is locked.
+    #[error("{0}")]
+    DesktopNoSession(&'static str),
+    /// The window is gone.
+    #[error("That window is gone.")]
+    DesktopWindowGone,
+    /// The window runs with more rights than Noyce.
+    #[error("That window runs as administrator, so Noyce cannot use it.")]
+    DesktopElevated,
+    /// The control is gone.
+    #[error("That control is gone. Take a new snapshot.")]
+    DesktopElementGone,
+    /// The control cannot do what was asked.
+    #[error("That control cannot do this.")]
+    DesktopNoPattern,
+    /// The keyboard is in a secure field, or where it is cannot be told: nothing is typed.
+    #[error("The keyboard is in a password field, or it cannot be told where it is.")]
+    DesktopSecureFocus,
+    /// The app did not answer in time.
+    #[error("The app did not answer in time.")]
+    DesktopTimeout,
+    /// Typing this key by key would take longer than one action may. Nothing was typed; the
+    /// caller types it in smaller parts.
+    #[error("That is too much to type in one go. Type it in smaller parts.")]
+    DesktopTooMuchToType,
+    /// Something that is not the app is at the point that would be clicked.
+    #[error("Another window is in the way at that point, so Noyce did not click.")]
+    DesktopCovered,
+    /// A permission of the system is missing.
+    #[error("{0}")]
+    DesktopPermission(&'static str),
+    /// A call into the system failed.
+    #[error("The system refused ({call}, code {code}).")]
+    DesktopOs {
+        /// The call that failed.
+        call: &'static str,
+        /// The system's error code.
+        code: i32,
+    },
 }
 
 /// Discovered root directory for an AI coding agent on the current machine.
@@ -2478,26 +2522,6 @@ mod noyce_home_tests {
             }
         }
     }
-}
-
-/// Returns candidate non-empty user process names for window-scoped desktop QA selection.
-#[must_use]
-pub fn list_candidate_windows() -> Vec<(String, String)> {
-    let mut system = sysinfo::System::new();
-    system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
-    let mut seen = std::collections::BTreeSet::new();
-    let mut out = Vec::new();
-    for proc_info in system.processes().values() {
-        let name = proc_info.name().to_string_lossy().into_owned();
-        if !name.is_empty() && seen.insert(name.clone()) {
-            let title = name.trim_end_matches(".exe").to_owned();
-            out.push((name, title));
-        }
-        if out.len() >= 25 {
-            break;
-        }
-    }
-    out
 }
 
 #[cfg(test)]

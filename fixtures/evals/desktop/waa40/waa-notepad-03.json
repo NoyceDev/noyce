@@ -1,0 +1,39 @@
+{
+  "id": "waa-notepad-03",
+  "suite": "waa40",
+  "upstream_id": "",
+  "app": "notepad.exe",
+  "instruction": "Save a copy of the open file as backup.txt in {work}.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}\\original.txt",
+        "text": "Keep this safe."
+      }
+    },
+    {
+      "launch": {
+        "app": "notepad.exe",
+        "args": [
+          "{work}\\original.txt"
+        ]
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_equals": {
+        "path": "{work}\\backup.txt",
+        "text": "Keep this safe."
+      }
+    },
+    {
+      "file_equals": {
+        "path": "{work}\\original.txt",
+        "text": "Keep this safe."
+      }
+    }
+  ],
+  "human_steps": 3,
+  "small": true
+}

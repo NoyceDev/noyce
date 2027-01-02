@@ -1,0 +1,39 @@
+{
+  "id": "mac-finder-02",
+  "suite": "macos",
+  "upstream_id": "",
+  "app": "com.apple.finder",
+  "instruction": "Rename draft.txt to final.txt.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}/draft.txt",
+        "text": "d"
+      }
+    },
+    {
+      "launch": {
+        "app": "com.apple.finder",
+        "args": [
+          "{work}"
+        ]
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_exists": {
+        "path": "{work}/final.txt",
+        "exists": true
+      }
+    },
+    {
+      "file_exists": {
+        "path": "{work}/draft.txt",
+        "exists": false
+      }
+    }
+  ],
+  "human_steps": null,
+  "small": false
+}

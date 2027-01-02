@@ -1,0 +1,45 @@
+{
+  "id": "osw-files-05",
+  "suite": "os_world",
+  "upstream_id": "4783cc41-c03c-4e1b-89b4-50658f642bd5",
+  "app": "nautilus",
+  "instruction": "Copy the folder hierarchy of source, including its files, into a folder named target next to it.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}/source/a/one.txt",
+        "text": "1"
+      }
+    },
+    {
+      "write_file": {
+        "path": "{work}/source/b/c/two.txt",
+        "text": "2"
+      }
+    },
+    {
+      "launch": {
+        "app": "nautilus",
+        "args": [
+          "{work}"
+        ]
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_equals": {
+        "path": "{work}/target/a/one.txt",
+        "text": "1"
+      }
+    },
+    {
+      "file_equals": {
+        "path": "{work}/target/b/c/two.txt",
+        "text": "2"
+      }
+    }
+  ],
+  "human_steps": null,
+  "small": false
+}

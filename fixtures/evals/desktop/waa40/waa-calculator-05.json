@@ -1,0 +1,39 @@
+{
+  "id": "waa-calculator-05",
+  "suite": "waa40",
+  "upstream_id": "",
+  "app": "calculatorapp.exe",
+  "instruction": "Use Calculator to convert 5 kilometers to meters. Type just the number, without separators, into the open meters.txt and save it.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}\\meters.txt",
+        "text": ""
+      }
+    },
+    {
+      "launch": {
+        "app": "notepad.exe",
+        "args": [
+          "{work}\\meters.txt"
+        ]
+      }
+    },
+    {
+      "launch": {
+        "app": "calculatorapp.exe",
+        "args": []
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_equals": {
+        "path": "{work}\\meters.txt",
+        "text": "5000"
+      }
+    }
+  ],
+  "human_steps": null,
+  "small": false
+}

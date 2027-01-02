@@ -1,0 +1,33 @@
+{
+  "id": "waa-settings-01",
+  "suite": "waa40",
+  "upstream_id": "",
+  "app": "systemsettings.exe",
+  "instruction": "In Settings, turn on showing file name extensions in File Explorer.",
+  "setup": [
+    {
+      "registry": {
+        "key": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "name": "HideFileExt",
+        "value": "1"
+      }
+    },
+    {
+      "launch": {
+        "app": "systemsettings.exe",
+        "args": []
+      }
+    }
+  ],
+  "checks": [
+    {
+      "registry_equals": {
+        "key": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "name": "HideFileExt",
+        "value": "0"
+      }
+    }
+  ],
+  "human_steps": null,
+  "small": true
+}

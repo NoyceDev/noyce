@@ -1,0 +1,39 @@
+{
+  "id": "waa-calculator-01",
+  "suite": "waa40",
+  "upstream_id": "",
+  "app": "calculatorapp.exe",
+  "instruction": "Use Calculator to work out 348 times 27, then type just the result into the open result.txt and save it.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}\\result.txt",
+        "text": ""
+      }
+    },
+    {
+      "launch": {
+        "app": "notepad.exe",
+        "args": [
+          "{work}\\result.txt"
+        ]
+      }
+    },
+    {
+      "launch": {
+        "app": "calculatorapp.exe",
+        "args": []
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_equals": {
+        "path": "{work}\\result.txt",
+        "text": "9396"
+      }
+    }
+  ],
+  "human_steps": 5,
+  "small": true
+}

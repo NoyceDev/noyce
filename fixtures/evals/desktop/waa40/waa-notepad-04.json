@@ -1,0 +1,33 @@
+{
+  "id": "waa-notepad-04",
+  "suite": "waa40",
+  "upstream_id": "a7d4b6c5-569b-452e-9e1d-ffdb3d431d15-WOS",
+  "app": "notepad.exe",
+  "instruction": "Count how many times the word \"example\" appears in the open file. Save only the number to example_count.txt in {work}.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}\\largefile.txt",
+        "text": "an example here\nanother example there\nno match\nexample and example again"
+      }
+    },
+    {
+      "launch": {
+        "app": "notepad.exe",
+        "args": [
+          "{work}\\largefile.txt"
+        ]
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_equals": {
+        "path": "{work}\\example_count.txt",
+        "text": "4"
+      }
+    }
+  ],
+  "human_steps": null,
+  "small": false
+}

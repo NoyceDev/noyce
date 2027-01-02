@@ -478,7 +478,8 @@ pub(crate) fn talk_args(agent: &str) -> Vec<String> {
 /// - `edits`: Claude Code accepts file edits in its folder (`acceptEdits`) and still asks
 ///   before commands; Codex works in its `workspace-write` sandbox and asks only to go past
 ///   it (`on-request`; it has no edits-only mode, so sandboxed commands run without asking);
-///   Antigravity accepts edits (`--mode accept-edits`).
+///   Antigravity accepts edits (`--mode accept-edits`). Claude Code and Antigravity also use
+///   Noyce's own tools without their own question (`mcp__noyce__*`, `mcp(noyce/*)`).
 /// - `full`: as `edits`, and Claude Code may run any command (`Bash`), Codex's sandboxed
 ///   commands may use the network, and Antigravity runs commands in its terminal sandbox
 ///   without asking and asks before any that need to leave it (`AGY_SANDBOXED_COMMANDS`).
@@ -541,9 +542,22 @@ pub fn project_trust_args(agent: &str, level: &str) -> Vec<String> {
             "-c",
             "sandbox_workspace_write.network_access=true",
         ],
-        ("agy" | "antigravity", _) => {
-            return unattended_args(agent, if full { "commands" } else { "edits" });
-        }
+        // As Claude Code gets `mcp__noyce__*`: Noyce's own tools run without Antigravity's
+        // question, because what they do to others waits for the person in Noyce. Only the
+        // last `--settings` counts, so the sandbox setting and this rule go in one value.
+        ("agy" | "antigravity", false) => &[
+            "--mode",
+            "accept-edits",
+            "--settings",
+            r#"{"permissions":{"allow":["mcp(noyce/*)"]}}"#,
+        ],
+        ("agy" | "antigravity", true) => &[
+            "--mode",
+            "accept-edits",
+            "--sandbox",
+            "--settings",
+            r#"{"toolPermission":"proceed-in-sandbox","permissions":{"allow":["mcp(noyce/*)"]}}"#,
+        ],
         _ => &[],
     };
     args.iter().map(|arg| (*arg).to_owned()).collect()
@@ -880,6 +894,7 @@ fn remove_launch_config(sessions: &Path, id: &str) {
         .and_then(Path::parent)
     {
         let _ = fs::remove_file(agent_tools::config_path(home, id));
+        let _ = fs::remove_dir_all(agent_tools::agy_folder(home, id));
         let _ = fs::remove_file(agent_tools::hook_settings_path(home, id));
         let _ = fs::remove_file(mcp_servers::record_path(home, id));
     }
@@ -3883,6 +3898,8 @@ async fn start_host(
     // Asked while the rest is prepared.
     let tells_reply = matches!(agent, "claude" | "claude-code")
         .then(|| tokio::spawn(agent_tools::tells_reply(repo.to_owned(), found.clone())));
+    let calls_directly = (agent == "codex")
+        .then(|| tokio::spawn(agent_tools::calls_directly(repo.to_owned(), found.clone())));
     let workspace = repo.to_owned();
     let ports = tokio::task::spawn_blocking(move || worktree_ports::environment(&workspace))
         .await
@@ -3954,6 +3971,11 @@ async fn start_host(
     {
         cmd.env(agent_tools::TELLS_REPLY_ENV, "1");
     }
+    if let Some(asked) = calls_directly
+        && asked.await.unwrap_or(false)
+    {
+        cmd.env(agent_tools::CALLS_DIRECTLY_ENV, "1");
+    }
     // The host's startup error goes to a file beside the session, so a host that exits says why
     // (for example the agent could not be started) instead of the launch waiting out its deadline.
     let sessions = sessions_dir();
@@ -3986,6 +4008,7 @@ fn host_command(exe: &Path, args: &[String], env: &[&(String, String)]) -> std::
         .env_remove(UNATTENDED_ENV)
         .env_remove(PROJECT_TRUST_ENV)
         .env_remove(agent_tools::TELLS_REPLY_ENV)
+        .env_remove(agent_tools::CALLS_DIRECTLY_ENV)
         .envs(env.iter().map(|pair| (&pair.0, &pair.1)));
     cmd
 }
@@ -6857,7 +6880,16 @@ mod tests {
                 assert!(!args.iter().any(|arg| arg == "danger-full-access"));
             }
         }
-        assert_eq!(edits("antigravity"), ["--mode", "accept-edits"]);
+        // Noyce's own tools are allowed, as for Claude Code, and nothing else is.
+        assert_eq!(
+            edits("antigravity"),
+            [
+                "--mode",
+                "accept-edits",
+                "--settings",
+                r#"{"permissions":{"allow":["mcp(noyce/*)"]}}"#
+            ]
+        );
         assert_eq!(
             full("agy"),
             [
@@ -6865,9 +6897,11 @@ mod tests {
                 "accept-edits",
                 "--sandbox",
                 "--settings",
-                r#"{"toolPermission":"proceed-in-sandbox"}"#
+                r#"{"toolPermission":"proceed-in-sandbox","permissions":{"allow":["mcp(noyce/*)"]}}"#
             ]
         );
+        // A run nobody watches keeps Antigravity's own question before a Noyce tool.
+        assert_eq!(unattended_args("agy", "edits"), ["--mode", "accept-edits"]);
         assert_eq!(full("antigravity"), full("agy"));
         for agent in ["opencode", "generic-cli:aider", "terminal"] {
             assert!(edits(agent).is_empty() && full(agent).is_empty(), "{agent}");
@@ -7819,8 +7853,12 @@ mod attachment_access_tests {
         for file in [&record, &config, &other] {
             fs::write(file, "{}").unwrap();
         }
+        // The folder an Antigravity launch got its tools from.
+        let folder = agent_tools::agy_folder(home.path(), "host-c");
+        fs::create_dir_all(folder.join(".agents")).unwrap();
+        fs::write(folder.join(".agents").join("mcp_config.json"), "{}").unwrap();
         remove_session_files(&record);
-        assert!(!record.exists() && !config.exists());
+        assert!(!record.exists() && !config.exists() && !folder.exists());
         assert!(other.exists());
     }
 

@@ -16,6 +16,8 @@ pub use claude_folder::{claude_folder_key, claude_start_folder};
 pub mod chat_title;
 pub mod containers;
 pub mod credential_sync;
+pub mod desktop;
+pub mod desktop_eval;
 pub mod device;
 pub mod document;
 pub mod effort;
@@ -588,6 +590,9 @@ pub struct FeatureToggles {
     /// Let agents tap, type, install and launch on the device in their own chat (on by default;
     /// ADR 0068). Listing, screenshots, UI tree and logs stay available when this is off.
     pub agent_device_control_enabled: bool,
+    /// Let agents look at and use the apps on this computer through `noyce_desktop` (off by
+    /// default; ADR 0076). Each app still needs the person's own yes.
+    pub agent_desktop_control_enabled: bool,
     /// Show the next message an agent suggests in Noyce's empty message box (on by default). Off
     /// also keeps the agent from writing one in chats Noyce starts.
     pub suggested_messages_enabled: bool,
@@ -607,6 +612,7 @@ impl Default for FeatureToggles {
             agent_web_enabled: true,
             agent_browser_control_enabled: true,
             agent_device_control_enabled: true,
+            agent_desktop_control_enabled: false,
             suggested_messages_enabled: true,
             turn_pictures_enabled: true,
         }

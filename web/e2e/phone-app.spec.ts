@@ -1,6 +1,6 @@
 // The page as the Android app runs it: signed in, over the relay to a real desktop, with a stand-in
 // for the app's own side. What a push has it do, and what its status notification says.
-import { readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { expect, type Page, test } from '@playwright/test';
 import { type Away, startCloud, startComputer } from './machines';
@@ -177,4 +177,69 @@ test('a phone does not offer the computer\'s browser, which it cannot show', asy
   await page.evaluate(() => { location.hash = '#/browser'; });
   await expect(page.getByText('The browser is on your computer')).toBeVisible();
   await expect(page.getByText('Unsupported remote command')).toHaveCount(0);
+});
+
+// The owner's report: the phone listed a chat's subagents as chats of their own, the desktop does
+// not. A subagent whose chat is not on the phone was one of them.
+test('a subagent is inside its chat on the phone, never a chat of its own', async ({ page }) => {
+  test.setTimeout(120_000);
+  const headers = { Authorization: `Bearer ${desk.token}`, 'Content-Type': 'application/json' };
+  const post = async (route: string, body: unknown) => expect((await fetch(`${desk.base}/api/v1/${route}`, { method: 'POST', headers, body: JSON.stringify(body) })).ok, route).toBe(true);
+  // A Claude Code chat that gave two subagents a task each.
+  const parent = '55555555-5555-4555-8555-555555555555';
+  const dir = path.join(desk.home, 'claude', 'projects', '-work-helpers-demo');
+  const ago = (seconds: number) => new Date(Date.now() - seconds * 1000).toISOString();
+  const line = (row: Record<string, unknown>) => JSON.stringify({ cwd: '/work/helpers-demo', sessionId: parent, version: '2.1.353', gitBranch: 'main', entrypoint: 'cli', ...row });
+  await mkdir(path.join(dir, parent, 'subagents'), { recursive: true });
+  await writeFile(path.join(dir, `${parent}.jsonl`), [
+    line({ parentUuid: null, isSidechain: false, type: 'user', uuid: 'u1', timestamp: ago(60), message: { role: 'user', content: 'Plan the cart rewrite' } }),
+    line({ parentUuid: 'u1', isSidechain: false, type: 'assistant', uuid: 'a1', requestId: 'r1', timestamp: ago(58), message: { model: 'claude-opus-5', id: 'm1', type: 'message', role: 'assistant', stop_reason: 'tool_use', content: [
+      { type: 'tool_use', id: 't1', name: 'Agent', input: { description: 'Inspect helper alpha', prompt: 'Inspect helper alpha' } },
+      { type: 'tool_use', id: 't2', name: 'Agent', input: { description: 'Inspect helper beta', prompt: 'Inspect helper beta' } },
+    ] } }),
+    line({ parentUuid: 'a1', isSidechain: false, type: 'user', uuid: 'u2', timestamp: ago(40), message: { role: 'user', content: [
+      { type: 'tool_result', tool_use_id: 't1', content: [{ type: 'text', text: 'Nothing to change.' }] },
+      { type: 'tool_result', tool_use_id: 't2', content: [{ type: 'text', text: 'Nothing to change.' }] },
+    ] } }),
+    line({ parentUuid: 'u2', isSidechain: false, type: 'assistant', uuid: 'a2', requestId: 'r2', timestamp: ago(38), message: { model: 'claude-opus-5', id: 'm2', type: 'message', role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Both looked; the plan stands.' }] } }),
+  ].join('\n') + '\n');
+  for (const id of ['alpha', 'beta']) {
+    await writeFile(path.join(dir, parent, 'subagents', `agent-${id}.jsonl`), [
+      line({ parentUuid: null, isSidechain: true, agentId: id, type: 'user', uuid: `${id}-u`, timestamp: ago(55), message: { role: 'user', content: `Inspect helper ${id}` } }),
+      line({ parentUuid: `${id}-u`, isSidechain: true, agentId: id, type: 'assistant', uuid: `${id}-a`, requestId: `${id}-r`, timestamp: ago(45), message: { model: 'claude-haiku-5', id: `${id}-m`, type: 'message', role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Nothing to change.' }] } }),
+    ].join('\n') + '\n');
+  }
+  // The computer lists one chat, with the two inside it.
+  type Row = { id: string; title?: string | null; subagent_count?: number };
+  let chat: Row | undefined;
+  await expect.poll(async () => {
+    const body = await (await fetch(`${desk.base}/api/v1/sessions?page=1&limit=50&include_subagents=true`, { headers })).json() as { sessions?: Row[] } | Row[];
+    const rows = Array.isArray(body) ? body : body.sessions ?? [];
+    expect(rows.filter((row) => /helper/i.test(row.title ?? ''))).toEqual([]);
+    chat = rows.find((row) => row.id.includes(parent));
+    return chat?.title ? chat.subagent_count : -1;
+  }, { timeout: 60_000 }).toBe(2);
+  const places = page.getByRole('navigation', { name: 'Projects and chats' });
+  const project = places.locator('.folder', { hasText: 'helpers-demo' });
+  // Every chat is shown on the phone except this one: its subagents stay off the phone with it.
+  await post('remote/toggle', { share_all: true });
+  try {
+    await post(`sessions/${encodeURIComponent(chat!.id)}/remote`, { remote_exposed: false });
+    await openPhone(page);
+    // The computer's own list, not a saved one: this phone has saved nothing yet.
+    await expect(places.locator('.chat-row').first()).toBeVisible({ timeout: 20_000 });
+    await expect.poll(() => savedChats(page), { timeout: 20_000 }).toBeGreaterThan(0);
+    await expect(project).toHaveCount(0);
+    await expect(page.getByText(/Inspect helper/)).toHaveCount(0);
+    // Shown again: the chat once among the recent ones and once in its project, and no row for a subagent.
+    await post(`sessions/${encodeURIComponent(chat!.id)}/remote`, { remote_exposed: true });
+    await expect(project).toBeVisible({ timeout: 30_000 });
+    for (const place of [places.getByRole('region', { name: 'Recent' }), places.locator('.tree')]) {
+      await expect(place.locator('.chat-row .title', { hasText: chat!.title! })).toHaveCount(1);
+    }
+    await expect(places.locator('.chat-row .title', { hasText: /helper/i })).toHaveCount(0);
+    await expect(page.getByText(/Inspect helper/)).toHaveCount(0);
+  } finally {
+    await post('remote/toggle', { share_all: false });
+  }
 });

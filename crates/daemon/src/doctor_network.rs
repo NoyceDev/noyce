@@ -153,7 +153,7 @@ pub fn read_setup(home: &Path, db: Option<&Database>) -> Setup {
         .unwrap_or_default();
     let signed_in = owner.is_some();
     Setup {
-        update_check: noyce_core::env::var("AUTO_UPDATE").as_deref() != Ok("0")
+        update_check: crate::prices::allowed()
             && db.is_none_or(|db| db.get_auto_update_enabled().unwrap_or(true)),
         price_list: db.map_or_else(crate::prices::allowed, crate::prices::enabled),
         signed_in,

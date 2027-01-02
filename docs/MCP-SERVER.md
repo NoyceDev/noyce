@@ -11,6 +11,15 @@ Noyce tools). For Claude Code sessions started outside Noyce, `noyce integrate c
 adds it to Claude Code's user config (`~/.claude.json`, or `.claude.json` in
 `CLAUDE_CONFIG_DIR`) and says whether it was added or already there.
 
+Antigravity: in a terminal Noyce passes a folder in its own data folder with `--add-dir`; the
+folder holds `.agents/mcp_config.json` with this Noyce's server. In protocol mode the server goes
+in `session/new`. Nothing in `~/.gemini` is written for it. When Antigravity's own MCP config
+already starts the same Noyce as `noyce`, nothing is added. When it starts another Noyce (an
+installed one beside a development build, or a Noyce with its own `NOYCE_HOME`), this launch's
+server is named `noyce-launch` and the other one is refused for that launch: by a
+`permissions.deny` rule in `--settings` in a terminal, by Noyce itself in protocol mode.
+Antigravity still lists both.
+
 This is Noyce's own tool server for agents. Servers you add yourself (Settings > MCP servers) are separate; Noyce adds those to each agent it starts, for that chat only.
 
 In a chat Noyce started, `session_id` can be left out: the tools use that chat. Otherwise pass a
@@ -31,6 +40,26 @@ The server exposes the Noyce tools below, plus one typed tool for each connected
 - `noyce_device`: Sees and drives the Android device or iOS Simulator bound to the chat's Device
   pane (screenshot, UI tree, taps, text, keys, install, launch, logs and crash checks). Install,
   launch, stop and clear data act only on the bound app.
+- `noyce_desktop`: Uses another app on this computer for the chat, when the person turned on
+  Computer use in Settings (off by default). `windows` lists the apps that are open, `snapshot`
+  reads one window's controls as text, `act` runs a list of steps (`invoke`, `set_text`, `select`,
+  `toggle`, `focus`, `click`, `type`, `key`, `scroll`, `wait_for`), each with an optional check of
+  what must be true afterwards, and `screenshot` returns a picture of the window, with its text
+  when asked. `routine_save` keeps the steps that just worked under a name, `routine_run` replays
+  them and `routines` lists them. The person is asked for each app (once, for 10 minutes or
+  always; from a phone for 10 minutes at most) and again for every step marked as one that cannot
+  be taken back (a control named Send, Delete, Pay and the like, Ctrl+Enter in a window that has a Send button, deleting past the bin, and Yes in a small window that asks about one of these). Password managers, banking apps, terminals and other agents' apps can be looked
+  at only; Noyce itself and windows that run as administrator are refused, and passwords are
+  neither read nor typed. The person can give up either question in Settings > Computer use, after a
+  warning: with "Use every app without asking" no app is asked about, apps open without a
+  question and terminals can be used like any app (password managers, banking apps, other
+  agents' apps and the apps the person marked stay look-only); with "Do not ask before steps
+  that cannot be undone" those steps run without a question. Neither applies to Jake. One chat uses the computer at a time. While steps run, the person's
+  mouse and keyboard are held back where the system allows it; Esc or Stop ends the run and takes
+  timed permissions away. `stop` says the agent is done with the app: the person is shown that it has the screen until then, or until five minutes pass without a call. `open` starts an installed app by its name after the person said yes. `act` and `routine_run` take `picture: true`: the reply then carries the window's picture, taken after the steps, the same way `screenshot` returns one, so no separate screenshot call is needed; a window Noyce does not use, or a run the person stopped, gives none. A picture is an image part of the answer (`content[1]`); the line of text before it says how an agent that calls tools from code shows it to the model, because printed as text it is only letters. Such an answer has no `structuredContent`, because Codex gives the model only that when it is there; the facts are the last text part. Codex 0.179 and newer gets this tool, while computer use is on, as a server of its own (`noyce_desktop`) whose tool it calls directly, so a picture reaches the model as one. Every result of `act` carries `timing` in milliseconds (total, reading the controls, waiting, the actions, waiting for the person, the picture). Besides pressing a control by its own means, steps can use the mouse: `click` (left, right, middle, double, with Ctrl, Alt or Shift held), `hover`, `drag` to a point, `scroll` at a point, and `close_window`. A point must lie inside the window, keys that act on the whole computer
+  (switching apps, the Start menu) are refused, and the console open in a browser counts as Noyce.
+  A phone can turn computer use off but not on. A chat that runs unattended cannot use it. See
+  [platform support](PLATFORMS.md).
 - `noyce_worker`: Hands work to other agents, each in its own git worktree and chat (`list`,
   `status`, `create`, `run`, `cancel`, `message`, `read`, `stop`, `add`, `pause`, `resume`, `step`).
   `create` takes either a single-task `prompt` or a `workers` array

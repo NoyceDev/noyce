@@ -1,0 +1,33 @@
+{
+  "id": "waa-notepad-08",
+  "suite": "waa40",
+  "upstream_id": "",
+  "app": "notepad.exe",
+  "instruction": "The order total in the open file should be 55, not 40. Fix it and save.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}\\number.txt",
+        "text": "Order total: 40"
+      }
+    },
+    {
+      "launch": {
+        "app": "notepad.exe",
+        "args": [
+          "{work}\\number.txt"
+        ]
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_equals": {
+        "path": "{work}\\number.txt",
+        "text": "Order total: 55"
+      }
+    }
+  ],
+  "human_steps": null,
+  "small": false
+}

@@ -912,6 +912,10 @@ pub struct Record {
     pub launched_at: String,
     /// Whether Noyce's own tools (`noyce`) were added.
     pub noyce_tools: bool,
+    /// The name the agent knows them by in this launch, when it is not `noyce`
+    /// ([`crate::agent_tools::LAUNCH_KEY`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub noyce_name: Option<String>,
     /// Servers added.
     pub attached: Vec<Attached>,
     /// Servers in scope that were not added.
@@ -953,8 +957,21 @@ pub fn record_for(agent: &str, plan: &Plan, noyce_tools: bool) -> Record {
         agent: noyce_core::canonical_agent(agent).to_owned(),
         launched_at: chrono::Utc::now().to_rfc3339(),
         noyce_tools,
+        noyce_name: None,
         attached: plan.attached.clone(),
         skipped: plan.skipped.clone(),
+    }
+}
+
+impl Record {
+    /// The name the agent knows Noyce's tools by, when the launch has them.
+    #[must_use]
+    pub fn tools_name(&self) -> Option<&str> {
+        self.noyce_tools.then(|| {
+            self.noyce_name
+                .as_deref()
+                .unwrap_or(noyce_core::integration::MCP_KEY)
+        })
     }
 }
 

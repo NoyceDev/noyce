@@ -1,0 +1,39 @@
+{
+  "id": "osw-files-02",
+  "suite": "os_world",
+  "upstream_id": "e0df059f-28a6-4169-924f-b9623e7184cc",
+  "app": "nautilus",
+  "instruction": "Rename the folder todo_list_Jan_1 to todo_list_Jan_2.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}/todo_list_Jan_1/todo.txt",
+        "text": "t"
+      }
+    },
+    {
+      "launch": {
+        "app": "nautilus",
+        "args": [
+          "{work}"
+        ]
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_exists": {
+        "path": "{work}/todo_list_Jan_2/todo.txt",
+        "exists": true
+      }
+    },
+    {
+      "file_exists": {
+        "path": "{work}/todo_list_Jan_1",
+        "exists": false
+      }
+    }
+  ],
+  "human_steps": null,
+  "small": false
+}

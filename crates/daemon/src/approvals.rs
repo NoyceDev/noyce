@@ -233,6 +233,11 @@ impl Approvals {
         self.book().answers(id)
     }
 
+    /// Who decided a request: the person at the computer, or on a paired phone.
+    pub(crate) fn decided_by(&self, id: &str) -> Option<Decider> {
+        self.book().decided_by(id)
+    }
+
     /// Makes an allowed request a standing grant for its session (console only, in memory).
     pub fn grant(&self, id: &str, scope: Scope) -> Option<Grant> {
         let grant = self.book().grant(id, scope, now());

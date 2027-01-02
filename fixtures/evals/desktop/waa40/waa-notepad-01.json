@@ -1,0 +1,33 @@
+{
+  "id": "waa-notepad-01",
+  "suite": "waa40",
+  "upstream_id": "",
+  "app": "notepad.exe",
+  "instruction": "In the notes.txt file that is open in Notepad, change Tuesday to Friday and save it.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}\\notes.txt",
+        "text": "The meeting is on Tuesday."
+      }
+    },
+    {
+      "launch": {
+        "app": "notepad.exe",
+        "args": [
+          "{work}\\notes.txt"
+        ]
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_equals": {
+        "path": "{work}\\notes.txt",
+        "text": "The meeting is on Friday."
+      }
+    }
+  ],
+  "human_steps": null,
+  "small": true
+}

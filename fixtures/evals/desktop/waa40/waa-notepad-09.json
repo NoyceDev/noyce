@@ -1,0 +1,33 @@
+{
+  "id": "waa-notepad-09",
+  "suite": "waa40",
+  "upstream_id": "",
+  "app": "notepad.exe",
+  "instruction": "Write \"Call the dentist on Monday\" in the open file and save it.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}\\empty.txt",
+        "text": ""
+      }
+    },
+    {
+      "launch": {
+        "app": "notepad.exe",
+        "args": [
+          "{work}\\empty.txt"
+        ]
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_equals": {
+        "path": "{work}\\empty.txt",
+        "text": "Call the dentist on Monday"
+      }
+    }
+  ],
+  "human_steps": 2,
+  "small": false
+}

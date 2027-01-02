@@ -128,6 +128,64 @@ jobs:
           cargo test -p noyce-daemon --lib media:: -- --include-ignored
           cargo test -p noyce --test media -- --include-ignored
 
+  # Computer use against real windows, with real mouse and keyboard input: the part of the platform
+  # tests that `cargo test --workspace` leaves out, because it takes the pointer and the focus.
+  computer-use:
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.rust == 'true'
+    name: computer use on a real desktop (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # A release run (package=true) leaves out macOS, as the check job does.
+        os: ${{ inputs.package && fromJSON('["ubuntu-latest","windows-latest"]') || fromJSON('["ubuntu-latest","windows-latest","macos-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      NOYCE_DESKTOP_INPUT_TESTS: '1'
+      NOYCE_DESKTOP_E2E: '1'
+      # A test that cannot use the screen fails here instead of passing unrun.
+      NOYCE_DESKTOP_MUST_RUN: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build the tests
+        run: cargo test -p noyce-platform --tests --no-run
+      - name: Windows, a fixture window and UI Automation
+        if: runner.os == 'Windows'
+        run: cargo test -p noyce-platform --test desktop_windows
+      # A display, a window manager and a session bus of its own, as a desktop session has. A
+      # GTK and a Qt window (PyQt5), and Tesseract for the text in a picture. The desktop's
+      # settings are kept in memory: the tests turn its accessibility setting off and on.
+      - name: Linux, a GTK window on X11
+        if: runner.os == 'Linux'
+        env:
+          XDG_SESSION_TYPE: x11
+          GSETTINGS_BACKEND: memory
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb openbox at-spi2-core libgtk-3-0 python3 python3-pyqt5 tesseract-ocr weston
+          xvfb-run -a -s "-screen 0 1280x1024x24" dbus-run-session -- bash -c \
+            'openbox & sleep 1; cargo test -p noyce-platform --test desktop_linux -- --test-threads=1'
+      # The GTK window again on a Wayland compositor without a screen, a mouse or a keyboard: what
+      # an app says about itself is all there is, and Noyce says what it cannot do there.
+      - name: Linux, a GTK window on Wayland
+        if: runner.os == 'Linux'
+        env:
+          XDG_SESSION_TYPE: wayland
+          WAYLAND_DISPLAY: wl-noyce
+          GSETTINGS_BACKEND: memory
+        run: |
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          weston --backend=headless-backend.so --socket=wl-noyce --width=1280 --height=1024 &
+          for _ in $(seq 100); do [ -S "$XDG_RUNTIME_DIR/wl-noyce" ] && break; sleep 0.1; done
+          env -u DISPLAY dbus-run-session -- \
+            cargo test -p noyce-platform --test desktop_linux -- --test-threads=1
+      - name: macOS, a Cocoa window and the accessibility API
+        if: runner.os == 'macOS'
+        run: cargo test -p noyce-platform --test desktop_macos -- --test-threads=1 --show-output
+
   embedded-key:
     needs: changes
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.rust == 'true'
@@ -330,8 +388,14 @@ jobs:
   desktop:
     needs: changes
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.desktop == 'true'
-    name: desktop typecheck and tests
-    runs-on: ubuntu-latest
+    name: desktop typecheck and tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # The overlay of computer use is tested in real windows, so on every system it runs on. A release run
+        # (package=true) leaves out macOS, as the check job does.
+        os: ${{ inputs.package && fromJSON('["ubuntu-latest","windows-latest"]') || fromJSON('["ubuntu-latest","windows-latest","macos-latest"]') }}
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
         working-directory: apps/desktop
@@ -346,11 +410,29 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - name: Configure Electron sandbox helper
+        if: runner.os == 'Linux'
         run: |
           node -e "require('electron')"
           sudo chown root:root node_modules/electron/dist/chrome-sandbox
           sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
-      - run: xvfb-run -a npm test
+      # Electron's package fetches its program when it is first loaded. Three test files do that at
+      # once, and one then starts a program another is still writing (EBUSY): load it once first, and
+      # start it until it answers, since a scanner may hold a new program for a moment.
+      - name: Get Electron and start it once
+        if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          node -e "require('electron')"
+          program=$(node -p "require('electron')")
+          for try in 1 2 3 4 5 6 7 8; do
+            "$program" --version && exit 0
+            sleep 5
+          done
+          exit 1
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a npm test
+      - if: runner.os != 'Linux'
+        run: npm test
 
   npm-shim:
     needs: changes

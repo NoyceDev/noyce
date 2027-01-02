@@ -7,7 +7,7 @@ import { jakePushKeyHere, removeDevicePushBeforeSignOut } from '../../lib/notifi
 import { RECONNECT_AFTER_AWAY_MS, RemoteLink } from './remote';
 import { remoteTiming } from './remote-timing';
 import { announceChange } from './changes';
-import { mergeMessagesDelta, mergeSessionsDelta } from './delta-sync';
+import { chatsOnly, mergeMessagesDelta, mergeSessionsDelta } from './delta-sync';
 import { chatFromRow, limitsFromViews, type RawProvider, type RawSession, type RawWindow } from './local';
 import {
   isOfflineHistoryEnabled,
@@ -415,8 +415,9 @@ export class AccountSource implements Source {
       if (chats) return chats;
     }
     // What a saved copy says an agent is doing was true when it was saved, also over a live link that
-    // has not answered yet: only the computer says "working" or "needs you".
-    const idle = (list: Chat[]): Chat[] => list.map((c) => ({ ...c, state: c.state === 'running' || c.state === 'waiting' ? 'idle' : c.state }));
+    // has not answered yet: only the computer says "working" or "needs you". A copy saved from an
+    // older Noyce can hold subagents as rows; they are not chats.
+    const idle = (list: Chat[]): Chat[] => chatsOnly(list).map((c) => ({ ...c, state: c.state === 'running' || c.state === 'waiting' ? 'idle' : c.state }));
     await this.takeIn();
     if (!this.stillHost(host)) return this.chats();
     // While the link is down or reconnecting, keep the live list already on screen: the snapshot is

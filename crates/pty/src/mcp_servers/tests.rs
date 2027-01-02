@@ -586,6 +586,28 @@ fn records_hold_names_only() {
     assert_eq!(read_record(home.path(), "host-2"), None);
 }
 
+#[test]
+fn a_record_says_what_the_agent_calls_noyces_tools() {
+    let plan = Plan::default();
+    let mut record = record_for("agy", &plan, true);
+    assert_eq!(record.tools_name(), Some("noyce"));
+    assert!(
+        !serde_json::to_string(&record)
+            .expect("json")
+            .contains("noyce_name")
+    );
+    record.noyce_name = Some("noyce-launch".into());
+    let text = serde_json::to_string(&record).expect("json");
+    let read: Record = serde_json::from_str(&text).expect("record");
+    assert_eq!(read.tools_name(), Some("noyce-launch"));
+    assert_eq!(record_for("agy", &plan, false).tools_name(), None);
+    // A record an earlier Noyce wrote has no name.
+    let old =
+        r#"{"agent":"antigravity","launched_at":"","noyce_tools":true,"attached":[],"skipped":[]}"#;
+    let old: Record = serde_json::from_str(old).expect("record");
+    assert_eq!(old.tools_name(), Some("noyce"));
+}
+
 // --- redaction -----------------------------------------------------------------------------
 
 #[test]

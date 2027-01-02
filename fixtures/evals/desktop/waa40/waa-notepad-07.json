@@ -1,0 +1,39 @@
+{
+  "id": "waa-notepad-07",
+  "suite": "waa40",
+  "upstream_id": "",
+  "app": "notepad.exe",
+  "instruction": "Put the line \"Weekly report\" above the existing text and save the file.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}\\title.txt",
+        "text": "body text"
+      }
+    },
+    {
+      "launch": {
+        "app": "notepad.exe",
+        "args": [
+          "{work}\\title.txt"
+        ]
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_contains": {
+        "path": "{work}\\title.txt",
+        "text": "Weekly report"
+      }
+    },
+    {
+      "file_contains": {
+        "path": "{work}\\title.txt",
+        "text": "body text"
+      }
+    }
+  ],
+  "human_steps": 4,
+  "small": false
+}

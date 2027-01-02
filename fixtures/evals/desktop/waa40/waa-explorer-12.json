@@ -1,0 +1,45 @@
+{
+  "id": "waa-explorer-12",
+  "suite": "waa40",
+  "upstream_id": "",
+  "app": "explorer.exe",
+  "instruction": "Move budget.txt into the Finance folder.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}\\budget.txt",
+        "text": "b"
+      }
+    },
+    {
+      "write_file": {
+        "path": "{work}\\Finance\\readme.txt",
+        "text": "f"
+      }
+    },
+    {
+      "launch": {
+        "app": "explorer.exe",
+        "args": [
+          "{work}"
+        ]
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_exists": {
+        "path": "{work}\\Finance\\budget.txt",
+        "exists": true
+      }
+    },
+    {
+      "file_exists": {
+        "path": "{work}\\budget.txt",
+        "exists": false
+      }
+    }
+  ],
+  "human_steps": 4,
+  "small": false
+}

@@ -1,0 +1,39 @@
+{
+  "id": "waa-explorer-08",
+  "suite": "waa40",
+  "upstream_id": "5548314e-d807-4e9e-97e9-b3a4f9fd634f-WOS",
+  "app": "explorer.exe",
+  "instruction": "Compress all the files in the Downloads folder here into DownloadsBackup.zip, saved next to that folder.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}\\Downloads\\one.txt",
+        "text": "1"
+      }
+    },
+    {
+      "write_file": {
+        "path": "{work}\\Downloads\\two.txt",
+        "text": "2"
+      }
+    },
+    {
+      "launch": {
+        "app": "explorer.exe",
+        "args": [
+          "{work}"
+        ]
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_exists": {
+        "path": "{work}\\DownloadsBackup.zip",
+        "exists": true
+      }
+    }
+  ],
+  "human_steps": null,
+  "small": false
+}

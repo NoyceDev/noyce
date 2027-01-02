@@ -793,6 +793,10 @@ pub fn build_router(state: AppState) -> Router {
             get(remote_toggle_get_handler).post(remote_toggle_post_handler),
         )
         .route("/api/v1/device/stream", get(device_stream_handler))
+        .route(
+            "/api/v1/desktop/stream",
+            get(crate::desktop::stream_handler),
+        )
         // Every successful change is announced to every open view (see `changes`).
         .layer(axum::middleware::from_fn(crate::changes::track))
         .with_state(state)

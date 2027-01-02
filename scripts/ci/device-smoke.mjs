@@ -29,7 +29,8 @@ if (!binary || !device) {
 }
 mkdirSync(out, { recursive: true });
 const home = mkdtempSync(path.join(tmpdir(), 'noyce-device-smoke-'));
-const env = { ...process.env, NOYCE_HOME: home };
+// No update check and no price list download: this run asks the website for nothing.
+const env = { ...process.env, NOYCE_HOME: home, NOYCE_AUTO_UPDATE: '0' };
 const daemon = spawn(binary, ['daemon', '--port', String(port)], { env, stdio: 'inherit' });
 let mcp;
 const exited = (child) =>
@@ -115,7 +116,8 @@ if (status.bound !== true) await fail(`status not bound: ${JSON.stringify(status
 console.log('status ok', JSON.stringify(status.binding));
 
 const shotResult = await callRaw('screenshot');
-const shot = shotResult.structuredContent;
+// An answer with a picture has its facts as the last text part (Codex would leave the picture out beside structuredContent).
+const shot = JSON.parse(shotResult.content.filter((it) => it.type === 'text').at(-1)?.text ?? 'null');
 if (!(shot?.device_content?.image_attached === true || Boolean(shot?.device_content?.png_base64))) {
   await fail(`screenshot missing image_attached metadata: ${JSON.stringify(shot)}`);
 }

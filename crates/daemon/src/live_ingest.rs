@@ -398,10 +398,13 @@ mod tests {
         let root = dir.path().join("projects");
         let folder = root.join("-work-app");
         std::fs::create_dir_all(&folder).expect("mkdir");
-        let log = folder.join("11111111-2222-3333-4444-555555555555.jsonl");
+        // No other test has this chat: all of them announce on the one feed of this process, and
+        // the notices of this chat are counted below.
+        let session = "77777777-2222-3333-4444-555555555555";
+        let log = folder.join(format!("{session}.jsonl"));
         let line = |uuid: &str, text: &str| {
             format!(
-                "{{\"type\":\"user\",\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"cwd\":\"/work/app\",\"uuid\":\"{uuid}\",\"timestamp\":\"2026-12-05T10:00:00Z\",\"message\":{{\"role\":\"user\",\"content\":\"{text}\"}}}}\n"
+                "{{\"type\":\"user\",\"sessionId\":\"{session}\",\"cwd\":\"/work/app\",\"uuid\":\"{uuid}\",\"timestamp\":\"2026-12-05T10:00:00Z\",\"message\":{{\"role\":\"user\",\"content\":\"{text}\"}}}}\n"
             )
         };
         std::fs::write(&log, line("u1", "first")).expect("write");
@@ -419,7 +422,7 @@ mod tests {
         live.tail().touched(file, Instant::now());
         let mut notices = crate::changes::subscribe();
         step(&live, &mut db, Vec::new);
-        let id = "claude-code:11111111-2222-3333-4444-555555555555";
+        let id = &format!("claude-code:{session}");
         let first = db.conversation_chat(id, None, None).expect("chat");
         assert_eq!(first.len(), 1);
         // The agent appends; the next check reads only the new line.

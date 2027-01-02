@@ -83,11 +83,15 @@ const tap = (match) => until(`${match} is on the screen`, () => {
   // The file of the last look stays when a look fails.
   adb('shell', 'rm', '-f', '/sdcard/ui.xml');
   adb('shell', 'uiautomator', 'dump', '/sdcard/ui.xml');
-  const node = adb('exec-out', 'cat', '/sdcard/ui.xml').match(/<node [^>]*>/g)?.find((it) => match.test(it));
+  const nodes = adb('exec-out', 'cat', '/sdcard/ui.xml').match(/<node [^>]*>/g) ?? [];
+  // On a slow runner the emulator's own home screen may hang, and Android says so on top of everything.
+  const hung = nodes.find((it) => /text="[^"]*isn(?:'|&apos;|&#39;|\u2019)t responding/.test(it));
+  if (hung && /text="Noyce/.test(hung)) throw new Error('Android says Noyce is not responding');
+  const node = nodes.find((it) => (hung ? /resource-id="android:id\/aerr_wait"/ : match).test(it));
   if (!node) return false;
   const [x1, y1, x2, y2] = node.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/).slice(1).map(Number);
   adb('shell', 'input', 'tap', String((x1 + x2) >> 1), String((y1 + y2) >> 1));
-  return true;
+  return !hung;
 });
 const shot = (name) => { if (process.env.SMOKE_OUT) { mkdirSync(process.env.SMOKE_OUT, { recursive: true }); writeFileSync(path.join(process.env.SMOKE_OUT, `${name}.png`), execFileSync('adb', ['exec-out', 'screencap', '-p'], { maxBuffer: 64 * 1024 * 1024 })); } };
 

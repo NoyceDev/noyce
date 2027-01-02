@@ -16,11 +16,35 @@ serde_json = { workspace = true }
 tracing = { workspace = true }
 zip = { workspace = true }
 
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true }
+windows-core = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+futures-util = { workspace = true }
+serde = { workspace = true }
+x11rb = { workspace = true }
+zbus = { workspace = true }
+
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = { workspace = true }
+objc2 = { workspace = true }
+objc2-app-kit = { workspace = true }
+objc2-application-services = { workspace = true }
+objc2-core-foundation = { workspace = true }
+objc2-core-graphics = { workspace = true }
+objc2-foundation = { workspace = true }
+objc2-vision = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
 
 [lints]
 workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The tests stand in for GNOME's own service; the product only asks.
+zbus = { workspace = true, features = ["service"] }

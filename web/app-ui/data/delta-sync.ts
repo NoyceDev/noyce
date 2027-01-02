@@ -1,14 +1,22 @@
 // Pure delta-merge helpers for P7 phone local store + delta sync.
 import type { Chat, Message } from './source';
 
+/**
+ * The chats of a list. A subagent comes inside its chat (`subagents`) and is never a chat of its
+ * own: a computer on an older Noyce still sends some as rows, and a list saved from one holds them.
+ */
+export function chatsOnly(list: Chat[]): Chat[] {
+  return list.some((c) => c.parentSessionId) ? list.filter((c) => !c.parentSessionId) : list;
+}
+
 export function mergeSessionsDelta<R>(
   cached: Chat[],
   reply: { sessions?: R[]; deleted?: unknown; delta?: unknown },
   fromRow: (row: R) => Chat,
 ): Chat[] {
-  const incoming = (reply.sessions || []).map(fromRow);
+  const incoming = chatsOnly((reply.sessions || []).map(fromRow));
   if (reply.delta !== true) return incoming;
-  const byId = new Map<string, Chat>(cached.map((c) => [c.id, c]));
+  const byId = new Map<string, Chat>(chatsOnly(cached).map((c) => [c.id, c]));
   if (Array.isArray(reply.deleted)) {
     for (const id of reply.deleted) {
       if (typeof id === 'string') byId.delete(id);

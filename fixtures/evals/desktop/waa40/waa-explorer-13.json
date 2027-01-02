@@ -1,0 +1,57 @@
+{
+  "id": "waa-explorer-13",
+  "suite": "waa40",
+  "upstream_id": "",
+  "app": "explorer.exe",
+  "instruction": "Rename photo1.jpg, photo2.jpg and photo3.jpg to beach1.jpg, beach2.jpg and beach3.jpg.",
+  "setup": [
+    {
+      "write_file": {
+        "path": "{work}\\photo1.jpg",
+        "text": "1"
+      }
+    },
+    {
+      "write_file": {
+        "path": "{work}\\photo2.jpg",
+        "text": "2"
+      }
+    },
+    {
+      "write_file": {
+        "path": "{work}\\photo3.jpg",
+        "text": "3"
+      }
+    },
+    {
+      "launch": {
+        "app": "explorer.exe",
+        "args": [
+          "{work}"
+        ]
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_equals": {
+        "path": "{work}\\beach1.jpg",
+        "text": "1"
+      }
+    },
+    {
+      "file_equals": {
+        "path": "{work}\\beach2.jpg",
+        "text": "2"
+      }
+    },
+    {
+      "file_equals": {
+        "path": "{work}\\beach3.jpg",
+        "text": "3"
+      }
+    }
+  ],
+  "human_steps": null,
+  "small": false
+}

@@ -214,7 +214,11 @@ impl Install {
             // of this helper. -W keeps the child alive for as long as the app is.
             let mut command = background_command("/usr/bin/open");
             command.args(["-n", "-W"]);
-            for key in ["NOYCE_HOME", "NOYCE_UPDATE_MANIFEST_URL"] {
+            for key in [
+                "NOYCE_HOME",
+                "NOYCE_UPDATE_MANIFEST_URL",
+                "NOYCE_AUTO_UPDATE",
+            ] {
                 if let Ok(value) = std::env::var(key) {
                     command.arg("--env").arg(format!("{key}={value}"));
                 }

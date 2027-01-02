@@ -114,6 +114,8 @@ export async function startDaemon(options: {
     CODEX_HOME: path.join(home, 'codex'),
     // Never read this machine's WSL distros (ADR 0060); tests mock the picker.
     NOYCE_DISABLE_WSL: '1',
+    // No spec is a visit to the website: no update check and no price list download (no-website.spec.ts).
+    NOYCE_AUTO_UPDATE: '0',
     ...(options.env ?? {}),
   };
   const port = await freePort();

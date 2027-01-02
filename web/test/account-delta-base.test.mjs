@@ -201,6 +201,56 @@ test('RemoteLink clears topic/offline store when forgetDevice runs on revoked re
   }
 });
 
+// The owner's report: the phone listed a chat's subagents as chats, the desktop did not. A computer
+// on an older Noyce sends the subagents of a chat started in Noyce as rows of their own too.
+test('chats() never lists a subagent as a chat: the whole list, what changed since, and the saved list', async () => {
+  supabase.auth.getSession = async () => ({ data: { session: { user: { id: 'u1', user_metadata: {} } } } });
+  const kept = {};
+  for (const name of ['getTopic', 'saveTopic', 'getChat', 'saveChat', 'pruneDeletedChats', 'listChats']) kept[name] = offlineChatStore[name];
+  let topic = null;
+  offlineChatStore.getTopic = async () => topic;
+  offlineChatStore.saveTopic = async (_scope, _name, data, cursor) => { topic = { data, cursor, savedAt: '' }; };
+  offlineChatStore.pruneDeletedChats = async () => undefined;
+  offlineChatStore.getChat = async () => null;
+  offlineChatStore.saveChat = async () => ({ saved: true, savedAt: new Date().toISOString() });
+  offlineChatStore.listChats = async () => ({ chats: [], savedAtByChat: {} });
+  const phone = (state) => {
+    const source = new AccountSource();
+    sources.push(source);
+    quiet(source.link);
+    source.link.state = state;
+    source.link.desktopId = 'd1';
+    source.ownerId = 'u1';
+    source.snap = async () => ({});
+    return source;
+  };
+  try {
+    const helper = { id: 'claude-code:agent-1', agent: 'claude-code', title: 'Check the redirect URLs', parent_session_id: 'claude-code:native', last_event_at: '2026-12-10T00:00:05Z' };
+    // A chat started in Noyce is listed under Noyce's id; its subagent names the agent's own session.
+    const chat = { id: 'claude-code-1', agent: 'claude-code', title: 'Fix sign-in', alias_ids: ['claude-code:native'], last_event_at: '2026-12-10T00:00:04Z', subagents: [helper] };
+    const listed = (chats) => chats.map((c) => [c.title, c.subagents.map((s) => s.title)]);
+    const want = [['Fix sign-in', ['Check the redirect URLs']]];
+    const source = phone('ready');
+    const asked = [];
+    source.link.request = async (req) => {
+      if (req.type !== 'sessions') return { type: 'chat', session_id: req.session_id, events: [], cursor: '1:1' };
+      asked.push(req.since);
+      return req.since
+        ? { type: 'sessions', delta: true, deleted: [], sessions: [helper], cursor: '1:2' }
+        : { type: 'sessions', sessions: [helper, chat], cursor: '1:1' };
+    };
+    assert.deepEqual(listed(await source.chats()), want);
+    assert.deepEqual(listed(await source.chats()), want);
+    assert.deepEqual(asked, [undefined, '1:1'], 'the second read asks only for what changed');
+    assert.deepEqual(listed(topic.data), want, 'saved for the next start without it');
+
+    // A list saved while this app still kept such rows: gone when the app starts, before the computer answers.
+    const row = (raw, subagents = []) => ({ id: raw.id, title: raw.title, agent: 'claude-code', project: 'p', state: 'idle', lastAt: raw.last_event_at, ...(raw.parent_session_id && { parentSessionId: raw.parent_session_id }), subagents });
+    topic = { data: [row(helper), row(chat, [row(helper)])], savedAt: '' };
+    assert.deepEqual(listed(await phone('offline').chats()), want);
+  } finally { Object.assign(offlineChatStore, kept); }
+});
+
 after(async () => {
   await new Promise((r) => setTimeout(r, 50));
   for (const source of sources) { source.link.epoch += 1; clearTimeout(source.link.retry); }

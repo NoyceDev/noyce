@@ -1,0 +1,31 @@
+{
+  "id": "waa-notepad-15",
+  "suite": "waa40",
+  "upstream_id": "",
+  "app": "notepad.exe",
+  "instruction": "Create two files in {work}: yes.txt containing \"yes\" and no.txt containing \"no\".",
+  "setup": [
+    {
+      "launch": {
+        "app": "notepad.exe",
+        "args": []
+      }
+    }
+  ],
+  "checks": [
+    {
+      "file_equals": {
+        "path": "{work}\\yes.txt",
+        "text": "yes"
+      }
+    },
+    {
+      "file_equals": {
+        "path": "{work}\\no.txt",
+        "text": "no"
+      }
+    }
+  ],
+  "human_steps": null,
+  "small": false
+}

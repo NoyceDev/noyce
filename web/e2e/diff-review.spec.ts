@@ -1,11 +1,13 @@
 import path from 'node:path';
+import { componentFixture } from './component-fixture';
 import { AxeBuilder, expect, test } from './fixtures';
-import type { Page } from '@playwright/test';
+import { test as plain, type Locator, type Page } from '@playwright/test';
 
 // Diff pane review tools against mocked commands: Change n of N with n/p and F7, j/k between files,
 // keys that work as soon as a diff opens, folds that load the whole file, the View menu (Ignore
 // whitespace, Wrap lines) remembered per viewer, and review comments under their lines that resolve,
 // re-anchor after an edit, go to a chosen chat, start a new chat from a watched chat, and survive a reload.
+// The header keeps the View menu and Close on its first row at every pane width.
 
 const header = (file: string) => `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n`;
 const lines = (from: number, to: number, text = (n: number) => `l${n}`) => Array.from({ length: to - from + 1 }, (_, i) => ` ${text(from + i)}`);
@@ -49,6 +51,51 @@ async function viewState(page: Page) {
   for (const item of await menu.locator('[role^="menuitem"]').all()) state[(await item.innerText()).trim()] = await item.getAttribute('aria-checked');
   await page.keyboard.press('Escape');
   return state;
+}
+
+/** Makes the diff pane `width` px wide, whatever the window and the other panes leave it. */
+async function paneWidth(pane: Locator, width: number) {
+  await pane.locator('.diff-pane').evaluate((el, px) => {
+    (el as HTMLElement).style.setProperty('width', `${px}px`, 'important');
+    (el as HTMLElement).style.setProperty('flex', 'none', 'important');
+  }, width);
+}
+
+/** Where the controls of the diff pane's header are at the pane's width now. "On the first row" is the row of the file name. */
+function headRow(pane: Locator) {
+  return pane.locator('.diff-pane > .diff-head').evaluate((head) => {
+    const box = (el: Element) => el.getBoundingClientRect();
+    const edge = box(head);
+    const title = box(head.querySelector('.diff-title')!);
+    const close = head.querySelector('[aria-label="Close diff"]')!;
+    const onFirstRow = (el: Element) => box(el).top < title.bottom - 1 && box(el).bottom > title.top + 1;
+    const covers = (a: DOMRect, b: DOMRect) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+    return {
+      width: Math.round(edge.width),
+      name: Math.round(title.width),
+      close: onFirstRow(close),
+      view: onFirstRow(head.querySelector('.diff-view-menu')!),
+      navigation: onFirstRow(head.querySelector('.diff-navs')!),
+      // From the right edge of Close to the right edge of the header.
+      closeFromEnd: Math.round(edge.right - box(close).right),
+      sideways: head.scrollWidth - head.clientWidth,
+      underClose: [...head.children].filter((el) => el !== close && box(el).width > 0 && covers(box(el), box(close))).map((el) => el.className),
+    };
+  });
+}
+
+/** The header at one pane width: Close ends the first row, View is on it, nothing is cut off or overlaps. */
+async function expectHeadFits(pane: Locator, label: string) {
+  const row = await headRow(pane);
+  const at = `${label}, header ${row.width} px`;
+  expect(row.close, `${at}: Close is on the first row`).toBe(true);
+  expect(row.closeFromEnd, `${at}: Close is at the end of the row`).toBeGreaterThanOrEqual(0);
+  expect(row.closeFromEnd, `${at}: Close is at the end of the row`).toBeLessThanOrEqual(20);
+  expect(row.view, `${at}: the View menu is on the first row`).toBe(true);
+  expect(row.underClose, `${at}: nothing is under Close`).toEqual([]);
+  expect(row.sideways, `${at}: the header does not scroll sideways`).toBeLessThanOrEqual(1);
+  expect(row.name, `${at}: the file name keeps some room`).toBeGreaterThanOrEqual(40);
+  return row;
 }
 
 async function managedChatsInOneProject(page: Page) {
@@ -433,4 +480,91 @@ test('diff comments in a chat Noyce only watches: they go to another Noyce chat,
   expect(prompts[1].id).toMatch(/^review-[0-9a-f]{32}$/);
   // Once the comments are marked as sent, the new chat opens.
   await expect(page).toHaveURL(/#\/chat\/review-started-chat$/);
+});
+
+// Issue 1039: between the narrow layout and the width where everything fits, the header wrapped and
+// Close dropped to a second row.
+test('the diff header keeps View and Close on its first row at every pane width', async ({ page, openApp }) => {
+  await useBuiltApp(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await managedChatsInOneProject(page);
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === 'session_changes') {
+      return route.fulfill({
+        json: {
+          type: 'session_changes',
+          diff: header('src/review.ts') + REVIEW_SHORT + header('src/other.ts') + OTHER,
+          files: [
+            { path: 'src/review.ts', state: 'modified', added: 4, removed: 3 },
+            { path: 'src/other.ts', state: 'modified', added: 1, removed: 1 },
+          ],
+        },
+      });
+    }
+    if (body.type === 'review_drafts') return route.fulfill({ json: { type: 'review_drafts', comments: [] } });
+    return route.continue();
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  await page.getByRole('complementary', { name: 'Overview' }).getByRole('button', { name: /review\.ts/ }).click();
+  const pane = page.locator('[data-pane="diff"]');
+  await expect(pane.locator('.diff-file-count')).toHaveText('File 1 of 2');
+  await expect(pane.getByRole('button', { name: 'Close diff' })).toBeVisible();
+
+  // As the pane is when it opens, then from wide to narrow, through the widths where it used to wrap (561 to about 735 px).
+  await expectHeadFits(pane, 'as opened');
+  for (const width of [1000, 800, 760, 740, 720, 700, 680, 660, 640, 620, 600, 580, 560, 480, 400, 320]) {
+    await paneWidth(pane, width);
+    const row = await expectHeadFits(pane, `${width} px`);
+    // One row while the pane is wide; in a narrow pane the two navigations have the second row to themselves.
+    expect(row.navigation, `${width} px: the navigations are ${row.width > 640 ? 'on the first row' : 'under the first row'}`).toBe(row.width > 640);
+  }
+});
+
+plain.describe('the diff header by itself', () => {
+  let fixture: Awaited<ReturnType<typeof componentFixture>>;
+  plain.beforeAll(async () => { plain.setTimeout(90_000); fixture = await componentFixture('fixtures/diff-head.tsx'); });
+  plain.afterAll(async () => { await fixture?.dispose(); });
+
+  async function openHead(page: Page, query = '') {
+    await page.route('http://diff-head.test/**', (route) => {
+      const { pathname } = new URL(route.request().url());
+      if (pathname === '/fixture.js') return route.fulfill({ path: fixture.script, contentType: 'text/javascript' });
+      if (pathname === '/app.css') return route.fulfill({ path: path.resolve(__dirname, '../app-ui/app.css'), contentType: 'text/css' });
+      return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><script>window.process={env:{}};</script><link rel="stylesheet" href="/app.css"></head><body><div id="root"></div><script src="/fixture.js"></script></body></html>' });
+    });
+    await page.goto(`http://diff-head.test/${query}`);
+    const pane = page.locator('[data-pane="diff"]');
+    await expect(pane.getByRole('button', { name: 'Close diff' })).toBeVisible();
+    return pane;
+  }
+
+  // Twelve files with a long path and four-figure counts, one file, a renamed file, and large text.
+  for (const [name, query, scale] of [['many files', '', ''], ['one file', '?files=1', ''], ['a renamed file', '?renamed=1', ''], ['large text', '', '1.3']]) {
+    plain(`View and Close stay on the first row from a wide pane to a narrow one: ${name}`, async ({ page }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      const pane = await openHead(page, query);
+      if (scale) await page.evaluate((value) => document.documentElement.style.setProperty('--text-scale', value), scale);
+      for (let width = 1100; width >= 320; width -= 10) {
+        await paneWidth(pane, width);
+        const row = await expectHeadFits(pane, `${width} px`);
+        if (!scale) expect(row.navigation, `${width} px: the navigations are ${row.width > 640 ? 'on the first row' : 'under the first row'}`).toBe(row.width > 640);
+      }
+    });
+  }
+
+  for (const width of [1440, 760, 700, 641, 600, 390, 320]) {
+    plain.describe(`touch, ${width} px wide`, () => {
+      plain.use({ hasTouch: true, isMobile: true, viewport: { width, height: 800 } });
+      plain('View and Close stay on the first row with buttons of touch size', async ({ page }) => {
+        const pane = await openHead(page);
+        // On a phone the pane is as wide as the screen; on a touch laptop it is a pane among others.
+        for (const size of width > 760 ? [1100, 900, 760, 740, 700, 660, 640, 600, 480, 360] : [width]) {
+          if (width > 760) await paneWidth(pane, size);
+          await expectHeadFits(pane, `${size} px`);
+        }
+      });
+    });
+  }
 });

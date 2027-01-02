@@ -1,5 +1,5 @@
 import { createFileLogger, watchRenderer } from './renderer-watchdog';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, Notification, powerMonitor, session, systemPreferences, shell, Tray, WebContentsView, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, powerMonitor, screen, session, systemPreferences, shell, Tray, WebContentsView, type MenuItemConstructorOptions } from 'electron';
 import { clampBrowserBounds, EmbeddedBrowserController, isAllowedBrowserNavigation, registerAnnotateIpc } from './browser';
 import type { AgentJob } from './browser-agent';
 import { configureBrowserProfile, type BrowserProfile } from './browser-session';
@@ -21,6 +21,7 @@ import { formatTrayMenu, formatTrayTooltip, parseJake, type TrayAction, type Tra
 import {lookingAt,retainNotification,repairNotificationShortcut} from './notifications';
 import { helperArguments, parseUpdateStatus, startUpdateHelper, verifyStagedInstaller, type DesktopUpdateStatus, type InstallerLaunch } from './updater';
 import { getLoginItemEnabled, setLoginItemEnabled } from './autostart';
+import { desktopOverlay, followDesktop, openLayer, type Box } from './desktop-overlay';
 
 let window: BrowserWindow | null = null;
 /** Where the console's own storage lives; the name is older than Noyce and stays, so nothing kept there is lost. */
@@ -739,6 +740,28 @@ async function start(): Promise<void> {
   };
   void checkDaemon();
   setInterval(() => { void checkDaemon(); }, 5000).unref();
+  // While an agent uses the computer: the glow, the outline, the drawn pointer, the pill with Stop
+  // and the stop key.
+  const overlay = desktopOverlay({
+    platform: process.platform,
+    pid: process.pid,
+    url: () => currentDaemonUrl,
+    log: desktopLog,
+    keys: globalShortcut,
+    ...(process.platform === 'win32' ? {
+      points: (box: Box) => { const it = screen.screenToDipRect(null, { x: box.x, y: box.y, width: box.w, height: box.h }); return { x: it.x, y: it.y, w: it.width, h: it.height }; },
+      pixels: (layer: BrowserWindow, box: Box) => { const it = screen.dipToScreenRect(layer, { x: box.x, y: box.y, width: box.w, height: box.h }); return { x: it.x, y: it.y, w: it.width, h: it.height }; },
+    } : {}),
+    displayAt: (box: Box | null) => {
+      if (!box) return screen.getPrimaryDisplay();
+      const rect = { x: box.x, y: box.y, width: box.w, height: box.h };
+      // Windows says where things are in real pixels; Electron finds displays in points.
+      return screen.getDisplayMatching(process.platform === 'win32' ? screen.screenToDipRect(null, rect) : rect);
+    },
+    open: (bounds, clickThrough) => openLayer(BrowserWindow, bounds, clickThrough),
+  });
+  const unfollowDesktop = followDesktop(() => currentDaemonUrl, status => overlay.update(status));
+  app.once('will-quit', () => { unfollowDesktop(); overlay.close(); });
   void refreshTrayMenu();
   setInterval(() => { void refreshTrayMenu(); }, 30000).unref();
   const syncLockState = (locked: boolean): void => {

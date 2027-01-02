@@ -131,6 +131,7 @@ pub(crate) fn needs(tool: &str) -> bool {
             | "noyce_targets"
             | "noyce_pr_status"
             | "noyce_running"
+            | "noyce_desktop"
     ) || only_his(tool)
         || Tool::from_tool_name(tool).is_some()
 }
