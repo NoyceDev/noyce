@@ -40,6 +40,9 @@ pub(super) fn session() -> DesktopSession {
     session::session()
 }
 
+/// How many windows [`Worker::read_before`] holds before it starts over.
+const MAX_READ_BEFORE: usize = 512;
+
 const NO_INPUT: Error = Error::DesktopPermission(
     "Wayland does not let Noyce press keys or click. Use the window's own controls, or sign in to an X11 session.",
 );
@@ -104,6 +107,8 @@ struct Worker {
     x: Option<X>,
     listener: Option<Listener>,
     cache: HashMap<u64, Cached>,
+    /// Windows that answered once, so their apps are running and not still starting.
+    read_before: HashSet<u64>,
     /// Wayland gives windows no numbers; these are made from the app's own names for them.
     named: HashMap<u64, Obj>,
 }
@@ -131,6 +136,7 @@ impl Worker {
             x: None,
             listener: None,
             cache: HashMap::new(),
+            read_before: HashSet::new(),
             named: HashMap::new(),
         }
     }
@@ -263,8 +269,18 @@ impl Worker {
 
     fn snapshot(&mut self, window: WindowRef, fresh: bool) -> Result<DesktopTree, Error> {
         self.forget_idle();
-        let read = self.try_snapshot(window, fresh);
-        if read.is_err() {
+        let mut read = self.try_snapshot(window, fresh);
+        // An app that has just opened can need longer than one call may take for its first answer.
+        // Only a window never read before is asked twice, so one that hangs later holds nobody up.
+        if matches!(read, Err(Error::DesktopTimeout)) && !self.read_before.contains(&window.0) {
+            read = self.try_snapshot(window, fresh);
+        }
+        if read.is_ok() {
+            if self.read_before.len() >= MAX_READ_BEFORE {
+                self.read_before.clear();
+            }
+            self.read_before.insert(window.0);
+        } else {
             self.forget(window.0);
         }
         read
