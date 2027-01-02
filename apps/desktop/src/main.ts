@@ -1,5 +1,5 @@
 import { createFileLogger, watchRenderer } from './renderer-watchdog';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, Notification, powerMonitor, screen, session, systemPreferences, shell, Tray, WebContentsView, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, powerMonitor, screen, session, systemPreferences, shell, Tray, WebContentsView, type MenuItemConstructorOptions } from 'electron';
 import { clampBrowserBounds, EmbeddedBrowserController, isAllowedBrowserNavigation, registerAnnotateIpc } from './browser';
 import type { AgentJob } from './browser-agent';
 import { configureBrowserProfile, type BrowserProfile } from './browser-session';
@@ -740,12 +740,14 @@ async function start(): Promise<void> {
   };
   void checkDaemon();
   setInterval(() => { void checkDaemon(); }, 5000).unref();
-  // While an agent uses the computer: the glow, the outline, the drawn pointer and the pill with Stop.
+  // While an agent uses the computer: the glow, the outline, the drawn pointer, the pill with Stop
+  // and the stop key.
   const overlay = desktopOverlay({
     platform: process.platform,
     pid: process.pid,
     url: () => currentDaemonUrl,
     log: desktopLog,
+    keys: globalShortcut,
     ...(process.platform === 'win32' ? {
       points: (box: Box) => { const it = screen.screenToDipRect(null, { x: box.x, y: box.y, width: box.w, height: box.h }); return { x: it.x, y: it.y, w: it.width, h: it.height }; },
       pixels: (layer: BrowserWindow, box: Box) => { const it = screen.dipToScreenRect(layer, { x: box.x, y: box.y, width: box.w, height: box.h }); return { x: it.x, y: it.y, w: it.width, h: it.height }; },
