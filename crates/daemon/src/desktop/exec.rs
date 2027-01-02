@@ -158,10 +158,37 @@ impl Drop for Unwatch<'_> {
     }
 }
 
-/// Runs `steps` in `window`. Stops at the first step that fails or may not run.
-/// Types text, in halves where the system says it is too much for one go. `between` runs
-/// before every later part; when it says no, the rest is not typed.
+/// The most characters typed in one go. After each such piece the hold on the person's input is
+/// renewed, the place of Stop is read again and a stop is looked for, so Esc or Stop ends a
+/// long text within about a second.
+const TYPE_PIECE: usize = 48;
+
+/// Types text piece by piece. `between` runs before every later piece; when it says no, the
+/// rest is not typed.
 fn type_parts(
+    backend: &dyn DesktopBackend,
+    window: WindowRef,
+    handle: u32,
+    text: &str,
+    between: &mut dyn FnMut() -> bool,
+) -> Result<(), noyce_platform::Error> {
+    let mut rest = text;
+    loop {
+        let cut = rest
+            .char_indices()
+            .nth(TYPE_PIECE)
+            .map_or(rest.len(), |(at, _)| at);
+        let (piece, later) = rest.split_at(cut);
+        type_halves(backend, window, handle, piece, between)?;
+        if later.is_empty() || !between() {
+            return Ok(());
+        }
+        rest = later;
+    }
+}
+
+/// Types one piece, in halves where the system says it is too much for one go.
+fn type_halves(
     backend: &dyn DesktopBackend,
     window: WindowRef,
     handle: u32,
@@ -179,13 +206,14 @@ fn type_parts(
         .nth(count / 2)
         .map_or(text.len(), |(at, _)| at);
     let (first, rest) = text.split_at(middle);
-    type_parts(backend, window, handle, first, between)?;
+    type_halves(backend, window, handle, first, between)?;
     if between() {
-        type_parts(backend, window, handle, rest, between)?;
+        type_halves(backend, window, handle, rest, between)?;
     }
     Ok(())
 }
 
+/// Runs `steps` in `window`. Stops at the first step that fails or may not run.
 pub(super) fn run(
     backend: &dyn DesktopBackend,
     window: &WindowInfo,
@@ -370,10 +398,11 @@ pub(super) fn run(
         // Between the parts of a long text: keep the hold, and give way to a stop.
         let mut stop = None;
         let mut between = || {
-            if ctx.lock {
+            stop = halted(held, seen);
+            // A stop gave the person their input back: it is not taken again.
+            if stop.is_none() && ctx.lock {
                 held = backend.watch_input(mode()).unwrap_or(false);
             }
-            stop = halted(held, seen);
             stop.is_none()
         };
         let acted = actions.iter().try_for_each(|action| match action {
@@ -422,6 +451,10 @@ pub(super) fn run(
                 Err(_) => {
                     if matches!(halted(true, seen), Some(End::Stopped)) {
                         break Err(String::new());
+                    }
+                    // A long wait: keep the hold, and learn where Stop is by now.
+                    if ctx.lock {
+                        let _ = backend.watch_input(mode());
                     }
                 }
             }
@@ -995,6 +1028,45 @@ pub(super) mod tests {
         assert_eq!(report.end, End::Stopped);
         assert_eq!(typed(&fake), ["ab"]);
         assert_eq!(report.steps[0].result, "stopped part way through the text");
+    }
+
+    #[test]
+    fn a_long_text_goes_in_short_pieces_so_stop_is_never_far() {
+        // The system would take it all in one go; it is still typed piece by piece.
+        let fake = Fake::settings();
+        let text = "The quick brown fox jumps over the lazy dog. ".repeat(6);
+        let area = Rect {
+            x: 1,
+            y: 2,
+            w: 3,
+            h: 4,
+        };
+        let ctx = Ctx {
+            level: Level::Full,
+            approved: &[],
+            may_act: &|_| Ok(()),
+            lock: true,
+            // The Stop bar is drawn once the typing has begun.
+            stop_area: &|| (!typed(&fake).is_empty()).then_some(area),
+            glide: Duration::ZERO,
+            stopped: &|| typed(&fake).len() == 2,
+            on_step: &|_| {},
+        };
+        let write = step(Op::Type, by_name(Role::Edit, "Address"), Some(&text));
+        let report = run(&fake, &fake.info, &[write], &mut IdBook::new(), &ctx);
+        assert_eq!(report.end, End::Stopped);
+        let parts = typed(&fake);
+        assert_eq!(parts.len(), 2);
+        assert!(parts.iter().all(|part| part.chars().count() == TYPE_PIECE));
+        // After the first piece the hold knows where Stop is.
+        assert!(
+            fake.watches
+                .lock()
+                .expect("watches")
+                .contains(&InputWatch::Lock {
+                    stop_area: Some(area)
+                })
+        );
     }
 
     #[test]
