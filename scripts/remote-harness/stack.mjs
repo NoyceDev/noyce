@@ -98,7 +98,9 @@ export async function up() {
     NEXT_PUBLIC_SUPABASE_URL: sb.url,
     NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: sb.anonKey,
     NEXT_TELEMETRY_DISABLED: '1',
-    // The console's CSP lets a production build reach these loopback origins (web/middleware.ts).
+    // The console's CSP lets a production build reach these loopback origins. It is fixed when the
+    // site is built (web/security-headers.mjs), so a build reused with HARNESS_SKIP_BUILD=1 must be
+    // one this harness made with the same ports.
     REMOTE_TEST_CONNECT_SRC: `${sb.url} ws://${LOCAL_HOST}:${ports.relay}`,
   };
   const web = path.join(repoRoot, 'web');

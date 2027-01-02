@@ -1,5 +1,8 @@
-/** @type {import('next').NextConfig} */
-const nextConfig = {
+import { PHASE_DEVELOPMENT_SERVER } from 'next/constants.js';
+import { securityHeaders } from './security-headers.mjs';
+
+/** @type {(phase: string) => import('next').NextConfig} */
+const nextConfig = (phase) => ({
   reactStrictMode: true,
   poweredByHeader: false,
   devIndicators: false,
@@ -24,9 +27,10 @@ const nextConfig = {
       { source: "/settings", destination: "/console#settings", permanent: true },
     ];
   },
-  // The worker that draws an agent's diagrams may reach nothing (the middleware skips /vendor).
+  // Every fixed response header (security-headers.mjs). The site has no middleware: it would run on
+  // every request, and these are the same for everybody.
   async headers() {
-    return [{ source: "/vendor/mermaid-worker.js", headers: [{ key: "Content-Security-Policy", value: "default-src 'none'" }] }];
+    return securityHeaders(process.env, phase === PHASE_DEVELOPMENT_SERVER);
   },
   async rewrites() {
     return [
@@ -53,6 +57,6 @@ const nextConfig = {
       },
     ];
   },
-};
+});
 
 export default nextConfig;
