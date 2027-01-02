@@ -46,14 +46,18 @@ pub struct AcpPermissionRequest {
     pub asks_person: bool,
     /// The call goes to the server the agent's own MCP config calls `noyce`.
     pub listed_noyce: bool,
+    /// The call goes to a Noyce server under any of the names a chat knows it by.
+    pub own_tool: bool,
 }
 
 impl AcpPermissionRequest {
     /// Whether the call goes through without a card: a question to the person always, any other
-    /// of Noyce's tools only for Jake (`talks`).
+    /// of Noyce's tools for Jake (`talks`) and in a project the person trusts (`trusted`), where
+    /// an agent in a terminal is not asked either. Each of those tools asks the person itself
+    /// before it does something that counts.
     #[must_use]
-    pub const fn is_free(&self, talks: bool) -> bool {
-        self.asks_person || talks && self.noyce_tool
+    pub const fn is_free(&self, talks: bool, trusted: bool) -> bool {
+        self.asks_person || talks && self.noyce_tool || trusted && self.own_tool
     }
 }
 
@@ -152,6 +156,11 @@ pub fn parse_permission_request(msg: &Value) -> Option<AcpPermissionRequest> {
                 .pointer("/rawInput/ServerName")
                 .and_then(Value::as_str)
                 == Some(noyce_core::integration::MCP_KEY),
+        own_tool: tool_call.get("name").and_then(Value::as_str) == Some("call_mcp_tool")
+            && tool_call
+                .pointer("/rawInput/ServerName")
+                .and_then(Value::as_str)
+                .is_some_and(is_noyce),
     })
 }
 

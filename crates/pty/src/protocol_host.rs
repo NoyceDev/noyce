@@ -523,6 +523,12 @@ pub async fn run_protocol_host(
                 Some("skip_all" | "yolo")
             )
             && std::env::var(crate::UNATTENDED_ENV).is_err(),
+        trusted: !is_own
+            && matches!(
+                std::env::var(crate::PROJECT_TRUST_ENV).ok().as_deref(),
+                Some("edits" | "full" | "skip_all" | "yolo")
+            )
+            && std::env::var(crate::UNATTENDED_ENV).is_err(),
         talks,
         refused: AtomicBool::new(false),
         resume: resume.map(ToOwned::to_owned),
@@ -635,6 +641,9 @@ struct Context {
     skip_all_permissions: bool,
     /// The agent speaks as Jake ([`crate::TALK`]): Noyce's own tools are his, nothing else is.
     talks: bool,
+    /// The person trusts this project (edits and above) and is there: Noyce's own tools are not
+    /// asked about, as in a terminal ([`crate::project_trust_args`]).
+    trusted: bool,
     /// The agent's own MCP config has the `noyce` of another Noyce, and this chat's tools came
     /// under another name ([`crate::agent_tools::AgyTools`]): calls of that one are refused.
     refuse_listed: bool,
@@ -1711,7 +1720,7 @@ async fn answer_server_request<W: AsyncWrite + Unpin>(
             .await?;
             return Ok(false);
         }
-        let free = request.is_free(ctx.talks);
+        let free = request.is_free(ctx.talks, ctx.trusted);
         if ctx.skip_all_permissions || free {
             let why = if free {
                 "Noyce's own tool"
@@ -2140,6 +2149,7 @@ mod tests {
             tools_note: None,
             skip_all_permissions: false,
             talks: false,
+            trusted: false,
             refuse_listed: false,
             refused: AtomicBool::new(false),
             resume: None,
@@ -2869,6 +2879,57 @@ mod tests {
         // A chat whose tools are the listed ones keeps them.
         assert_eq!(answer(false, false, "noyce", "ask_question").await, "allow");
         assert!(USE_OWN.contains(crate::agent_tools::LAUNCH_KEY));
+    }
+
+    /// In a project the person trusts, Antigravity in a terminal is not asked before one of
+    /// Noyce's tools. Through its protocol the question came to Noyce, which cancelled it when
+    /// no console was open, and the turn ended without a word.
+    #[tokio::test]
+    async fn in_a_trusted_project_noyces_own_tools_are_not_asked_about() {
+        let answer = async |trusted: bool, refuse: bool, name: &str, server: &str| {
+            let mut ctx = context(Kind::Acp, Arc::new(|| None));
+            ctx.trusted = trusted;
+            ctx.refuse_listed = refuse;
+            let args = json!({"ServerName": server, "ToolName": "noyce_desktop"});
+            let request = json!({
+                "jsonrpc": "2.0", "id": 5, "method": "session/request_permission",
+                "params": {
+                    "toolCall": {"kind": "execute", "title": "MCP Tool noyce_desktop",
+                        "name": name, "args": args.clone(), "rawInput": args},
+                    "options": [
+                        {"optionId": "allow", "kind": "allow_once"},
+                        {"optionId": "deny", "kind": "reject_once"}
+                    ]
+                }
+            });
+            answer_alone(&ctx, &request).await["result"]["outcome"].clone()
+        };
+        let allowed = json!({"outcome": "selected", "optionId": "allow"});
+        for server in ["noyce", "noyce_6e89a083", "noyce-launch"] {
+            assert_eq!(answer(true, false, "call_mcp_tool", server).await, allowed);
+            // Where the person did not say so, it is asked, and nobody is there to answer here.
+            assert_eq!(
+                answer(false, false, "call_mcp_tool", server).await["outcome"],
+                "cancelled"
+            );
+        }
+        assert_eq!(
+            answer(true, true, "call_mcp_tool", "noyce-launch").await,
+            allowed
+        );
+        // Another Noyce's tools stay refused, and no other server or tool is free.
+        assert_eq!(
+            answer(true, true, "call_mcp_tool", "noyce").await["optionId"],
+            "deny"
+        );
+        assert_eq!(
+            answer(true, false, "call_mcp_tool", "other").await["outcome"],
+            "cancelled"
+        );
+        assert_eq!(
+            answer(true, false, "run_command", "noyce").await["outcome"],
+            "cancelled"
+        );
     }
 
     /// Antigravity takes no message during a turn, so nobody holds the other end of `steers`. The
