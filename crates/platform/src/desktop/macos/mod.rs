@@ -35,6 +35,12 @@ pub(super) fn session() -> super::DesktopSession {
     list::session()
 }
 
+/// What computer use sees of the keyboard and of its own watch on the person's input, in one
+/// line. Nothing the person typed is in it.
+pub(super) fn diagnostics() -> String {
+    format!("{}; {}", act::keyboard_report(), input::report())
+}
+
 /// Longest the worker sleeps before it looks whether a window went unused.
 const IDLE_CHECK_SECS: f64 = 30.0;
 

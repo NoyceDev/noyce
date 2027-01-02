@@ -16,8 +16,8 @@ use std::time::Instant;
 use noyce_core::desktop::Rect;
 use objc2_core_foundation::{CFMachPort, CFRetained, CFRunLoop, kCFRunLoopDefaultMode};
 use objc2_core_graphics::{
-    CGEvent, CGEventField, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
-    CGEventTapProxy, CGEventType,
+    CGEvent, CGEventField, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
+    CGEventTapOptions, CGEventTapPlacement, CGEventTapProxy, CGEventType,
 };
 
 use super::super::macos_rules::{self as rules, ACCESSIBILITY};
@@ -218,6 +218,26 @@ pub(super) fn watch(mode: InputWatch) -> Result<bool, Error> {
     LOCK_UNTIL.store(now_ms() + INPUT_LOCK_SECS * 1_000, Ordering::Relaxed);
     MODE.store(LOCK, Ordering::Relaxed);
     Ok(WORKS.load(Ordering::Relaxed))
+}
+
+/// The watch as it is now, in one line: for a failing test or a report of a problem. Counts
+/// only, no key.
+pub(super) fn report() -> String {
+    let mode = match MODE.load(Ordering::Relaxed) {
+        LOCK => "lock",
+        WATCH => "watch",
+        _ => "off",
+    };
+    let left = LOCK_UNTIL.load(Ordering::Relaxed).saturating_sub(now_ms());
+    // The keys the system takes to be held down, as a click made now would carry them.
+    let held = CGEventSource::flags_state(CGEventSourceStateID::CombinedSessionState).0;
+    format!(
+        "input watch {mode}, holding {}, {left} ms of the lock left, tap works {}, stop area {:?}, {:?}, modifier flags {held:#x}",
+        locked(),
+        WORKS.load(Ordering::Relaxed),
+        stop_area(),
+        seq(),
+    )
 }
 
 pub(super) fn seq() -> InputSeq {

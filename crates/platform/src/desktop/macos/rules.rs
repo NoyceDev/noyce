@@ -390,6 +390,122 @@ pub(super) fn named_key(name: &str) -> Option<u16> {
     })
 }
 
+/// The key of a letter, a digit or a common sign where a US keyboard has it (`kVK_ANSI_*` of
+/// `Events.h`).
+fn us_key(c: char) -> Option<u16> {
+    const KEYS: [(char, u16); 45] = [
+        ('a', 0),
+        ('s', 1),
+        ('d', 2),
+        ('f', 3),
+        ('h', 4),
+        ('g', 5),
+        ('z', 6),
+        ('x', 7),
+        ('c', 8),
+        ('v', 9),
+        ('b', 11),
+        ('q', 12),
+        ('w', 13),
+        ('e', 14),
+        ('r', 15),
+        ('y', 16),
+        ('t', 17),
+        ('1', 18),
+        ('2', 19),
+        ('3', 20),
+        ('4', 21),
+        ('6', 22),
+        ('5', 23),
+        ('=', 24),
+        ('9', 25),
+        ('7', 26),
+        ('-', 27),
+        ('8', 28),
+        ('0', 29),
+        (']', 30),
+        ('o', 31),
+        ('u', 32),
+        ('[', 33),
+        ('i', 34),
+        ('p', 35),
+        ('l', 37),
+        ('j', 38),
+        ('\'', 39),
+        ('k', 40),
+        (';', 41),
+        (',', 43),
+        ('/', 44),
+        ('n', 45),
+        ('m', 46),
+        ('.', 47),
+    ];
+    let c = c.to_ascii_lowercase();
+    KEYS.iter()
+        .find(|(key, _)| *key == c)
+        .map(|(_, code)| *code)
+}
+
+/// Whether the layout macOS names `id` (as `com.apple.keylayout.US`) has the letters, digits
+/// and signs of [`us_key`] where a US keyboard has them. A Mac that does not say which layout
+/// is on is taken to have one of these, as most do.
+pub(super) fn us_letters(id: Option<&str>) -> bool {
+    const SAME: [&str; 9] = [
+        "US",
+        "ABC",
+        "USExtended",
+        "USInternational-PC",
+        "British",
+        "British-PC",
+        "Australian",
+        "Canadian",
+        "Irish",
+    ];
+    id.is_none_or(|id| {
+        id.strip_prefix("com.apple.keylayout.")
+            .is_some_and(|name| SAME.contains(&name))
+    })
+}
+
+/// What one key gives on the keyboard layout: its code, whether with Shift, and the text.
+pub(super) type KeyText = (u16, bool, String);
+
+/// Whether the layout could be read at all: some key gives a letter or a digit.
+pub(super) fn layout_was_read(read: &[KeyText]) -> bool {
+    let mut texts = read.iter().map(|(_, _, text)| text);
+    texts.any(|text| text.chars().any(char::is_alphanumeric))
+}
+
+/// The key a shortcut presses for a character: its code, and whether Shift is held with it.
+/// `read` is what the keys give on the layout that is on now.
+///
+/// A character one of the keys gives is pressed there. A layout with Latin letters that does
+/// not have the character has no key for it (none): it is not guessed from a US keyboard,
+/// because on a French one the key of Command+A would be the one of Command+Q. On a layout
+/// without Latin letters (Russian) a shortcut goes by the key a US keyboard has for it, as it
+/// does for the person's own hand. When nothing could be read, that key is used too, but only
+/// where `us_letters` says the layout has its letters there.
+pub(super) fn chord_key(c: char, read: &[KeyText], us_letters: bool) -> Option<(u16, bool)> {
+    let mut wanted = [0; 4];
+    let wanted = &*c.encode_utf8(&mut wanted);
+    // Without Shift before with it.
+    let found = read
+        .iter()
+        .filter(|(_, _, text)| text == wanted)
+        .min_by_key(|(code, shift, _)| (*shift, *code));
+    if let Some((code, shift, _)) = found {
+        return Some((*code, *shift));
+    }
+    let latin = |text: &String| text.chars().any(|c| c.is_ascii_alphabetic());
+    if read.iter().any(|(_, _, text)| latin(text)) {
+        return None;
+    }
+    (layout_was_read(read) || us_letters)
+        .then(|| us_key(c))
+        .flatten()
+        .map(|code| (code, false))
+}
+
 /// Window levels that are an app's own windows: normal (0), floating (3) and modal (8).
 /// The Dock, the menu bar and overlays are above.
 pub(super) const APP_LEVELS: std::ops::RangeInclusive<i32> = 0..=8;
@@ -674,6 +790,83 @@ mod tests {
         assert_eq!(codes.len(), count, "two keys share a code");
         assert_eq!(named_key("escape").map(i64::from), Some(ESC));
         assert_eq!(named_key("a"), None);
+    }
+
+    #[test]
+    fn a_shortcut_finds_its_key_on_the_layout_or_refuses() {
+        let keys = |keys: &[(u16, bool, &str)]| -> Vec<KeyText> {
+            keys.iter()
+                .map(|(code, shift, text)| (*code, *shift, (*text).to_string()))
+                .collect()
+        };
+        // French: A is where a US keyboard has Q, and the digits need Shift.
+        let french = keys(&[
+            (12, false, "a"),
+            (0, false, "q"),
+            (18, false, "&"),
+            (18, true, "1"),
+        ]);
+        assert_eq!(chord_key('a', &french, false), Some((12, false)));
+        assert_eq!(chord_key('1', &french, false), Some((18, true)));
+        // Not on it: never the key of a US keyboard, whatever is said about the layout.
+        assert_eq!(chord_key('z', &french, false), None);
+        assert_eq!(chord_key('z', &french, true), None);
+        // A key that gives the character with and without Shift is pressed without.
+        let both = keys(&[(5, true, "g"), (5, false, "g"), (9, false, "g")]);
+        assert_eq!(chord_key('g', &both, false), Some((5, false)));
+        // Russian: no Latin letter anywhere, so the US key, as for the person's own hand.
+        let russian = keys(&[(0, false, "ф"), (43, false, "б"), (18, false, "1")]);
+        assert_eq!(chord_key('a', &russian, false), Some((0, false)));
+        assert_eq!(chord_key('ф', &russian, false), Some((0, false)));
+        assert_eq!(chord_key('1', &russian, false), Some((18, false)));
+        assert_eq!(chord_key('é', &russian, false), None);
+        // Nothing could be read: the US key where the layout has its letters there, else none.
+        for unread in [keys(&[]), keys(&[(49, false, " "), (36, false, "\r")])] {
+            assert!(!layout_was_read(&unread));
+            assert_eq!(chord_key('a', &unread, true), Some((0, false)));
+            assert_eq!(chord_key('A', &unread, true), Some((0, false)));
+            assert_eq!(chord_key('q', &unread, true), Some((12, false)));
+            assert_eq!(chord_key(',', &unread, true), Some((43, false)));
+            assert_eq!(chord_key('é', &unread, true), None);
+            assert_eq!(chord_key('a', &unread, false), None);
+        }
+        assert!(layout_was_read(&french) && layout_was_read(&russian));
+    }
+
+    #[test]
+    fn us_keys_are_where_a_us_keyboard_has_them() {
+        let mut codes = Vec::new();
+        for c in ('a'..='z').chain('0'..='9') {
+            codes.push(us_key(c).expect("a key for every letter and digit"));
+        }
+        let count = codes.len();
+        codes.sort_unstable();
+        codes.dedup();
+        assert_eq!(codes.len(), count, "two characters share a key");
+        assert_eq!(
+            [us_key('a'), us_key('z'), us_key('m'), us_key('0')],
+            [Some(0), Some(6), Some(46), Some(29)]
+        );
+        // None is a key with a name (Return, Tab, Space, Esc).
+        for name in noyce_core::desktop::KEY_NAMES {
+            assert!(!codes.contains(&named_key(name).expect(name)), "{name}");
+        }
+        assert_eq!(us_key('é'), None);
+
+        assert!(us_letters(None));
+        assert!(us_letters(Some("com.apple.keylayout.US")));
+        assert!(us_letters(Some("com.apple.keylayout.British")));
+        for other in [
+            "com.apple.keylayout.French",
+            "com.apple.keylayout.German",
+            "com.apple.keylayout.Dvorak",
+            "com.apple.keylayout.Russian",
+            "org.unknown.US",
+            "US",
+            "",
+        ] {
+            assert!(!us_letters(Some(other)), "{other}");
+        }
     }
 
     #[test]

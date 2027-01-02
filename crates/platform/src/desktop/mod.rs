@@ -191,6 +191,16 @@ pub fn accessibility_setting_off() -> bool {
     }
 }
 
+/// What computer use on a Mac sees of the keyboard layout and of its own watch on the person's
+/// input, in one line: for a failing test or a report of a problem. Counts and settings only,
+/// nothing the person typed.
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+#[must_use]
+pub fn macos_diagnostics() -> String {
+    macos::diagnostics()
+}
+
 /// The backend of this system, started on first use.
 pub fn desktop_backend() -> Result<Arc<dyn DesktopBackend>, Error> {
     #[cfg(target_os = "windows")]

@@ -23,7 +23,7 @@ use noyce_core::desktop::{
 };
 use noyce_platform::Error;
 use noyce_platform::desktop::{
-    DesktopBackend, DesktopSession, InputWatch, desktop_backend, desktop_session,
+    DesktopBackend, DesktopSession, InputWatch, desktop_backend, desktop_session, macos_diagnostics,
 };
 use objc2_core_foundation::CGPoint;
 use objc2_core_graphics::{CGEvent, CGEventTapLocation, CGEventType, CGMouseButton};
@@ -398,9 +398,21 @@ fn real_input_types_clicks_and_is_not_taken_for_the_person() {
     assert_eq!(fx.proxy("Grüße 1"), "Grüße 1");
 
     // A chord finds its key on the current keyboard layout: to the start, then a letter.
-    on_window(&Action::Key(parse_key("ctrl+a").unwrap())).expect("ctrl+a");
+    // (Shown with `--show-output`: how the key was found on this Mac.)
+    eprintln!("{}", macos_diagnostics());
+    let pressed = on_window(&Action::Key(parse_key("ctrl+a").unwrap()));
+    assert!(
+        pressed.is_ok(),
+        "ctrl+a: {pressed:?}; {}",
+        macos_diagnostics()
+    );
     on_window(&Action::TypeText("x".into())).expect("type");
-    assert_eq!(fx.proxy("xGrüße 1"), "xGrüße 1");
+    assert_eq!(
+        fx.proxy("xGrüße 1"),
+        "xGrüße 1",
+        "ctrl+a did not go to the start: {}",
+        macos_diagnostics()
+    );
 
     // The password field has the focus now: typing there is refused.
     on_window(&Action::Key(parse_key("tab").unwrap())).expect("tab");
@@ -430,22 +442,53 @@ fn the_lock_holds_the_person_back_until_esc() {
     let check = find(&root, Role::CheckBox, "Use a proxy server")
         .bounds
         .expect("bounds");
-    let lock = InputWatch::Lock {
-        stop_area: Some(save),
+    // On the box itself, where a person clicks: the row is wider than its words.
+    let on_box = (check.x + 10, check.y + check.h / 2);
+    // What a failure has to say: the box, the pointer, and the watch as Noyce has it.
+    let state = |root: &DesktopNode| {
+        let windows = b.windows().unwrap_or_default();
+        let front = windows.iter().find(|w| w.window == fx.window);
+        format!(
+            "ticked {:?}, box {check:?}, clicked at {on_box:?}, pointer at {:?}, window in front {:?}; {}",
+            ticked(root),
+            pointer(),
+            front.map(|w| w.focused),
+            macos_diagnostics()
+        )
     };
-    assert!(b.watch_input(lock).expect("lock"));
-    let before = b.input();
     b.bring_to_front(fx.window).expect("front");
     fx.focus_proxy();
 
+    // Not held, a person's click there ticks the box, and the next one clears it. Without
+    // this, "the click went nowhere" below would also hold for a click that never works.
+    assert!(!b.watch_input(InputWatch::Watch).expect("watch"));
+    for wanted in [true, false] {
+        person::clicks(on_box);
+        let root = fx.read(|r| ticked(r) == Some(wanted));
+        assert_eq!(
+            ticked(&root),
+            Some(wanted),
+            "a click while nothing is held: {}",
+            state(&root)
+        );
+    }
+
+    let lock = InputWatch::Lock {
+        stop_area: Some(save),
+    };
+    let held = b.watch_input(lock).expect("lock");
+    assert!(held, "not held: {}", state(&fx.now()));
+    let before = b.input();
+
     // The person's keys and clicks go nowhere.
     person::presses(LETTER);
-    person::clicks(check.center());
+    person::clicks(on_box);
+    std::thread::sleep(Duration::from_millis(200));
     let root = fx.now();
-    assert_eq!(value(&root).unwrap_or_default(), "");
-    assert_eq!(ticked(&root), Some(false));
-    assert!(b.input().user > before.user);
-    assert_eq!(b.input().stop, before.stop);
+    assert_eq!(value(&root).unwrap_or_default(), "", "{}", state(&root));
+    assert_eq!(ticked(&root), Some(false), "{}", state(&root));
+    assert!(b.input().user > before.user, "{}", state(&root));
+    assert_eq!(b.input().stop, before.stop, "{}", state(&root));
 
     // Noyce's own typing goes through, and so does a click on the stop area (here: Save).
     b.act(fx.window, 0, &Action::TypeText("ok".into()))
@@ -454,17 +497,30 @@ fn the_lock_holds_the_person_back_until_esc() {
     person::clicks(save.center());
     fx.saved(1);
     // A click there is a stop.
-    assert_eq!(b.input().stop, before.stop + 1);
+    assert_eq!(b.input().stop, before.stop + 1, "{}", state(&fx.now()));
 
     // Locked again. Esc is counted as stop, and the keyboard and mouse are the person's again
     // at once.
-    assert!(b.watch_input(lock).expect("lock again"));
+    let held = b.watch_input(lock).expect("lock again");
+    assert!(held, "not held again: {}", state(&fx.now()));
     fx.focus_proxy();
     person::presses(ESC);
-    assert_eq!(b.input().stop, before.stop + 2);
-    person::clicks(check.center());
+    let stopped = b.input();
+    assert_eq!(stopped.stop, before.stop + 2, "{}", state(&fx.now()));
+    person::clicks(on_box);
     let root = fx.read(|r| ticked(r) == Some(true));
-    assert_eq!(ticked(&root), Some(true));
+    if ticked(&root) != Some(true) {
+        let first = state(&root);
+        // Moving, pressing and letting go: three things of the person's.
+        let seen = b.input().user - stopped.user;
+        // Whether only the first click after the stop goes nowhere.
+        person::clicks(on_box);
+        let again = fx.read(|r| ticked(r) == Some(true));
+        panic!(
+            "the click after Esc did not tick the box; the watch saw {seen} of its 3 events: {first}. After a second click: {}",
+            state(&again)
+        );
+    }
 }
 
 #[test]

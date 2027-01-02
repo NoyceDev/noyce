@@ -5,13 +5,18 @@ use std::time::{Duration, Instant};
 
 use noyce_core::desktop::{Action, KeyChord, Mods, MouseButton, ScrollDir};
 use objc2_application_services::AXUIElement;
-use objc2_core_foundation::{CFNumber, CFRetained, CFString, CGPoint};
+use objc2_core_foundation::{
+    CFNumber, CFPreferencesAppSynchronize, CFPreferencesCopyAppValue, CFRetained, CFString, CGPoint,
+};
 use objc2_core_graphics::{
     CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
     CGEventType, CGMouseButton, CGScrollEventUnit,
 };
 
-use super::super::macos_rules::{named_key, press_action, scroll_action, scrolled};
+use super::super::macos_rules::{
+    KeyText, chord_key, layout_was_read, named_key, press_action, scroll_action, scrolled,
+    us_letters,
+};
 use super::ax::{self, MESSAGE_SECS};
 use crate::Error;
 use crate::desktop::{NOYCE_INPUT_MARK, drag_path};
@@ -213,18 +218,23 @@ pub(super) fn type_text(text: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// The key that gives this character on the current keyboard layout, and whether with Shift.
-/// None when it cannot be told. Not guessed from a US keyboard: on a French one, the key of
-/// Command+A is the one of Command+Q.
-fn key_for(source: &CGEventSource, c: char) -> Option<(u16, bool)> {
-    let mut wanted = [0u16; 2];
-    let wanted = &*c.encode_utf16(&mut wanted);
+/// What every key gives on the keyboard layout that is on now, without Shift and with it, as
+/// a made-up press of the key says. Nothing is sent. Keys that give nothing are left out.
+fn keys_of(source: Option<&CGEventSource>) -> Vec<KeyText> {
+    let mut keys = Vec::new();
     for shift in [false, true] {
         for code in 0..=50u16 {
-            let event = CGEvent::new_keyboard_event(Some(source), code, true)?;
-            if shift {
-                CGEvent::set_flags(Some(&event), CGEventFlags::MaskShift);
-            }
+            let Some(event) = CGEvent::new_keyboard_event(source, code, true) else {
+                continue;
+            };
+            // Said outright: a source that follows the real keyboard would bring in the keys
+            // the person holds down.
+            let flags = if shift {
+                CGEventFlags::MaskShift
+            } else {
+                CGEventFlags::empty()
+            };
+            CGEvent::set_flags(Some(&event), flags);
             let mut text = [0u16; 4];
             let mut len = 0;
             // SAFETY: at most `text.len()` units are written to `text`, and `len` is a
@@ -237,12 +247,96 @@ fn key_for(source: &CGEventSource, c: char) -> Option<(u16, bool)> {
                     text.as_mut_ptr(),
                 );
             }
-            if text.get(..len as usize) == Some(wanted) {
-                return Some((code, shift));
+            let text = text.get(..len as usize).map(String::from_utf16_lossy);
+            if let Some(text) = text.filter(|text| !text.is_empty()) {
+                keys.push((code, shift, text));
             }
         }
     }
-    None
+    keys
+}
+
+/// Where a made-up key press can take its keyboard from. Which of them knows the layout
+/// depends on the program: one without a window of its own may get it from none.
+const KEYBOARDS: [(&str, Option<CGEventSourceStateID>); 4] = [
+    ("private", Some(CGEventSourceStateID::Private)),
+    ("session", Some(CGEventSourceStateID::CombinedSessionState)),
+    ("hid", Some(CGEventSourceStateID::HIDSystemState)),
+    ("none", None),
+];
+
+/// The keys as [`keys_of`] reads them from one of [`KEYBOARDS`]. None when that keyboard
+/// cannot be had.
+fn keys_from(state: Option<CGEventSourceStateID>) -> Option<Vec<KeyText>> {
+    match state {
+        Some(state) => Some(keys_of(Some(&*CGEventSource::new(state)?))),
+        None => Some(keys_of(None)),
+    }
+}
+
+/// The keyboard layout that is on now, from the first of [`KEYBOARDS`] that knows it. Empty
+/// or without a letter when none does.
+// Text Input Sources (`TISCopyCurrentKeyboardLayoutInputSource` with `UCKeyTranslate`) is not
+// asked: it is for a program's first thread only, and macOS 14 and newer stop a program that
+// calls it from another. This runs on a worker thread, and the first one is not free.
+fn layout() -> Vec<KeyText> {
+    let mut read = Vec::new();
+    for (_, state) in KEYBOARDS {
+        read = keys_from(state).unwrap_or_default();
+        if layout_was_read(&read) {
+            break;
+        }
+    }
+    read
+}
+
+/// The name macOS has for the keyboard layout that is on (`com.apple.keylayout.US`), from the
+/// person's settings. None when they do not say.
+fn layout_id() -> Option<String> {
+    let settings = CFString::from_static_str("com.apple.HIToolbox");
+    // What this program read earlier may be from before the person changed the layout.
+    CFPreferencesAppSynchronize(&settings);
+    let key = CFString::from_static_str("AppleCurrentKeyboardLayoutInputSourceID");
+    let id = CFPreferencesCopyAppValue(&key, &settings)?;
+    id.downcast_ref::<CFString>().map(ToString::to_string)
+}
+
+/// The key that gives this character on the current keyboard layout, and whether with Shift.
+/// None when there is none, or when it cannot be told.
+fn key_for(c: char) -> Option<(u16, bool)> {
+    let read = layout();
+    // Asked only when the keys say nothing.
+    let us = !layout_was_read(&read) && us_letters(layout_id().as_deref());
+    chord_key(c, &read, us)
+}
+
+/// What the keyboard looks like to Noyce, in one line: for a failing test or a report of a
+/// problem. Nothing the person typed is in it.
+pub(super) fn keyboard_report() -> String {
+    let mut out = format!("keyboard layout {:?}", layout_id());
+    for (name, state) in KEYBOARDS {
+        let source = state.and_then(CGEventSource::new);
+        let kind = CGEventSource::keyboard_type(source.as_deref());
+        match keys_from(state) {
+            Some(keys) => {
+                let first = |shift| {
+                    let mut found = keys
+                        .iter()
+                        .filter(|(code, with, _)| *code == 0 && *with == shift);
+                    found.next().map_or("", |(_, _, text)| text.as_str())
+                };
+                out += &format!(
+                    "; {name}: type {kind}, {} of 102 keys give text, key 0 gives {:?} and {:?} with Shift, read {}",
+                    keys.len(),
+                    first(false),
+                    first(true),
+                    layout_was_read(&keys),
+                );
+            }
+            None => out += &format!("; {name}: no such keyboard"),
+        }
+    }
+    out + &format!("; a is key {:?}", key_for('a'))
 }
 
 /// Presses a key or a chord.
@@ -261,7 +355,7 @@ pub(super) fn press_key(chord: &KeyChord) -> Result<(), Error> {
         return type_text(&chord.key);
     }
     let c = chord.key.chars().next().ok_or(Error::DesktopNoPattern)?;
-    let (code, shift) = key_for(&source, c).ok_or(Error::DesktopNoPattern)?;
+    let (code, shift) = key_for(c).ok_or(Error::DesktopNoPattern)?;
     if shift {
         flags |= CGEventFlags::MaskShift;
     }

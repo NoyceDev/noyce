@@ -107,7 +107,8 @@ objc2-application-services = { version = "0.3", default-features = false, featur
     "AXRoleConstants", "AXUIElement", "AXValue", "libc",
 ] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = [
-    "std", "objc2", "CFArray", "CFBase", "CFCGTypes", "CFDate", "CFDictionary", "CFMachPort", "CFNumber", "CFRunLoop", "CFString",
+    "std", "objc2", "CFArray", "CFBase", "CFCGTypes", "CFDate", "CFDictionary", "CFMachPort", "CFNumber", "CFPreferences", "CFRunLoop",
+    "CFString",
 ] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = [
     "std", "objc2", "libc", "CGBitmapContext", "CGColorSpace", "CGContext", "CGDirectDisplay", "CGEvent", "CGEventSource",
