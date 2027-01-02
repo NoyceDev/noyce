@@ -1,8 +1,13 @@
 //! Long-lived Noyce processes never hold the folder they were started from, and the daemon writes
-//! its own log after moving an old data folder.
+//! its own log after moving an old data folder. A daemon a test starts asks the website for
+//! nothing.
 
+#![allow(clippy::expect_used)]
+
+use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 mod common;
@@ -100,9 +105,29 @@ fn list(folder: &Path, files: &mut Vec<PathBuf>) {
     }
 }
 
+/// Stands in for a proxy: notes where each connection is meant to go and closes it, so nothing
+/// leaves this computer.
+fn proxy_that_refuses() -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("proxy");
+    let address = format!("http://{}", listener.local_addr().expect("address"));
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let noted = Arc::clone(&asked);
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut line = String::new();
+            let _ = BufReader::new(&stream).read_line(&mut line);
+            // "CONNECT noyce.dev:443 HTTP/1.1"
+            if let Some(target) = line.split_whitespace().nth(1) {
+                noted.lock().expect("asked").push(target.to_owned());
+            }
+        }
+    });
+    (address, asked)
+}
+
 fn isolated(command: &mut Command) -> &mut Command {
     command
-        .env("NOYCE_AUTO_UPDATE", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -162,6 +187,73 @@ fn a_home_that_cannot_be_removed_is_reported_with_what_is_left() {
     assert!(left.contains("noyce.exe"), "{left}");
     drop(held);
     std::fs::remove_dir_all(&path).expect("removed once it is let go");
+}
+
+/// No test run is a visit to noyce.dev: the update check and the price list download, which an
+/// installed Noyce makes when it starts, are off for a program started through `tests/common`.
+/// Nor is a test of updates one: with the update address on this computer, the price list is
+/// left alone too. The last daemon has both turned on, which shows that the others would have
+/// been seen.
+#[test]
+fn a_daemon_started_by_a_test_asks_the_website_for_nothing() {
+    let website = noyce_core::branding::branding()
+        .and_then(|brand| brand.base_url.strip_prefix("https://"))
+        .map(|host| format!("{}:443", host.trim_end_matches('/')))
+        .expect("the website");
+    let start = |more: &[(&str, &str)]| {
+        let home = tempfile::tempdir().expect("home");
+        let (proxy, asked) = proxy_that_refuses();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|listener| listener.local_addr())
+            .expect("free port")
+            .port();
+        let mut command = common::noyce(home.path());
+        command.args(["daemon", "--headless", "--port", &port.to_string()]);
+        // Both spellings: programs read either, and Windows takes them for one.
+        for name in ["HTTPS_PROXY", "https_proxy"] {
+            command.env(name, &proxy);
+        }
+        for name in ["NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy"] {
+            command.env_remove(name);
+        }
+        command.envs(more.iter().copied());
+        let daemon = Stop(isolated(&mut command).spawn().expect("daemon"));
+        (home, asked, daemon)
+    };
+    let on = ("NOYCE_AUTO_UPDATE", "1");
+    // Nothing listens there: the update check fails on this computer.
+    let here = (
+        "NOYCE_UPDATE_MANIFEST_URL",
+        "http://127.0.0.1:9/latest.json",
+    );
+    let (home, asked, daemon) = start(&[]);
+    let (updating_home, updating_asked, updating) = start(&[on, here]);
+    let (told_home, told_asked, told) = start(&[on]);
+    let asked_for = |asked: &Mutex<Vec<String>>| asked.lock().expect("asked").clone();
+    wait_for("the daemon that was told to, to ask the website", || {
+        asked_for(&told_asked).contains(&website)
+    });
+    for home in [&home, &updating_home] {
+        wait_for("a daemon under test to start", || {
+            home.path().join(".noyce").join("daemon.json").is_file()
+        });
+    }
+    // All ask as they start; the one that may has asked by now.
+    std::thread::sleep(Duration::from_secs(3));
+    let (asked, updating_asked) = (asked_for(&asked), asked_for(&updating_asked));
+    drop((daemon, updating, told));
+    let removed = remove(home)
+        .and(remove(updating_home))
+        .and(remove(told_home));
+    assert!(
+        !asked.contains(&website),
+        "a daemon started by a test asked the website: {asked:?}"
+    );
+    assert!(
+        !updating_asked.contains(&website),
+        "a daemon whose updates are tested asked the website: {updating_asked:?}"
+    );
+    removed.expect("the homes are removed");
 }
 
 #[test]

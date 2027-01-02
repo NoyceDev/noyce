@@ -70,7 +70,6 @@ async fn every_agent_on_a_server_finds_the_sign_in_made_over_ssh() {
     let _daemon = Stop(
         command
             .args(["daemon", "--headless", "--port", &port.to_string()])
-            .env("NOYCE_AUTO_UPDATE", "0")
             // As a service has it, and without the agents installed on this computer.
             .env("PATH", "/usr/local/bin:/usr/bin:/bin")
             .stdin(Stdio::null())

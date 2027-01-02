@@ -18,7 +18,8 @@ function httpCall(url, method, headers, body) {
 
 const binary = path.resolve(process.env.NOYCE_BINARY || 'target/release/noyce.exe');
 const home = await mkdtemp(path.join(tmpdir(), 'noyce-ide-check-'));
-const env = {...process.env, NOYCE_HOME:home, HOME:home, USERPROFILE:home, CLAUDE_CONFIG_DIR:path.join(home,'claude'), CODEX_HOME:path.join(home,'codex'), GEMINI_HOME:path.join(home,'gemini')};
+// No update check and no price list download: this run asks the website for nothing.
+const env = {...process.env, NOYCE_AUTO_UPDATE:'0', NOYCE_HOME:home, HOME:home, USERPROFILE:home, CLAUDE_CONFIG_DIR:path.join(home,'claude'), CODEX_HOME:path.join(home,'codex'), GEMINI_HOME:path.join(home,'gemini')};
 await mkdir(env.CLAUDE_CONFIG_DIR); await mkdir(env.CODEX_HOME); await mkdir(env.GEMINI_HOME);
 if (process.env.NOYCE_TEST_NPM_SHIM === '1') {
   const prefix=path.join(home,'npm'); const pkg=path.join(prefix,'node_modules','@openai','codex');

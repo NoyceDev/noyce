@@ -671,7 +671,18 @@ async fn push_notifications(
     let Some(brand) = noyce_core::branding::branding() else {
         return Ok(());
     };
-    push_notifications_to_url(client, db, auth, &brand.base_url, devices, resets).await
+    let local = noyce_core::env::var("PUSH_URL").ok();
+    let site = push_site(&brand.base_url, local.as_deref());
+    push_notifications_to_url(client, db, auth, site, devices, resets).await
+}
+
+/// The website that sends notifications to phones. `NOYCE_PUSH_URL` may name a copy of it on
+/// this computer (`http://127.0.0.1:...`), so that a test which signs a daemon in posts nothing
+/// to the real one. Any other address is ignored.
+fn push_site<'a>(website: &'a str, local: Option<&'a str>) -> &'a str {
+    local
+        .and_then(crate::update::loopback_url)
+        .map_or(website, |local| local.trim_end_matches('/'))
 }
 
 async fn push_notifications_to_url(
@@ -1621,6 +1632,29 @@ pub(crate) fn cloud_config() -> (String, String) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn notifications_go_to_the_website_or_to_a_copy_on_this_computer() {
+        let website = "https://noyce.dev";
+        assert_eq!(super::push_site(website, None), website);
+        assert_eq!(
+            super::push_site(website, Some(" http://127.0.0.1:3000/ ")),
+            "http://127.0.0.1:3000"
+        );
+        assert_eq!(
+            super::push_site(website, Some("http://localhost:3000")),
+            "http://localhost:3000"
+        );
+        // Only this computer: the sign-in that goes with the post is never sent elsewhere.
+        for elsewhere in [
+            "https://example.com",
+            "http://127.0.0.1.example.com",
+            "http://127.0.0.1:80@example.com",
+            "",
+        ] {
+            assert_eq!(super::push_site(website, Some(elsewhere)), website);
+        }
+    }
+
     #[test]
     fn only_a_sign_in_that_is_gone_ends_here() {
         use reqwest::StatusCode as Status;

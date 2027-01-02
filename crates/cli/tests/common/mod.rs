@@ -7,7 +7,8 @@ use std::process::Command;
 /// `noyce` with every per-user folder inside `home`: the home folder, the app data and XDG
 /// folders point there, and no data-folder or agent-folder override from this shell is kept.
 /// The data folder is `<home>/.noyce` unless the test sets `NOYCE_HOME`. The agents installed on
-/// this computer are not on its PATH (see [`without_agents`]).
+/// this computer are not on its PATH (see [`without_agents`]), and it asks the website for
+/// nothing: no update and no price list.
 pub(crate) fn noyce(home: &Path) -> Command {
     noyce_from(Path::new(env!("CARGO_BIN_EXE_noyce")), home)
 }
@@ -29,6 +30,9 @@ pub(crate) fn noyce_from(program: &Path, home: &Path) -> Command {
     command
         // A distro on this computer has chats of the person too.
         .env("NOYCE_DISABLE_WSL", "1")
+        // Also for a release build, which checks for an update and downloads the price list
+        // unless it is told not to.
+        .env("NOYCE_AUTO_UPDATE", "0")
         .env("HOME", home)
         .env("USERPROFILE", home)
         .env("APPDATA", home)

@@ -24,14 +24,30 @@ fn addresses() -> Vec<String> {
 }
 
 /// Whether automatic downloads are allowed at all: `NOYCE_AUTO_UPDATE=0` turns off this one and
-/// the update check.
+/// the update check. A development build does neither unless `NOYCE_AUTO_UPDATE=1` says so: it
+/// is started by tests and by hand, again and again, and has no update to install.
 pub(crate) fn allowed() -> bool {
-    noyce_core::env::var("AUTO_UPDATE").as_deref() != Ok("0")
+    allowed_for(
+        noyce_core::env::var("AUTO_UPDATE").ok().as_deref(),
+        cfg!(debug_assertions),
+    )
 }
 
-/// Whether the daily download is on for this install.
+fn allowed_for(switch: Option<&str>, development: bool) -> bool {
+    match switch.map(str::trim) {
+        Some("0") => false,
+        None | Some("") => !development,
+        Some(_) => true,
+    }
+}
+
+/// Whether the daily download is on for this install. A Noyce whose updates come from this
+/// computer (`NOYCE_UPDATE_MANIFEST_URL`) is one whose updates are being tested: it asks the
+/// website for no price list either.
 pub(crate) fn enabled(db: &Database) -> bool {
-    allowed() && db.get_price_updates_enabled().unwrap_or(true)
+    allowed()
+        && crate::update::manifest_override_from_env().is_none()
+        && db.get_price_updates_enabled().unwrap_or(true)
 }
 
 fn due(status: &PriceListStatus, now: DateTime<Utc>) -> bool {
@@ -170,6 +186,25 @@ mod tests {
         let status = db.lock().await.price_list_status().expect("status");
         assert_eq!(status.updated, PriceList::bundled().updated());
         assert!(due(&status, Utc::now()));
+    }
+
+    #[test]
+    fn a_development_build_downloads_nothing_by_itself() {
+        // An installed Noyce: on, unless it is turned off.
+        assert!(allowed_for(None, false));
+        assert!(allowed_for(Some(""), false));
+        assert!(allowed_for(Some("1"), false));
+        assert!(!allowed_for(Some("0"), false));
+        // A build for development and tests: off, unless it is turned on.
+        assert!(!allowed_for(None, true));
+        assert!(!allowed_for(Some(" "), true));
+        assert!(!allowed_for(Some("0"), true));
+        assert!(allowed_for(Some("1"), true));
+        // Tests are development builds, so no test downloads the list or checks for an update.
+        assert_eq!(
+            allowed(),
+            noyce_core::env::var("AUTO_UPDATE").is_ok_and(|switch| switch.trim() == "1")
+        );
     }
 
     #[tokio::test]

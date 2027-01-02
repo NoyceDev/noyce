@@ -29,7 +29,8 @@ if (!binary || !device) {
 }
 mkdirSync(out, { recursive: true });
 const home = mkdtempSync(path.join(tmpdir(), 'noyce-device-smoke-'));
-const env = { ...process.env, NOYCE_HOME: home };
+// No update check and no price list download: this run asks the website for nothing.
+const env = { ...process.env, NOYCE_HOME: home, NOYCE_AUTO_UPDATE: '0' };
 const daemon = spawn(binary, ['daemon', '--port', String(port)], { env, stdio: 'inherit' });
 let mcp;
 const exited = (child) =>

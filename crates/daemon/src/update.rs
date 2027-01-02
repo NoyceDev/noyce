@@ -349,17 +349,23 @@ pub(crate) async fn fetch_release(
 
 /// Reads the test-only manifest override, honouring it only for loopback hosts so the
 /// release flow can never be redirected to an arbitrary origin (AGENTS.md invariant 4).
-fn manifest_override_from_env() -> Option<String> {
+/// The update address on this computer that `NOYCE_UPDATE_MANIFEST_URL` names, for tests.
+pub(crate) fn manifest_override_from_env() -> Option<String> {
     let raw = noyce_core::env::var("UPDATE_MANIFEST_URL").ok()?;
     loopback_url(&raw).map(str::to_owned)
 }
 
-fn loopback_url(raw: &str) -> Option<&str> {
+/// `raw` when it is an address on this computer.
+pub(crate) fn loopback_url(raw: &str) -> Option<&str> {
     let raw = raw.trim();
     let rest = raw
         .strip_prefix("http://")
         .or_else(|| raw.strip_prefix("https://"))?;
-    let authority = rest.split('/').next().unwrap_or_default();
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    // With a name and password in front, what looks like the host is not the host.
+    if authority.contains('@') {
+        return None;
+    }
     let host = if authority.starts_with('[') {
         authority.split_once(']').map_or("", |(name, _)| name)
     } else {
@@ -369,7 +375,7 @@ fn loopback_url(raw: &str) -> Option<&str> {
 }
 
 pub(crate) async fn is_update_enabled(db: &Arc<Mutex<Database>>) -> bool {
-    if noyce_core::env::var("AUTO_UPDATE").as_deref() == Ok("0") {
+    if !crate::prices::allowed() {
         return false;
     }
     let db = Arc::clone(db);
@@ -1141,6 +1147,8 @@ mod tests {
         assert!(loopback_url("http://[::1]:9/latest.json").is_some());
         assert!(loopback_url("https://evil.example/latest.json").is_none());
         assert!(loopback_url("http://127.0.0.1.evil.example/latest.json").is_none());
+        assert!(loopback_url("http://127.0.0.1:80@evil.example/latest.json").is_none());
+        assert!(loopback_url("http://127.0.0.1?@evil.example/latest.json").is_some());
         assert!(loopback_url("file:///etc/passwd").is_none());
     }
 
