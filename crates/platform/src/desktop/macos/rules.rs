@@ -295,7 +295,7 @@ pub(super) enum Event {
 /// What an event means for a running agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Effect {
-    /// Noyce's own input, or a click on Stop.
+    /// Noyce's own input.
     None,
     /// The person did something.
     User,
@@ -391,8 +391,9 @@ pub(super) fn classify(
     match event {
         Event::KeyDown { esc: true } => (Effect::Stop, locked),
         Event::KeyDown { esc: false } => (Effect::User, locked),
+        // A click on the Stop bar stops here, whatever becomes of the click in the bar itself.
         Event::Press { x, y } if locked && stop_area.is_some_and(|a| a.contains(x, y)) => {
-            (Effect::None, false)
+            (Effect::Stop, false)
         }
         Event::Press { .. } => (Effect::User, locked),
         Event::Other => (Effect::User, false),
@@ -727,7 +728,7 @@ mod tests {
         assert_eq!(classify(true, stop, false, esc), (Effect::Stop, true));
         assert_eq!(classify(true, stop, false, beside), (Effect::User, true));
         assert_eq!(classify(true, None, false, click), (Effect::User, true));
-        assert_eq!(classify(true, stop, false, click), (Effect::None, false));
+        assert_eq!(classify(true, stop, false, click), (Effect::Stop, false));
         assert_eq!(
             classify(true, stop, false, Event::Other),
             (Effect::User, false)

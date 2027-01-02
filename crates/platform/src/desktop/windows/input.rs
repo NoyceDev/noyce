@@ -51,11 +51,11 @@ pub(crate) enum Event {
 /// What an event means for a running agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Effect {
-    /// Noyce's own input, or a click on Stop.
+    /// Noyce's own input.
     None,
     /// The person did something.
     User,
-    /// The person pressed Esc.
+    /// The person pressed Esc or clicked the Stop bar.
     Stop,
 }
 
@@ -77,8 +77,9 @@ pub(crate) fn classify(
     match event {
         Event::KeyDown { esc: true } => (Effect::Stop, locked),
         Event::KeyDown { esc: false } => (Effect::User, locked),
+        // A click on the Stop bar stops here, whatever becomes of the click in the bar itself.
         Event::Press { x, y } if locked && stop_area.is_some_and(|a| a.contains(x, y)) => {
-            (Effect::None, false)
+            (Effect::Stop, false)
         }
         Event::Press { .. } => (Effect::User, locked),
         Event::Other => (Effect::User, false),
@@ -295,7 +296,7 @@ mod tests {
         // Esc is held back from the app and stops the run.
         assert_eq!(classify(true, AREA, false, 0, ESC), (Effect::Stop, true));
         // A click on Stop goes through; one beside it does not.
-        assert_eq!(classify(true, AREA, false, 0, CLICK), (Effect::None, false));
+        assert_eq!(classify(true, AREA, false, 0, CLICK), (Effect::Stop, false));
         let beside = Event::Press { x: 61, y: 50 };
         assert_eq!(classify(true, AREA, false, 0, beside), (Effect::User, true));
         assert_eq!(classify(true, None, false, 0, CLICK), (Effect::User, true));

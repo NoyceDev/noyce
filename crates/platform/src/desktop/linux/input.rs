@@ -144,11 +144,9 @@ enum Event {
 /// What an event means for a running agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Effect {
-    /// A click on Stop.
-    None,
     /// The person did something.
     User,
-    /// The person pressed Esc.
+    /// The person pressed Esc or clicked the Stop bar.
     Stop,
 }
 
@@ -158,8 +156,9 @@ fn classify(stop_area: Option<Rect>, event: Event) -> (Effect, bool) {
     match event {
         Event::KeyDown { esc: true } => (Effect::Stop, false),
         Event::KeyDown { esc: false } => (Effect::User, false),
+        // A click on the Stop bar stops here, whatever becomes of the click in the bar itself.
         Event::Press { x, y } if stop_area.is_some_and(|a| a.contains(x, y)) => {
-            (Effect::None, true)
+            (Effect::Stop, true)
         }
         Event::Press { .. } => (Effect::User, false),
         Event::Move => (Effect::User, true),
@@ -167,9 +166,7 @@ fn classify(stop_area: Option<Rect>, event: Event) -> (Effect, bool) {
 }
 
 fn count(effect: Effect) {
-    if effect != Effect::None {
-        USER.fetch_add(1, Ordering::Relaxed);
-    }
+    USER.fetch_add(1, Ordering::Relaxed);
     if effect == Effect::Stop {
         STOP.fetch_add(1, Ordering::Relaxed);
     }
@@ -789,7 +786,7 @@ mod tests {
             (Effect::Stop, false)
         );
         // A click on Stop goes through; one beside it does not.
-        assert_eq!(classify(AREA, click(50)), (Effect::None, true));
+        assert_eq!(classify(AREA, click(50)), (Effect::Stop, true));
         assert_eq!(classify(AREA, click(61)), (Effect::User, false));
         assert_eq!(classify(None, click(50)), (Effect::User, false));
         assert_eq!(classify(AREA, Event::Move), (Effect::User, true));

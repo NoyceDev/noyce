@@ -150,7 +150,7 @@ mark.style.transform=at;setTimeout(()=>again(mark),150);
   );
 }
 
-/** The pill: who is using what, and Stop. Its whole window takes clicks even while input is held. */
+/** The pill: who is using what, and Stop. While input is held, a click anywhere in its window stops the run: the daemon sees to that itself. */
 export function pillPage(): string {
   return page(
     `<main><span id="dot" aria-hidden="true"></span><p id="say" role="status"></p><a id="stop" href="${STOP_ADDRESS}" draggable="false">Stop<kbd>Esc</kbd></a></main>`,

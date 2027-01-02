@@ -63,11 +63,11 @@ pub enum InputWatch {
     /// Notice it (so the agent can pause), let it through.
     Watch,
     /// Hold back key presses, clicks and the wheel for [`INPUT_LOCK_SECS`]; ask again to
-    /// keep it. The pointer still moves, clicks inside `stop_area` (screen pixels; the Stop
-    /// button) go through, and Esc ends the lock at once and counts as stop. Where the
+    /// keep it. The pointer still moves, a click inside `stop_area` (screen pixels; the Stop
+    /// bar) goes through and, like Esc, ends the lock at once and counts as stop. Where the
     /// system cannot hold input back, this behaves as [`InputWatch::Watch`].
     Lock {
-        /// Where clicks still go through.
+        /// Where a click goes through and stops the run.
         stop_area: Option<Rect>,
     },
 }
