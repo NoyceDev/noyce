@@ -316,12 +316,23 @@ async fn only_a_temporary_folder_will_do() {
 
 #[test]
 fn cards_and_readings() {
-    let card = json!({ "questions": [{ "id": "app" }, { "id": "steps" }] });
+    let labels = |labels: &[&str]| -> Vec<Value> {
+        labels
+            .iter()
+            .map(|label| json!({ "label": label }))
+            .collect()
+    };
+    let card = json!({ "questions": [
+        { "id": "app", "options": labels(&["Just this once", "For 10 minutes", "Always", "No"]) },
+        { "id": "steps", "options": labels(&["Allow", "No"]) },
+        { "id": "open", "options": labels(&["Open", "No"]) },
+    ] });
     assert_eq!(
         answers(&card),
         json!({ "answers": [
             { "question_id": "app", "values": ["Always"] },
             { "question_id": "steps", "values": ["Allow"] },
+            { "question_id": "open", "values": ["Open"] },
         ] })
     );
     let readings: Vec<f32> = (1..=100_u8).rev().map(f32::from).collect();

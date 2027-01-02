@@ -875,17 +875,25 @@ async fn command_ready(endpoint: &Endpoint, body: Value) -> bool {
     command(endpoint, body).await.is_ok()
 }
 
-/// How the runner answers a card of the desktop tool: everything is allowed.
+/// How the runner answers a card of the desktop tool: everything is allowed. The answer is one
+/// of the card's own choices, "Always" where it is offered and the first one otherwise ("Allow",
+/// "Open"): a word the card does not offer is no answer, and the card would wait out its time.
 fn answers(card: &Value) -> Value {
     let answers: Vec<Value> = card["questions"]
         .as_array()
         .into_iter()
         .flatten()
         .map(|question| {
-            let value = if question["id"] == "app" {
+            let mut offered = question["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|option| option["label"].as_str());
+            let first = offered.next().unwrap_or("Allow");
+            let value = if first == "Always" || offered.any(|label| label == "Always") {
                 "Always"
             } else {
-                "Allow"
+                first
             };
             json!({ "question_id": question["id"], "values": [value] })
         })
