@@ -1,6 +1,7 @@
 import {pushAccount} from '../../../../lib/push-account';
 import {PUSH_KEY_ID,notificationSubscription} from '../../../../lib/push-policy';
 import {FCM_ENDPOINT_PREFIX,fcmToken} from '../../../../lib/fcm';
+import {crossOrigin} from '../../../../lib/same-origin';
 
 // Web push subscriptions keep their URL endpoint; the Android app registers {fcm_token}.
 // `kid` names the key the device opens its notifications with; the key itself never comes here.
@@ -14,6 +15,7 @@ function destination(value:unknown){
 }
 
 export async function POST(request:Request){
+  const refused=crossOrigin(request);if(refused)return refused;
   const account=await pushAccount(request);
   if(!account)return Response.json({error:'Sign in to enable notifications.'},{status:401});
   const text=await request.text();
@@ -28,6 +30,7 @@ export async function POST(request:Request){
   return error?Response.json({error:'Could not save notification setup.'},{status:503}):Response.json({ok:true});
 }
 export async function DELETE(request:Request){
+ const refused=crossOrigin(request);if(refused)return refused;
  const account=await pushAccount(request);if(!account)return Response.json({error:'Sign in required.'},{status:401});
  let value:unknown;try{value=await request.json();}catch{return Response.json({error:'Choose this device subscription.'},{status:400});}
  const target=destination(value);if(!target)return Response.json({error:'Invalid subscription.'},{status:400});
