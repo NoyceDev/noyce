@@ -58,8 +58,8 @@ const app = { mac: '/Applications/Noyce.app', zip: path.join(work, 'apps', 'Noyc
 const program = kind === 'mac' ? path.join(app, 'Contents/MacOS/noyce-desktop') : path.join(app, kind === 'setup' ? 'noyce-desktop.exe' : 'noyce-desktop');
 const binary = path.join(app, ...(kind === 'mac' ? ['Contents', 'Resources'] : ['resources']), 'bin', kind === 'setup' ? 'noyce.exe' : 'noyce');
 const DEBUG_PORT = 9334;
-const env = { ...process.env, NOYCE_HOME: home, NOYCE_UPDATE_MANIFEST_URL: `${origin}/latest.json` };
-delete env.NOYCE_AUTO_UPDATE;
+// The test packages are development builds, which look for updates by themselves only when told to.
+const env = { ...process.env, NOYCE_HOME: home, NOYCE_UPDATE_MANIFEST_URL: `${origin}/latest.json`, NOYCE_AUTO_UPDATE: '1' };
 // Away from the agent logs of whoever runs this; macOS and Windows apps look elsewhere than HOME.
 if (process.platform === 'linux') env.HOME = home;
 
@@ -104,7 +104,7 @@ const runs = (version) => until(`Noyce ${version} runs`, async () => (await stat
   && JSON.parse(readFileSync(path.join(home, 'updates', 'started.json'))).version === version, 240);
 
 function open() {
-  if (kind === 'mac') run('open', ['-n', '--env', `NOYCE_HOME=${home}`, '--env', `NOYCE_UPDATE_MANIFEST_URL=${env.NOYCE_UPDATE_MANIFEST_URL}`, app, '--args', `--remote-debugging-port=${DEBUG_PORT}`]);
+  if (kind === 'mac') run('open', ['-n', '--env', `NOYCE_HOME=${home}`, '--env', `NOYCE_UPDATE_MANIFEST_URL=${env.NOYCE_UPDATE_MANIFEST_URL}`, '--env', `NOYCE_AUTO_UPDATE=${env.NOYCE_AUTO_UPDATE}`, app, '--args', `--remote-debugging-port=${DEBUG_PORT}`]);
   else spawn(program, [`--remote-debugging-port=${DEBUG_PORT}`, ...(process.env.CI && process.platform === 'linux' ? ['--no-sandbox'] : [])], { env, stdio: 'ignore', detached: true }).unref();
 }
 
