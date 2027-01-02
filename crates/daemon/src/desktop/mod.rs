@@ -1558,7 +1558,7 @@ async fn call(
         return Err(UNATTENDED.to_owned());
     }
     if let Some(arm) = arm {
-        bench::allows(arm, action, &request["steps"])?;
+        bench::allows(arm, action, &plain_targets(request["steps"].clone()))?;
         // A picture with the result is a screenshot: an arm without those gives none.
         if matches!(action, "act" | "routine_run") && wants_picture(request)? {
             bench::allows_picture(arm)?;

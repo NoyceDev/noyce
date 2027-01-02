@@ -31,6 +31,12 @@ fn by_picture(step: &Step) -> bool {
 /// Refuses what the arm leaves out, and says what it allows so that the agent adapts.
 pub(super) fn allows(arm: Arm, action: &str, steps: &Value) -> Result<(), String> {
     // Steps that cannot be read are refused, in better words, when they are run.
+    // Counted as they were sent: steps that cannot be read are still steps.
+    let count = if action == "act" {
+        steps.as_array().map_or(0, Vec::len)
+    } else {
+        0
+    };
     let steps: Vec<Step> = if action == "act" {
         serde_json::from_value(steps.clone()).unwrap_or_default()
     } else {
@@ -38,9 +44,9 @@ pub(super) fn allows(arm: Arm, action: &str, steps: &Value) -> Result<(), String
     };
     let fits = match arm {
         Arm::TreeBatch => true,
-        Arm::TreeSingle => steps.len() <= 1,
+        Arm::TreeSingle => count <= 1,
         Arm::ScreenshotOnly => {
-            action != "snapshot" && steps.len() <= 1 && steps.iter().all(by_picture)
+            action != "snapshot" && count <= 1 && steps.iter().all(by_picture)
         }
         Arm::Replay => matches!(
             action,
@@ -51,6 +57,7 @@ pub(super) fn allows(arm: Arm, action: &str, steps: &Value) -> Result<(), String
         return Ok(());
     }
     Err(match arm {
+        Arm::ScreenshotOnly if count > 1 => "act takes one step per call here. Send the first step alone, take a screenshot to see the window, then send the next: a key step, a type step without a target, or a step whose target is a point {x, y}.",
         Arm::ScreenshotOnly => "Only screenshots are available here, not snapshot. Use screenshot to see the window, and act with one step per call: a key step, a type step without a target, or any step whose target is a point {x, y}.",
         Arm::TreeSingle => "act takes one step per call here. Send the first step alone, then the next.",
         Arm::Replay => "Only saved routines are available here: use routines to list them and routine_run to replay one. windows, snapshot and stop work too.",

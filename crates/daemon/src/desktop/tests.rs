@@ -996,6 +996,15 @@ async fn arm_restrictions() {
         let allowed = bench::allows(Arm::ScreenshotOnly, "act", &json!([step]));
         assert_eq!(allowed, Ok(()), "{step}");
     }
+    // Steps are counted as they were sent, also when their targets are written as {id}.
+    let by_id = json!([
+        { "op": "invoke", "target": { "id": "d3" } },
+        { "op": "invoke", "target": { "id": "d4" } },
+    ]);
+    for arm in [Arm::TreeSingle, Arm::ScreenshotOnly] {
+        let refused = bench::allows(arm, "act", &by_id).expect_err("two steps");
+        assert!(refused.starts_with("act takes one step per call"), "{refused}");
+    }
     let clicked = ask(
         Arm::ScreenshotOnly,
         act(json!([{ "op": "invoke", "target": point }])),
