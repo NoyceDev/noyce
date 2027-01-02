@@ -231,11 +231,13 @@ test('a subagent is inside its chat on the phone, never a chat of its own', asyn
     await expect.poll(() => savedChats(page), { timeout: 20_000 }).toBeGreaterThan(0);
     await expect(project).toHaveCount(0);
     await expect(page.getByText(/Inspect helper/)).toHaveCount(0);
-    // Shown again: one chat in its project, and no row for a subagent in the list or on the home screen.
+    // Shown again: the chat once among the recent ones and once in its project, and no row for a subagent.
     await post(`sessions/${encodeURIComponent(chat!.id)}/remote`, { remote_exposed: true });
     await expect(project).toBeVisible({ timeout: 30_000 });
-    await expect(places.locator('.chat-row .title', { hasText: chat!.title! })).toHaveCount(1);
-    await expect(places.locator('.chat-row', { hasText: /helper/i })).toHaveCount(0);
+    for (const place of [places.getByRole('region', { name: 'Recent' }), places.locator('.tree')]) {
+      await expect(place.locator('.chat-row .title', { hasText: chat!.title! })).toHaveCount(1);
+    }
+    await expect(places.locator('.chat-row .title', { hasText: /helper/i })).toHaveCount(0);
     await expect(page.getByText(/Inspect helper/)).toHaveCount(0);
   } finally {
     await post('remote/toggle', { share_all: false });
