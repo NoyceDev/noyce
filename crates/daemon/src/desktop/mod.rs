@@ -10,6 +10,7 @@
 mod bench;
 mod exec;
 mod status;
+pub(crate) mod uses;
 
 use std::collections::{BTreeMap, HashSet};
 use std::str::FromStr;
@@ -61,7 +62,12 @@ const NO_CHAT: &str = "Computer use needs a chat started by Noyce.";
 const BUSY: &str = "Another computer use call is still running. Wait for it to finish.";
 const UNATTENDED: &str =
     "Computer use is not available in a run nobody watches. Say what the person should do instead.";
-const STOPPED: &str = "The person stopped computer use. Do not start again unless they ask.";
+pub(crate) const STOPPED: &str =
+    "The person stopped computer use. Do not start again unless they ask.";
+const SAID_NO: &str = "The person said no.";
+const NOT_ANSWERED: &str =
+    "The person did not answer, so nothing was done. Ask them in the chat before trying again.";
+const STEPS_NOT_ALLOWED: &str = "The person did not allow the steps that cannot be taken back.";
 
 /// The app an agent has open.
 struct Session {
@@ -451,9 +457,9 @@ async fn allow(
     drop(shown);
     match outcome {
         crate::approvals::Outcome::Allow | crate::approvals::Outcome::AllowForProviderSession => {}
-        crate::approvals::Outcome::Deny => return Err("The person said no.".to_owned()),
+        crate::approvals::Outcome::Deny => return Err(SAID_NO.to_owned()),
         crate::approvals::Outcome::NoDecision => {
-            return Err("The person did not answer, so nothing was done. Ask them in the chat before trying again.".to_owned());
+            return Err(NOT_ANSWERED.to_owned());
         }
     }
     let answers = registry.answers(&card.id).unwrap_or_default();
@@ -465,7 +471,7 @@ async fn allow(
             .map(String::as_str)
     };
     if !risky.is_empty() && answer("steps") != Some("Allow") {
-        return Err("The person did not allow the steps that cannot be taken back.".to_owned());
+        return Err(STEPS_NOT_ALLOWED.to_owned());
     }
     if ask_app {
         let on_phone = registry.decided_by(&card.id) == Some(Decider::Phone);
@@ -479,7 +485,7 @@ async fn allow(
             // A lasting yes is given at the computer.
             Some("Always") if on_phone => minutes,
             Some("Always") => GrantScope::Always,
-            _ => return Err("The person said no.".to_owned()),
+            _ => return Err(SAID_NO.to_owned()),
         };
         let grant = AppGrant {
             app: window.app.clone(),
@@ -852,9 +858,9 @@ async fn open(
         match outcome {
             crate::approvals::Outcome::Allow
             | crate::approvals::Outcome::AllowForProviderSession => {}
-            crate::approvals::Outcome::Deny => return Err("The person said no.".to_owned()),
+            crate::approvals::Outcome::Deny => return Err(SAID_NO.to_owned()),
             crate::approvals::Outcome::NoDecision => {
-                return Err("The person did not answer, so nothing was done. Ask them in the chat before trying again.".to_owned());
+                return Err(NOT_ANSWERED.to_owned());
             }
         }
         let said_open = registry
@@ -865,7 +871,7 @@ async fn open(
                 a.question_id == "open" && a.values.first().map(String::as_str) == Some("Open")
             });
         if !said_open {
-            return Err("The person said no.".to_owned());
+            return Err(SAID_NO.to_owned());
         }
     }
     let name = app.name.clone();
@@ -921,6 +927,7 @@ async fn open(
     let appeared = appeared?;
     let mut reply = windows(db, backend, grantee(agent)).await?;
     reply["action"] = json!("open");
+    reply["app"] = json!(name);
     reply["message"] = json!(if appeared {
         format!("{name} was started. Its window is in the list.")
     } else {
@@ -1427,14 +1434,22 @@ pub(crate) async fn handle_agent_command(db: &Arc<Mutex<Database>>, request: &Va
 }
 
 async fn handle(db: &Arc<Mutex<Database>>, request: &Value, fake: Option<Backend>) -> Value {
+    let began = Utc::now();
     let reply = match bench::arm() {
         Ok(arm) => call(db, request, fake, arm).await,
         Err(message) => Err(message),
     };
-    match reply {
+    let reply = match reply {
         Ok(reply) => reply,
         Err(message) => json!({ "type": "error", "message": message }),
+    };
+    // Every call of a chat, however it ended, goes into the record the agent graph shows.
+    if reply["message"] != OFF
+        && let Ok((chat, agent)) = caller(db, request).await
+    {
+        uses::record(db, chat, agent, began, request, &reply).await;
     }
+    reply
 }
 
 async fn call(
@@ -1603,7 +1618,11 @@ pub(crate) async fn remote_command(
     match kind {
         "desktop_status" => json!({ "type": "desktop_status", "status": status::now() }),
         "desktop_stop" => {
+            let chat = chat_with_screen();
             stop_by_person(None).await;
+            if let Some(chat) = chat {
+                uses::stopped(db, &chat).await;
+            }
             json!({ "type": "desktop_status", "status": status::now() })
         }
         "desktop_bench_stats" => bench::stats(),

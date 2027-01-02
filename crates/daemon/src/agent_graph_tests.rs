@@ -1057,6 +1057,509 @@ fn phantom_empty_switch_nodes_are_filtered_from_handoff_chain() {
     assert_eq!(handoffs.len(), 2);
 }
 
+/// A chat whose agent called `noyce_desktop` at the given seconds after its start, each with the
+/// stored step's text and status.
+fn desktop_db(calls: &[(i64, &str, Option<&str>)]) -> Database {
+    let mut db = Database::open_in_memory().expect("db");
+    let project = noyce_core::Project::from_origin(None, "/repo", None);
+    let start = Utc::now() - Duration::hours(3);
+    let session = Session {
+        id: "claude-code:desk".to_owned(),
+        agent: AgentId::ClaudeCode,
+        surface: noyce_core::Surface::Cli,
+        project_id: project.id.clone(),
+        parent_session_id: None,
+        model: Some("claude-opus-4-5".to_owned()),
+        title: None,
+        state: SessionState::Idle,
+        pid: None,
+        started_at: start,
+        last_event_at: start + Duration::hours(1),
+    };
+    let event =
+        |id: String, role: ChatRole, content: &str, tool: Option<&str>, at: i64| ChatEvent {
+            event_id: id,
+            session_id: "claude-code:desk".to_owned(),
+            turn_index: at,
+            role,
+            content: content.to_owned(),
+            tool_name: tool.map(str::to_owned),
+            status: None,
+            created_at: start + Duration::seconds(at),
+        };
+    let mut events = vec![event(
+        "ask".to_owned(),
+        ChatRole::User,
+        "Crop the photo",
+        None,
+        0,
+    )];
+    for (index, (at, content, status)) in calls.iter().enumerate() {
+        let mut call = event(
+            format!("call{index}"),
+            ChatRole::Tool,
+            content,
+            Some("mcp__noyce__noyce_desktop"),
+            *at,
+        );
+        call.status = status.map(str::to_owned);
+        events.push(call);
+    }
+    events.push(event(
+        "done".to_owned(),
+        ChatRole::Assistant,
+        "Cropped it.",
+        None,
+        3_600,
+    ));
+    db.commit_batch_with_chat(
+        &[project],
+        &[session],
+        &[],
+        &[],
+        &[],
+        &checkpoint("/desk"),
+        &events,
+    )
+    .expect("commit");
+    db
+}
+
+#[test]
+fn computer_use_sessions_split_at_the_idle_gap() {
+    let at = |secs: i64| DateTime::from_timestamp(1_800_000_000 + secs, 0).expect("time");
+    assert_eq!(
+        crate::desktop::SESSION_IDLE_SECS,
+        300,
+        "five minutes, the same as the overlay"
+    );
+    assert!(computer_use_groups(&[]).is_empty());
+    assert_eq!(computer_use_groups(&[at(0)]), vec![0..1]);
+    assert_eq!(
+        computer_use_groups(&[at(0), at(299)]),
+        vec![0..2],
+        "just under five minutes is one session"
+    );
+    assert_eq!(
+        computer_use_groups(&[at(0), at(300)]),
+        vec![0..1, 1..2],
+        "exactly five minutes starts a new one"
+    );
+    assert_eq!(
+        computer_use_groups(&[at(0), at(120), at(480), at(500), at(2_000)]),
+        vec![0..2, 2..4, 4..5]
+    );
+    for name in [
+        "mcp__noyce__noyce_desktop",
+        "mcp_noyce_noyce_desktop",
+        "noyce.noyce_desktop",
+        "noyce_desktop",
+    ] {
+        assert!(is_desktop_tool(name), "{name}");
+    }
+    assert!(!is_desktop_tool("mcp__noyce__noyce_browser"));
+    assert!(!is_desktop_tool("Bash"));
+}
+
+/// A chat from before the daemon kept its own record: the agent's log has the tool's name and
+/// the time, nothing of the call.
+#[test]
+fn desktop_calls_two_minutes_apart_are_one_computer_use_node() {
+    let db = desktop_db(&[(60, "", None), (180, "", None)]);
+    let ctx = context(&db);
+    let graph = graph_of(&db, &ctx, "claude-code:desk", &Options::chat());
+    assert_consistent(&graph);
+    let uses = kinds(&graph, NodeKind::ComputerUse);
+    assert_eq!(uses.len(), 1);
+    let node = uses[0];
+    assert_eq!(node.id, "computer_use:call0");
+    assert_eq!(node.title, "Computer use");
+    assert_eq!(node.subtitle, "2 calls");
+    assert_eq!(node.status, Status::Done);
+    assert_eq!(node.rank, 3);
+    assert_eq!(node.parent.as_deref(), Some("session:claude-code:desk"));
+    assert_eq!(node.agent.as_deref(), Some("claude-code"));
+    assert!(node.started_at < node.updated_at);
+    assert!(
+        node.links
+            .iter()
+            .any(|link| link.kind == "open_chat" && link.target == "claude-code:desk")
+    );
+    let used = node.computer_use.as_ref().expect("computer use");
+    assert_eq!(used.calls, 2);
+    assert_eq!(used.duration_ms, 120_000);
+    assert_eq!(used.actions, None, "an unknown count is not zero");
+    assert!(!used.stopped);
+    assert_eq!(used.list.len(), 2);
+    assert_eq!(used.list[0].title, "Use the computer");
+    assert_eq!(node.note.as_deref(), Some(NO_DESKTOP_DETAIL));
+    assert!(graph.edges.iter().any(|edge| {
+        edge.from == "session:claude-code:desk"
+            && edge.to == node.id
+            && edge.kind == EdgeKind::Spawned
+    }));
+    assert_eq!(graph.counts().get("computer_use"), Some(&1));
+    // The same node in the view of every active chat.
+    let mut recent = context(&db);
+    recent.now = Utc::now() - Duration::hours(2);
+    let all = respond(
+        &db,
+        &json!({"type":"agent_graph","scope":"all-active"}),
+        &recent,
+    );
+    assert_eq!(all["counts"]["computer_use"], 1, "{all}");
+}
+
+#[test]
+fn desktop_calls_six_minutes_apart_are_two_computer_use_nodes() {
+    let db = desktop_db(&[(60, "", None), (420, "", None), (450, "", None)]);
+    let mut ctx = context(&db);
+    let graph = graph_of(&db, &ctx, "claude-code:desk", &Options::chat());
+    assert_consistent(&graph);
+    let uses = kinds(&graph, NodeKind::ComputerUse);
+    assert_eq!(
+        uses.iter().map(|node| node.id.as_str()).collect::<Vec<_>>(),
+        vec!["computer_use:call0", "computer_use:call1"]
+    );
+    assert_eq!(uses[0].subtitle, "1 call");
+    assert_eq!(uses[1].subtitle, "2 calls");
+    assert!(uses.iter().all(|node| node.status == Status::Done));
+
+    // While the chat's agent has the screen, its newest computer use is still going, and the
+    // open graph is told so.
+    let request = json!({"type":"agent_graph","session_id":"claude-code:desk"});
+    let idle = respond(&db, &request, &ctx);
+    ctx.screen = Some("claude-code:desk".to_owned());
+    let busy = respond(&db, &request, &ctx);
+    assert_ne!(idle["revision"], busy["revision"]);
+    let status = |id: &str| {
+        busy["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .find(|node| node["id"] == id)
+            .map(|node| node["status"].clone())
+    };
+    assert_eq!(status("computer_use:call0"), Some(json!("done")));
+    assert_eq!(status("computer_use:call1"), Some(json!("working")));
+    // Another chat having the screen changes nothing here.
+    ctx.screen = Some("codex:other".to_owned());
+    let graph = graph_of(&db, &ctx, "claude-code:desk", &Options::chat());
+    assert!(
+        kinds(&graph, NodeKind::ComputerUse)
+            .iter()
+            .all(|node| node.status == Status::Done)
+    );
+}
+
+/// A chat without a record whose stored steps carry their calls' input: the node names the app
+/// and counts what was done, and what was typed never leaves.
+#[test]
+fn computer_use_shows_the_app_and_counts_but_never_typed_text() {
+    let secret = "sk-live-graphfixture0123456789abcdef";
+    let typed = json!({"action": "act", "steps": [
+        {"op": "invoke", "target": {"role": "button", "name": "Crop"}},
+        {"op": "type", "target": {"name": "Search"}, "value": "hunter2 typed words"},
+        {"op": "set_text", "target": {"name": format!("Token {secret}")}, "value": "a private note",
+         "expect": {"kind": "value_is", "value": "a private note"}},
+        {"op": "key", "value": "ctrl+s"}
+    ]})
+    .to_string();
+    let db = desktop_db(&[
+        (10, r#"{"action":"open","app":"Photoshop"}"#, None),
+        (20, r#"{"action":"snapshot"}"#, None),
+        (30, &typed, None),
+        (40, r#"{"action":"screenshot","ocr":true}"#, None),
+        (
+            50,
+            "The person stopped computer use. Do not start again unless they ask.",
+            None,
+        ),
+        (900, r#"{"action":"open","app":"Calculator"}"#, None),
+        (
+            910,
+            r#"{"action":"act","steps":[{"op":"invoke"}]}"#,
+            Some("error"),
+        ),
+    ]);
+    let ctx = context(&db);
+    let answer = respond(
+        &db,
+        &json!({"type":"agent_graph","session_id":"claude-code:desk"}),
+        &ctx,
+    );
+    let text = answer.to_string();
+    for private in [
+        "hunter2",
+        "typed words",
+        "a private note",
+        "ctrl+s",
+        secret,
+        "graphfixture",
+    ] {
+        assert!(!text.contains(private), "{private} left in {text}");
+    }
+    let uses: Vec<&Value> = answer["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .filter(|node| node["kind"] == "computer_use")
+        .collect();
+    assert_eq!(uses.len(), 2, "{text}");
+    // The first: stopped by the person, with one call that does not say what it did.
+    assert_eq!(uses[0]["title"], "Computer use: Photoshop");
+    assert_eq!(uses[0]["status"], "done");
+    assert_eq!(uses[0]["subtitle"], "5 calls · stopped by you");
+    assert_eq!(uses[0]["computer_use"]["stopped"], true);
+    assert_eq!(uses[0]["computer_use"]["calls"], 5);
+    assert_eq!(uses[0]["computer_use"]["duration_ms"], 40_000);
+    assert!(uses[0]["computer_use"].get("actions").is_none());
+    let list = uses[0]["computer_use"]["list"].as_array().expect("list");
+    assert_eq!(list[0]["title"], "Open Photoshop");
+    assert_eq!(list[1]["title"], "Read the window");
+    assert_eq!(list[2]["title"], "Run 4 steps");
+    let detail = list[2]["detail"].as_str().expect("detail");
+    assert!(
+        detail.starts_with("invoke Crop, type Search, set_text Token ")
+            && detail.ends_with(", key"),
+        "the kind of each step and its target's name: {detail}"
+    );
+    assert_eq!(list[3]["title"], "Take a picture");
+    assert_eq!(list[4]["outcome"], "stopped");
+    assert!(
+        uses[0].get("note").is_none(),
+        "some of its calls say what they did"
+    );
+    // The second: every call says what it did, and the last one failed.
+    assert_eq!(uses[1]["title"], "Computer use: Calculator");
+    assert_eq!(uses[1]["status"], "error");
+    assert_eq!(uses[1]["subtitle"], "2 calls · 1 failed");
+    assert_eq!(
+        uses[1]["computer_use"]["actions"],
+        json!({"looked": 0, "acted": 1, "pictures": 0, "opened": 1, "steps": 1})
+    );
+    assert_eq!(uses[1]["computer_use"]["list"][1]["outcome"], "failed");
+    assert!(uses[1].get("note").is_none());
+}
+
+#[test]
+fn a_long_computer_use_lists_its_newest_calls_and_the_node_cap_still_holds() {
+    let calls: Vec<(i64, &str, Option<&str>)> = (0..250).map(|n| (n * 10, "", None)).collect();
+    let db = desktop_db(&calls);
+    let ctx = context(&db);
+    let graph = graph_of(&db, &ctx, "claude-code:desk", &Options::chat());
+    let uses = kinds(&graph, NodeKind::ComputerUse);
+    assert_eq!(uses.len(), 1);
+    let used = uses[0].computer_use.as_ref().expect("computer use");
+    assert_eq!(used.calls, 250);
+    assert_eq!(used.list.len(), COMPUTER_USE_CALLS);
+    assert_eq!(used.hidden_calls, 50);
+    // A graph already at its cap takes no computer use node and says it stopped early.
+    let mut full = Graph::default();
+    for n in 0..MAX_NODES {
+        full.add(Node::new(
+            format!("filler:{n}"),
+            NodeKind::Result,
+            3,
+            String::new(),
+            Status::Done,
+        ));
+    }
+    build_chat(
+        &db,
+        &ctx,
+        "claude-code:desk",
+        &Options::chat(),
+        None,
+        &mut full,
+    )
+    .expect("graph");
+    assert!(full.truncated);
+    assert!(kinds(&full, NodeKind::ComputerUse).is_empty());
+    assert_consistent(&full);
+}
+
+/// One recorded use of `chat`, `from` seconds after a fixed time, with `rows` of (action, outcome).
+fn recorded_use(
+    chat: &str,
+    from: i64,
+    app: &str,
+    rows: &[(&str, crate::desktop::uses::Outcome)],
+) -> crate::desktop::uses::Use {
+    use crate::desktop::uses::{Row, Use};
+    let at = |secs: i64| DateTime::from_timestamp(1_800_000_000 + from + secs, 0).expect("time");
+    Use {
+        chat: chat.to_owned(),
+        agent: "Claude Code".to_owned(),
+        started_at: at(0),
+        updated_at: at(90),
+        apps: vec![app.to_owned()],
+        calls: rows.len(),
+        looked: 1,
+        acted: 1,
+        pictures: 0,
+        opened: 1,
+        steps: 2,
+        stopped: false,
+        failed: 0,
+        rows: rows
+            .iter()
+            .enumerate()
+            .map(|(index, (action, outcome))| Row {
+                at: at(i64::try_from(index).expect("index") * 30),
+                action: (*action).to_owned(),
+                app: Some(app.to_owned()),
+                steps: if *action == "act" {
+                    vec!["Clicking Crop".to_owned(), "Typing into Search".to_owned()]
+                } else {
+                    Vec::new()
+                },
+                step_count: if *action == "act" { 2 } else { 0 },
+                outcome: *outcome,
+            })
+            .collect(),
+        hidden_rows: 0,
+    }
+}
+
+/// The record names the chat's host at the time; the graph knows the agent's own session id.
+/// Both meet: each use hangs under the session that ran in that host, from any id of the chat.
+#[test]
+fn recorded_computer_use_hangs_under_the_session_of_its_host() {
+    use crate::desktop::uses::Outcome;
+    let (db, first, second) = handoff_db();
+    let mut ctx = context(&db);
+    assert!(ctx.uses.is_empty());
+    ctx.uses = vec![
+        recorded_use(
+            "host-claude",
+            0,
+            "Photoshop",
+            &[
+                ("open", Outcome::Done),
+                ("snapshot", Outcome::Done),
+                ("act", Outcome::Done),
+            ],
+        ),
+        recorded_use("another-chat", 50, "Notes", &[("snapshot", Outcome::Done)]),
+        recorded_use(
+            "host-codex",
+            4_000,
+            "Calculator",
+            &[("open", Outcome::Done), ("act", Outcome::Refused)],
+        ),
+    ];
+    for id in ["host-claude", "host-codex", first.as_str(), second.as_str()] {
+        let graph = graph_of(&db, &ctx, id, &Options::chat());
+        assert_consistent(&graph);
+        let uses = kinds(&graph, NodeKind::ComputerUse);
+        assert_eq!(
+            uses.iter()
+                .map(|node| (node.title.as_str(), node.parent.clone().unwrap_or_default()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("Computer use: Photoshop", format!("session:{first}")),
+                ("Computer use: Calculator", format!("session:{second}")),
+            ],
+            "graph by {id}"
+        );
+        assert_eq!(uses[0].agent.as_deref(), Some("claude-code"));
+        assert_eq!(uses[1].agent.as_deref(), Some("codex"));
+        assert_eq!(uses[0].subtitle, "3 calls");
+        assert_eq!(uses[1].subtitle, "2 calls · not allowed");
+        let used = uses[0].computer_use.as_ref().expect("computer use");
+        assert_eq!(
+            used.actions,
+            Some(DesktopActions {
+                looked: 1,
+                acted: 1,
+                pictures: 0,
+                opened: 1,
+                steps: 2
+            })
+        );
+        assert_eq!(used.duration_ms, 90_000);
+        assert_eq!(
+            used.list
+                .iter()
+                .map(|call| (call.title.as_str(), call.detail.as_str(), call.outcome))
+                .collect::<Vec<_>>(),
+            vec![
+                ("Open Photoshop", "", None),
+                ("Read the window", "", None),
+                ("Run 2 steps", "Clicking Crop, Typing into Search", None),
+            ]
+        );
+        assert_eq!(
+            uses[1].computer_use.as_ref().expect("computer use").list[1].outcome,
+            Some("refused")
+        );
+        assert!(uses.iter().all(|node| node.note.is_none()));
+    }
+    // The chat's agent has the screen: its newest use is the one still going, under any id.
+    ctx.screen = Some("host-codex".to_owned());
+    let graph = graph_of(&db, &ctx, &first, &Options::chat());
+    let uses = kinds(&graph, NodeKind::ComputerUse);
+    assert_eq!(
+        (uses[0].status, uses[1].status),
+        (Status::Done, Status::Working)
+    );
+    assert_eq!(uses[1].subtitle, "2 calls");
+}
+
+/// A chat with a record shows it and not what its stored tool steps say as well; a stop and a
+/// failure are in the card's words; and the record is part of what makes a graph new.
+#[test]
+fn a_recorded_chat_shows_its_record_once_and_a_new_record_is_a_new_graph() {
+    use crate::desktop::uses::{Outcome, USES_PREF};
+    let db = desktop_db(&[(60, "", None), (180, "", None), (900, "", None)]);
+    let mut ctx = context(&db);
+    let request = json!({"type":"agent_graph","session_id":"claude-code:desk"});
+    let before = respond(&db, &request, &ctx);
+    assert_eq!(before["counts"]["computer_use"], 2, "from the stored steps");
+    let mut stopped = recorded_use(
+        "claude-code:desk",
+        0,
+        "Photoshop",
+        &[("snapshot", Outcome::Done), ("act", Outcome::Stopped)],
+    );
+    stopped.stopped = true;
+    let mut failed = recorded_use(
+        "claude-code:desk",
+        1_000,
+        "Photoshop",
+        &[("open", Outcome::Failed), ("snapshot", Outcome::Failed)],
+    );
+    failed.failed = 2;
+    db.conn_execute_pref(
+        USES_PREF,
+        &serde_json::to_string(&vec![stopped, failed]).expect("json"),
+    )
+    .expect("pref");
+    ctx = context(&db);
+    assert_eq!(ctx.uses.len(), 2, "the saved record is read");
+    let after = respond(&db, &request, &ctx);
+    assert_ne!(before["revision"], after["revision"]);
+    let uses: Vec<&Value> = after["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .filter(|node| node["kind"] == "computer_use")
+        .collect();
+    assert_eq!(uses.len(), 2, "only the record: {after}");
+    assert_eq!(uses[0]["parent"], "session:claude-code:desk");
+    assert_eq!(uses[0]["subtitle"], "2 calls · stopped by you");
+    assert_eq!(uses[0]["status"], "done");
+    assert_eq!(uses[0]["computer_use"]["stopped"], true);
+    assert_eq!(uses[0]["computer_use"]["list"][1]["outcome"], "stopped");
+    assert_eq!(uses[1]["subtitle"], "2 calls · 2 failed");
+    assert_eq!(uses[1]["status"], "error");
+    assert_eq!(
+        uses[1]["computer_use"]["list"][0]["title"],
+        "Open Photoshop"
+    );
+}
+
 /// Builds graphs from a copy of a real Noyce database and prints only counts and timings, never
 /// content. Run with `NOYCE_GRAPH_DB=<copy of state.db> cargo test -p noyce-daemon
 /// real_history_counts -- --ignored --nocapture`. Never point it at the live file.

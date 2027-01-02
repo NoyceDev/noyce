@@ -5,9 +5,14 @@
 //! reader (handoffs and model switches keep one conversation id), rolling turns, tool steps,
 //! skills, MCP calls, files changed, duration and cost into each session node. Subagent sessions
 //! hang under the session that started them (collapsing past five while keeping failed or waiting
-//! ones visible). Workers, orchestration plans, scheduled task runs, bot requests, Jira links,
+//! ones visible). Computer use hangs there too, from the record the daemon keeps of it
+//! ([`crate::desktop::uses`]; for a chat from before that record, from the session's stored
+//! `noyce_desktop` calls), with calls less than [`crate::desktop::SESSION_IDLE_SECS`] apart
+//! counted as one use. Workers,
+//! orchestration plans, scheduled task runs, bot requests, Jira links,
 //! pull requests come from the daemon's saved state; requests waiting for the
-//! person come from the live approval queue. Everything else is stored, so the graph is the same
+//! person come from the live approval queue, and whether an agent has the screen now from the
+//! computer use engine. Everything else is stored, so the graph is the same
 //! after a restart and after a handoff. Every text leaves through [`noyce_core::redact`].
 //!
 //! Served by the remote commands `agent_graph` and `agent_graph_session` (desktop app, website
@@ -55,11 +60,17 @@ const INPUT_CHARS: usize = 4_000;
 const OUTPUT_CHARS: usize = 2_000;
 /// A usage limit this close before a switch is shown as its reason.
 const LIMIT_REASON_MINUTES: i64 = 30;
+/// Newest calls listed on one computer use node.
+const COMPUTER_USE_CALLS: usize = 200;
+/// Apps named in a computer use node's title.
+const COMPUTER_USE_APPS: usize = 3;
 
 const NO_STEPS: &str = "This agent doesn't report its steps, so only its session shows.";
 const NO_TOOL_STEPS: &str =
     "This agent reports its messages but not its tool steps, so turns show without steps.";
 const NOTHING_YET: &str = "No steps recorded yet.";
+const NO_DESKTOP_DETAIL: &str =
+    "This agent's history keeps when it used the computer, not which app or what it did there.";
 const READ_FAILED: &str = "Could not read the agent graph from the local database. Wait a moment and try again. If it keeps failing, restart Noyce.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -71,6 +82,8 @@ pub(crate) enum NodeKind {
     Permission,
     Subagent,
     Worker,
+    /// One session of computer use: an agent's `noyce_desktop` calls close together in time.
+    ComputerUse,
     Result,
     /// Collapsed extra subagents: "3 more subagents".
     More,
@@ -85,6 +98,7 @@ impl NodeKind {
             Self::Permission => "permission",
             Self::Subagent => "subagent",
             Self::Worker => "worker",
+            Self::ComputerUse => "computer_use",
             Self::Result => "result",
             Self::More => "more",
         }
@@ -173,6 +187,55 @@ pub(crate) struct SessionStats {
     pub error_count: usize,
 }
 
+/// How often each kind of `noyce_desktop` call was made in one session of computer use.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct DesktopActions {
+    /// Times it read a window (`snapshot`).
+    pub looked: usize,
+    /// Times it acted in an app (`act`, `routine_run`).
+    pub acted: usize,
+    /// Pictures it took (`screenshot`).
+    pub pictures: usize,
+    /// Apps it opened (`open`).
+    pub opened: usize,
+    /// Steps it asked for in all its `act` calls.
+    pub steps: usize,
+}
+
+/// One stored `noyce_desktop` call in a computer use node's list. Text an agent typed is never
+/// kept here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct DesktopCall {
+    pub at: String,
+    /// What the call did, in plain words.
+    pub title: String,
+    /// For `act`: the kind of each step and the name of its target.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+    /// `stopped`, `failed`, `refused`, `not_answered` or `partial`; absent when it went well or
+    /// nothing says how it went.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<&'static str>,
+}
+
+/// What one session of computer use did, counted from its stored calls.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct ComputerUse {
+    /// Stored `noyce_desktop` calls.
+    pub calls: usize,
+    /// From the first call to the last.
+    pub duration_ms: i64,
+    /// Absent when the stored calls do not all say what they did: an unknown count is never 0.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actions: Option<DesktopActions>,
+    /// The person stopped it.
+    pub stopped: bool,
+    /// The newest calls, oldest first.
+    pub list: Vec<DesktopCall>,
+    /// Earlier calls left out of `list`.
+    pub hidden_calls: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct Node {
     pub id: String,
@@ -180,7 +243,8 @@ pub(crate) struct Node {
     pub title: String,
     pub subtitle: String,
     pub status: Status,
-    /// Column, left to right: task 0, chat 1, session/worker 2, subagent/permission/result 3.
+    /// Column, left to right: task 0, chat 1, session/worker 2,
+    /// subagent/permission/result/computer use 3.
     pub rank: u8,
     /// The node this one hangs under, for the tree list and keyboard moves.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -215,6 +279,8 @@ pub(crate) struct Node {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stats: Option<SessionStats>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub computer_use: Option<ComputerUse>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub expand: Option<Expand>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<Link>,
@@ -242,6 +308,7 @@ impl Node {
             note: None,
             approval_id: None,
             stats: None,
+            computer_use: None,
             expand: None,
             links: Vec::new(),
         }
@@ -352,6 +419,10 @@ pub(crate) struct Context {
     pub runs: Vec<crate::automation_runs::AutomationRun>,
     pub bots: Vec<crate::bots::BotTask>,
     pub jira: BTreeMap<String, crate::jira::JiraSessionLink>,
+    /// Computer use the daemon recorded, oldest first.
+    pub uses: Vec<crate::desktop::uses::Use>,
+    /// The chat whose agent has the screen now ([`crate::desktop::chat_with_screen`]).
+    pub screen: Option<String>,
     pub now: DateTime<Utc>,
 }
 
@@ -383,6 +454,8 @@ impl Context {
             runs: crate::automation_runs::load(db).unwrap_or_default(),
             bots: crate::bots::load_all_inbox_tasks(db),
             jira: pref(db, "jira_session_links"),
+            uses: crate::desktop::uses::load(db),
+            screen: None,
             now,
         })
     }
@@ -877,6 +950,14 @@ pub(crate) fn build_chat(
     let mut child_working = false;
     let mut previous: Option<(String, &Member)> = None;
     let mut subagent_ordinal = 0usize;
+    // Computer use the daemon recorded for this chat. A chat without any (from before the
+    // record was kept) shows what its stored tool steps say, so nothing shows twice.
+    let recorded: Vec<&crate::desktop::uses::Use> = ctx
+        .uses
+        .iter()
+        .filter(|used| ids.contains(&used.chat))
+        .collect();
+    let mut newest_desktop: Option<(String, DateTime<Utc>)> = None;
     for (index, member) in chain.iter().enumerate() {
         let last_member = index + 1 == chain.len();
         let events: Vec<&ChatEvent> = collected
@@ -1087,6 +1168,12 @@ pub(crate) fn build_chat(
         for (child, ord, child_status) in shown_subs {
             add_subagent(db, graph, child, ord, &session_id, child_status, &marks)?;
         }
+        if recorded.is_empty()
+            && let Some(found) = add_computer_use(graph, &events, member, &session_id, &root)
+            && newest_desktop.as_ref().is_none_or(|(_, at)| found.1 >= *at)
+        {
+            newest_desktop = Some(found);
+        }
         if member.state == Some(SessionState::Error)
             && let Some(mark) = marks
                 .iter()
@@ -1098,6 +1185,44 @@ pub(crate) fn build_chat(
         }
         last_status = status;
         previous = Some((session_id, member));
+    }
+
+    // Each recorded use hangs under the session of the agent that did it. The record names the
+    // chat's host at the time; the session node goes by the agent's own id for that host.
+    if !recorded.is_empty() {
+        let hosts = db.conversation_members(&root).unwrap_or_default();
+        for used in &recorded {
+            let member_id = hosts
+                .iter()
+                .find(|row| row.host_id == used.chat)
+                .and_then(|row| row.native_id.as_deref())
+                .unwrap_or(&used.chat);
+            let own = chain
+                .iter()
+                .find(|member| member.id == member_id)
+                .filter(|member| graph.ids.contains(&format!("session:{}", member.id)));
+            let (parent, member) = match (own, &previous) {
+                (Some(member), _) => (format!("session:{}", member.id), Some(member)),
+                (None, Some((id, member))) => (id.clone(), Some(*member)),
+                (None, None) => (chat_id.clone(), None),
+            };
+            let Some(id) = add_use_card(graph, recorded_card(used), member, &parent, &root) else {
+                break;
+            };
+            newest_desktop = Some((id, used.updated_at));
+        }
+    }
+
+    // The chat's agent has the screen now: its newest computer use is still going.
+    if let Some((id, _)) = &newest_desktop
+        && ctx.screen.as_ref().is_some_and(|chat| ids.contains(chat))
+        && let Some(node) = graph.node_mut(id)
+    {
+        node.status = Status::Working;
+        // An earlier stop or failure in it is over: only the count stays on the card.
+        if let Some((count, _)) = node.subtitle.split_once(" · ") {
+            node.subtitle = count.to_owned();
+        }
     }
 
     // Workers this chat started, and any confirmed PRs.
@@ -1607,6 +1732,324 @@ fn add_subagent(
     Ok(())
 }
 
+/// Whether a stored tool step is a `noyce_desktop` call. Agents name MCP tools differently
+/// (`mcp__noyce__noyce_desktop`, `mcp_noyce_noyce_desktop`, `noyce.noyce_desktop`), so only the
+/// ending counts.
+fn is_desktop_tool(tool: &str) -> bool {
+    tool.to_ascii_lowercase().ends_with("noyce_desktop")
+}
+
+/// Splits call times (oldest first) into uses of the computer: a call that is not in the
+/// [`same_use`](crate::desktop::uses::same_use) as the one before starts a new one. Returns each
+/// use's range of indexes.
+fn computer_use_groups(times: &[DateTime<Utc>]) -> Vec<std::ops::Range<usize>> {
+    let mut groups = Vec::new();
+    let mut start = 0usize;
+    for index in 1..times.len() {
+        if !crate::desktop::uses::same_use(times[index - 1], times[index]) {
+            groups.push(start..index);
+            start = index;
+        }
+    }
+    if !times.is_empty() {
+        groups.push(start..times.len());
+    }
+    groups
+}
+
+/// What a call was for, in plain words that hold however it ended.
+fn call_title(action: Option<&str>, app: Option<&str>, steps: usize) -> String {
+    let counted = |bare: &str, one: &str, many: &str| match steps {
+        0 => bare.to_owned(),
+        1 => one.to_owned(),
+        n => format!("{many} {n} steps"),
+    };
+    match action {
+        Some("windows") => "List the open windows".to_owned(),
+        Some("open") => app.map_or_else(|| "Open an app".to_owned(), |app| format!("Open {app}")),
+        Some("snapshot") => "Read the window".to_owned(),
+        Some("act") => counted("Act in the app", "Run 1 step", "Run"),
+        Some("screenshot") => "Take a picture".to_owned(),
+        Some("stop") => "Finish with the app".to_owned(),
+        Some("routine_save") => "Save a routine".to_owned(),
+        Some("routine_run") => counted(
+            "Run a routine",
+            "Run a routine of 1 step",
+            "Run a routine of",
+        ),
+        Some("routines") => "List the routines".to_owned(),
+        _ => "Use the computer".to_owned(),
+    }
+}
+
+/// One use of the computer, ready to become a node.
+struct UseCard {
+    /// What makes its node id its own.
+    key: String,
+    apps: Vec<String>,
+    started: DateTime<Utc>,
+    ended: DateTime<Utc>,
+    calls: usize,
+    actions: Option<DesktopActions>,
+    stopped: bool,
+    /// Calls that did not work.
+    failed: usize,
+    list: Vec<DesktopCall>,
+    hidden_calls: usize,
+    note: Option<&'static str>,
+}
+
+/// Adds a use as a node under `parent` (a session node when `member` is known, else the chat).
+/// Returns the node's id, or `None` when the graph is full.
+fn add_use_card(
+    graph: &mut Graph,
+    card: UseCard,
+    member: Option<&Member>,
+    parent: &str,
+    chat: &str,
+) -> Option<String> {
+    let title = if card.apps.is_empty() {
+        "Computer use".to_owned()
+    } else {
+        let names = card.apps[..card.apps.len().min(COMPUTER_USE_APPS)].join(", ");
+        match card.apps.len().saturating_sub(COMPUTER_USE_APPS) {
+            0 => format!("Computer use: {names}"),
+            more => format!("Computer use: {names} and {more} more"),
+        }
+    };
+    let last = card.list.last().and_then(|call| call.outcome);
+    let status = if last == Some("failed") && !card.stopped {
+        Status::Error
+    } else {
+        Status::Done
+    };
+    let count = match card.calls {
+        1 => "1 call".to_owned(),
+        n => format!("{} calls", group_digits(n)),
+    };
+    let id = format!("computer_use:{}", card.key);
+    let rank = if member.is_some() { 3 } else { 2 };
+    let mut node = Node::new(id.clone(), NodeKind::ComputerUse, rank, title, status);
+    node.subtitle = match (card.stopped, last, card.failed) {
+        (true, ..) => format!("{count} · stopped by you"),
+        (_, Some("refused"), _) => format!("{count} · not allowed"),
+        (_, Some("not_answered"), _) => format!("{count} · no answer"),
+        (_, _, 0) => count,
+        (_, _, failed) => format!("{count} · {failed} failed"),
+    };
+    node.parent = Some(parent.to_owned());
+    node.agent = member.map(|member| member.agent.clone());
+    node.model = member
+        .and_then(|member| member.model.as_deref())
+        .map(redact_chat_content);
+    node.chat_id = Some(chat.to_owned());
+    node.started_at = Some(stamp(card.started));
+    node.updated_at = Some(stamp(card.ended));
+    node.note = card.note.map(str::to_owned);
+    node.links.push(Link {
+        kind: "open_chat",
+        label: "Open chat".to_owned(),
+        target: chat.to_owned(),
+    });
+    node.computer_use = Some(ComputerUse {
+        calls: card.calls,
+        duration_ms: (card.ended - card.started).num_milliseconds().max(0),
+        actions: card.actions,
+        stopped: card.stopped,
+        list: card.list,
+        hidden_calls: card.hidden_calls,
+    });
+    if !graph.add(node) {
+        return None;
+    }
+    graph.edge(parent, &id, EdgeKind::Spawned);
+    Some(id)
+}
+
+/// A use the daemon recorded ([`crate::desktop::uses`]). Its names were redacted when they were
+/// stored; they are redacted again on the way out, like every other text of the graph.
+fn recorded_card(used: &crate::desktop::uses::Use) -> UseCard {
+    use crate::desktop::uses::Outcome;
+    let list = used
+        .rows
+        .iter()
+        .map(|row| {
+            let app = row.app.as_deref().map(redact_chat_content);
+            DesktopCall {
+                at: stamp(row.at),
+                title: call_title(Some(&row.action), app.as_deref(), row.step_count),
+                detail: cap(&redact_chat_content(&row.steps.join(", ")), 800),
+                outcome: match row.outcome {
+                    Outcome::Done => None,
+                    Outcome::Failed => Some("failed"),
+                    Outcome::Stopped => Some("stopped"),
+                    Outcome::Refused => Some("refused"),
+                    Outcome::NotAnswered => Some("not_answered"),
+                    Outcome::Partial => Some("partial"),
+                },
+            }
+        })
+        .collect();
+    UseCard {
+        key: format!("{}:{}", used.chat, used.started_at.timestamp_millis()),
+        apps: used
+            .apps
+            .iter()
+            .map(|app| redact_chat_content(app))
+            .collect(),
+        started: used.started_at,
+        ended: used.updated_at,
+        calls: used.calls,
+        actions: Some(DesktopActions {
+            looked: used.looked,
+            acted: used.acted,
+            pictures: used.pictures,
+            opened: used.opened,
+            steps: used.steps,
+        }),
+        stopped: used.stopped,
+        failed: used.failed,
+        list,
+        hidden_calls: used.hidden_rows,
+        note: None,
+    }
+}
+
+/// What a stored desktop step says about its call.
+struct ReadCall {
+    row: DesktopCall,
+    /// `None` when the stored step does not say what it did.
+    action: Option<String>,
+    app: Option<String>,
+    steps: usize,
+}
+
+/// Reads one stored `noyce_desktop` step, for a chat the daemon has no record of. Agents' logs
+/// keep the tool's name and the time; the rest is read only when the stored text is the call's
+/// input as JSON (`action`, `app`, `steps`). A step's `value` is what was typed, so it is never
+/// read: only the kind of each step and the name of its target are.
+fn read_desktop_call(event: &ChatEvent) -> ReadCall {
+    let input: Value = serde_json::from_str(event.content.trim()).unwrap_or(Value::Null);
+    let text = |value: Option<&Value>, max: usize| {
+        value
+            .and_then(Value::as_str)
+            .map(|text| one_line(&redact_chat_content(text), max))
+            .filter(|text| !text.is_empty())
+    };
+    let action = text(input.get("action"), 24);
+    let app = text(input.get("app"), 40);
+    let steps: Vec<String> = input
+        .get("steps")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|step| {
+            let op = text(step.get("op"), 24)?;
+            let target = text(step.get("target").and_then(|target| target.get("name")), 40);
+            Some(target.map_or_else(|| op.clone(), |name| format!("{op} {name}")))
+        })
+        .collect();
+    let outcome = if event.status.as_deref() == Some("stopped")
+        || event.content.contains(crate::desktop::STOPPED)
+    {
+        Some("stopped")
+    } else if matches!(event.status.as_deref(), Some("error" | "failed")) {
+        Some("failed")
+    } else {
+        None
+    };
+    ReadCall {
+        row: DesktopCall {
+            at: stamp(event.created_at),
+            title: call_title(action.as_deref(), app.as_deref(), steps.len()),
+            detail: cap(&steps.join(", "), 400),
+            outcome,
+        },
+        action,
+        app,
+        steps: steps.len(),
+    }
+}
+
+/// Adds one node per use of the computer under the agent session that made the calls, from
+/// that session's stored tool steps. Returns the newest node's id and its last call.
+fn add_computer_use(
+    graph: &mut Graph,
+    events: &[&ChatEvent],
+    member: &Member,
+    parent: &str,
+    chat: &str,
+) -> Option<(String, DateTime<Utc>)> {
+    let mut calls: Vec<&ChatEvent> = events
+        .iter()
+        .copied()
+        .filter(|event| {
+            event.role == ChatRole::Tool && event.tool_name.as_deref().is_some_and(is_desktop_tool)
+        })
+        .collect();
+    calls.sort_by_key(|event| event.created_at);
+    let times: Vec<DateTime<Utc>> = calls.iter().map(|event| event.created_at).collect();
+    let mut newest = None;
+    for range in computer_use_groups(&times) {
+        let group = &calls[range];
+        let (Some(first), Some(last)) = (group.first(), group.last()) else {
+            continue;
+        };
+        let read: Vec<ReadCall> = group.iter().copied().map(read_desktop_call).collect();
+        let mut apps: Vec<String> = Vec::new();
+        for app in read.iter().filter_map(|call| call.app.as_ref()) {
+            if !apps.contains(app) {
+                apps.push(app.clone());
+            }
+        }
+        let actions = read.iter().all(|call| call.action.is_some()).then(|| {
+            let mut actions = DesktopActions::default();
+            for call in &read {
+                match call.action.as_deref() {
+                    Some("snapshot") => actions.looked += 1,
+                    Some("act" | "routine_run") => actions.acted += 1,
+                    Some("screenshot") => actions.pictures += 1,
+                    Some("open") => actions.opened += 1,
+                    _ => {}
+                }
+                actions.steps += call.steps;
+            }
+            actions
+        });
+        let outcomes = |wanted: &str| {
+            read.iter()
+                .filter(|call| call.row.outcome == Some(wanted))
+                .count()
+        };
+        let hidden_calls = read.len().saturating_sub(COMPUTER_USE_CALLS);
+        let card = UseCard {
+            key: first.event_id.clone(),
+            apps,
+            started: first.created_at,
+            ended: last.created_at,
+            calls: read.len(),
+            actions,
+            stopped: outcomes("stopped") > 0,
+            failed: outcomes("failed"),
+            note: read
+                .iter()
+                .all(|call| call.action.is_none())
+                .then_some(NO_DESKTOP_DETAIL),
+            list: read
+                .into_iter()
+                .skip(hidden_calls)
+                .map(|call| call.row)
+                .collect(),
+            hidden_calls,
+        };
+        let Some(id) = add_use_card(graph, card, Some(member), parent, chat) else {
+            break;
+        };
+        newest = Some((id, last.created_at));
+    }
+    newest
+}
+
 fn worker_node(
     id: String,
     title: String,
@@ -2000,6 +2443,7 @@ fn revision(db: &Database, ctx: &Context, request: &Value) -> Result<String, noy
         "automation_runs",
         crate::bots::INBOX_KEY,
         "jira_session_links",
+        crate::desktop::uses::USES_PREF,
     ] {
         db.conn_query_pref(key)?.hash(&mut hasher);
     }
@@ -2010,6 +2454,7 @@ fn revision(db: &Database, ctx: &Context, request: &Value) -> Result<String, noy
         record.session_id.hash(&mut hasher);
         record.native_id.hash(&mut hasher);
     }
+    ctx.screen.hash(&mut hasher);
     for key in ["session_id", "scope", "project", "expand"] {
         request.get(key).map(Value::to_string).hash(&mut hasher);
     }
@@ -2248,6 +2693,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
     let Some(Ok((mut ctx, needs_sync))) = loaded else {
         return json!({"type":"error","message":READ_FAILED});
     };
+    ctx.screen = crate::desktop::chat_with_screen();
     if needs_sync {
         // Bind new hosts briefly on the writer; history and graph construction stay on readers.
         let writer = Arc::clone(db);

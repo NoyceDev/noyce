@@ -1076,3 +1076,145 @@ async fn a_waiting_card_is_in_the_status_until_it_is_answered() {
     assert_eq!(reply["type"], "desktop_ack", "{reply}");
     assert!(status::now().ask.is_none(), "gone once it is answered");
 }
+
+/// Every call goes into the daemon's own record, and the agent graph shows it under the agent's
+/// session from any id the chat goes by. What was typed is in neither.
+#[tokio::test]
+async fn calls_are_recorded_for_the_agent_graph_without_what_was_typed() {
+    let bench = bench().await;
+    // A hosted chat: the agent's own session id differs from the chat's.
+    let native = "claude-code:desk-native";
+    bench
+        .db
+        .lock()
+        .await
+        .bind_conversation_host(CHAT, native)
+        .expect("bind");
+    let (reply, _) = bench
+        .call_answering(snapshot_of("w7"), &[("app", "Always")], Decider::Console)
+        .await;
+    assert_eq!(reply["type"], "desktop_ack", "{reply}");
+    let fill = json!([
+        { "op": "invoke", "target": { "role": "checkbox", "name": "Use a proxy" } },
+        { "op": "set_text", "target": { "role": "edit", "name": "Address" }, "value": "10.9.8.7 typed" },
+        { "op": "key", "value": "ctrl+s" }
+    ]);
+    let (reply, _) = bench
+        .call_answering(act(fill), &[("app", "Always")], Decider::Console)
+        .await;
+    assert_eq!(reply["ended"], "done", "{reply}");
+    // The agent may name the chat by its own session id: it is the same chat.
+    let reply = bench
+        .call_as(native, json!({ "action": "snapshot", "window": "w99" }))
+        .await;
+    assert_eq!(reply["type"], "error", "{reply}");
+    let (reply, _) = bench
+        .call_answering(
+            act(json!([{ "op": "invoke", "target": { "role": "button", "name": "Delete all" }, "consequential": true }])),
+            &[("steps", "No")],
+            Decider::Console,
+        )
+        .await;
+    assert_eq!(reply["message"], STEPS_NOT_ALLOWED, "{reply}");
+
+    let recorded = uses::load(&*bench.db.lock().await);
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    let used = &recorded[0];
+    assert_eq!(
+        (used.chat.as_str(), used.apps.as_slice()),
+        (CHAT, &["Settings".to_owned()][..])
+    );
+    assert_eq!(
+        (used.calls, used.looked, used.acted, used.steps, used.failed),
+        (4, 1, 1, 3, 1)
+    );
+    assert_eq!(
+        used.rows
+            .iter()
+            .map(|row| (row.action.as_str(), row.outcome))
+            .collect::<Vec<_>>(),
+        vec![
+            ("snapshot", uses::Outcome::Done),
+            ("act", uses::Outcome::Done),
+            ("snapshot", uses::Outcome::Failed),
+            ("act", uses::Outcome::Refused),
+        ]
+    );
+    assert_eq!(
+        used.rows[1].steps,
+        vec![
+            "Clicking Use a proxy",
+            "Typing into Address",
+            "Pressing a key"
+        ]
+    );
+    let saved = bench
+        .db
+        .lock()
+        .await
+        .conn_query_pref(uses::USES_PREF)
+        .expect("pref")
+        .expect("saved");
+    // Nor a name that was only read from the window, or of a step that never ran.
+    for private in ["10.9.8.7", "typed", "ctrl+s", "Save", "Delete all"] {
+        assert!(
+            !saved.contains(private),
+            "{private} is in the record: {saved}"
+        );
+    }
+
+    // The graph of the chat, asked for by the agent's own session id.
+    let graph = {
+        let db = bench.db.lock().await;
+        let mut ctx = crate::agent_graph::Context::load(&db, Vec::new(), Vec::new(), Utc::now())
+            .expect("context");
+        ctx.screen = chat_with_screen();
+        crate::agent_graph::respond(
+            &db,
+            &json!({ "type": "agent_graph", "session_id": native }),
+            &ctx,
+        )
+    };
+    let text = graph.to_string();
+    for private in ["10.9.8.7", "typed", "ctrl+s"] {
+        assert!(!text.contains(private), "{private} is in the graph: {text}");
+    }
+    let nodes = graph["nodes"].as_array().expect("nodes");
+    let node = nodes
+        .iter()
+        .find(|node| node["kind"] == "computer_use")
+        .expect("a computer use node");
+    assert_eq!(node["title"], "Computer use: Settings");
+    assert_eq!(node["parent"], format!("session:{native}"));
+    assert_eq!(node["status"], "working", "the agent still has the screen");
+    assert_eq!(node["subtitle"], "4 calls");
+    assert_eq!(
+        node["computer_use"]["actions"],
+        json!({ "looked": 1, "acted": 1, "pictures": 0, "opened": 0, "steps": 3 })
+    );
+    let list = node["computer_use"]["list"].as_array().expect("list");
+    assert_eq!(list[1]["title"], "Run 3 steps");
+    assert_eq!(
+        list[1]["detail"],
+        "Clicking Use a proxy, Typing into Address, Pressing a key"
+    );
+    assert_eq!(list[2]["outcome"], "failed");
+    assert_eq!(list[3]["title"], "Run 1 step");
+    assert_eq!(list[3]["outcome"], "refused");
+
+    // The person presses Stop in the app: the use is marked, with no call from the agent.
+    let reply = remote_command(&bench.db, &json!({ "type": "desktop_stop" }), true).await;
+    assert_eq!(reply["status"]["active"], false);
+    let recorded = uses::load(&*bench.db.lock().await);
+    assert!(recorded[0].stopped);
+    assert_eq!(recorded[0].calls, 4);
+    // A call where computer use is off is not a use.
+    bench
+        .db
+        .lock()
+        .await
+        .set_feature_toggles(&noyce_core::FeatureToggles::default())
+        .expect("toggles");
+    assert_eq!(bench.call(snapshot_of("w7")).await["message"], OFF);
+    assert_eq!(uses::load(&*bench.db.lock().await)[0].calls, 4);
+}
