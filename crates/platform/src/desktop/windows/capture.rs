@@ -32,7 +32,7 @@ fn grab(hwnd: HWND) -> Result<(Vec<u8>, u32, u32), Error> {
     for over in on_top_of(hwnd) {
         let place = bounds(over);
         // One that cannot be drawn is left out; the window itself is still worth having.
-        if let Ok((top, w, h)) = grab_one(over) {
+        if let Ok((top, w, h)) = grab_steady(over) {
             paste(
                 &mut pixels,
                 width,
@@ -46,6 +46,37 @@ fn grab(hwnd: HWND) -> Result<(Vec<u8>, u32, u32), Error> {
         }
     }
     Ok((pixels, width, height))
+}
+
+/// A dialog's pixels. Some programs (Photoshop's own dialogs) now and then hand back a dialog
+/// with its controls not drawn, so two pictures are taken; when they differ a third is, and
+/// the one that shows the most wins.
+fn grab_steady(hwnd: HWND) -> Result<(Vec<u8>, u32, u32), Error> {
+    let first = grab_one(hwnd)?;
+    let Ok(second) = grab_one(hwnd) else {
+        return Ok(first);
+    };
+    if first.0 == second.0 {
+        return Ok(first);
+    }
+    let mut tries = vec![first, second];
+    tries.extend(grab_one(hwnd));
+    tries
+        .into_iter()
+        .max_by_key(|(pixels, ..)| detail(pixels))
+        .ok_or(Error::DesktopWindowGone)
+}
+
+/// How much a picture shows: the number of different colours among a sample of its pixels.
+/// A dialog whose controls were not drawn is nearly one colour.
+fn detail(pixels: &[u8]) -> usize {
+    pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .step_by(7)
+        .collect::<std::collections::HashSet<_>>()
+        .len()
 }
 
 /// Copies a picture into another at (`left`, `top`), as much of it as fits.
@@ -265,6 +296,14 @@ mod tests {
         paste(&mut base, 4, 3, &[9u8; 2 * 2 * 4], 2, 2, 10, 0);
         paste(&mut base, 4, 3, &[9u8; 2 * 2 * 4], 2, 2, -10, 1);
         assert!(!base.contains(&9));
+    }
+
+    #[test]
+    fn a_picture_with_controls_drawn_shows_more_than_a_blank_one() {
+        let blank = vec![80u8; 4 * 700];
+        let drawn: Vec<u8> = (0..4 * 700).map(|i| (i / 4 % 251) as u8).collect();
+        assert_eq!(detail(&blank), 1);
+        assert!(detail(&drawn) > detail(&blank));
     }
 
     #[test]
