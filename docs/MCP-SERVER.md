@@ -41,9 +41,13 @@ The server exposes the Noyce tools below, plus one typed tool for each connected
   always; from a phone for 10 minutes at most) and again for every step marked as one that cannot
   be taken back (a control named Send, Delete, Pay and the like, Ctrl+Enter in a window that has a Send button, deleting past the bin, and Yes in a small window that asks about one of these). Password managers, banking apps, terminals and other agents' apps can be looked
   at only; Noyce itself and windows that run as administrator are refused, and passwords are
-  neither read nor typed. One chat uses the computer at a time. While steps run, the person's
+  neither read nor typed. The person can give up either question in Settings > Computer use, after a
+  warning: with "Use every app without asking" no app is asked about, apps open without a
+  question and terminals can be used like any app (password managers, banking apps, other
+  agents' apps and the apps the person marked stay look-only); with "Do not ask before steps
+  that cannot be undone" those steps run without a question. Neither applies to Jake. One chat uses the computer at a time. While steps run, the person's
   mouse and keyboard are held back where the system allows it; Esc or Stop ends the run and takes
-  timed permissions away. `open` starts an installed app by its name after the person said yes. Besides pressing a control by its own means, steps can use the mouse: `click` (left, right, middle, double, with Ctrl, Alt or Shift held), `hover`, `drag` to a point, `scroll` at a point, and `close_window`. A point must lie inside the window, keys that act on the whole computer
+  timed permissions away. `stop` says the agent is done with the app: the person is shown that it has the screen until then, or until five minutes pass without a call. `open` starts an installed app by its name after the person said yes. Besides pressing a control by its own means, steps can use the mouse: `click` (left, right, middle, double, with Ctrl, Alt or Shift held), `hover`, `drag` to a point, `scroll` at a point, and `close_window`. A point must lie inside the window, keys that act on the whole computer
   (switching apps, the Start menu) are refused, and the console open in a browser counts as Noyce.
   A phone can turn computer use off but not on. A chat that runs unattended cannot use it. See
   [platform support](PLATFORMS.md).
