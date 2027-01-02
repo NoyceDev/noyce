@@ -29,6 +29,8 @@ const SETTINGS_FILE: &str = "protocol-approvals.json";
 
 /// What Jake's agent is told when a refused request ended its turn.
 const GO_ON: &str = "(From Noyce, not from the person: that was refused and nothing happened. You have no terminal and no files here. Go on with their message: use Noyce's tools, or answer in words.)";
+/// What an agent is told when its call of another Noyce's server was refused and ended its turn.
+const USE_OWN: &str = "(From Noyce, not from the person: that call was refused and nothing happened. The MCP server `noyce` belongs to another copy of Noyce. This chat's tools are in the MCP server `noyce-launch`: make the call there and go on.)";
 /// How often it is told so for one message.
 const MOST_NUDGES: u8 = 2;
 /// Longest prompt the terminal line editor accepts.
@@ -332,6 +334,7 @@ pub async fn run_protocol_host(
     } else {
         noyce_core::integration::MCP_KEY
     };
+    let mut how = None;
     let mut arguments = match kind {
         Kind::Codex => {
             let own = only.then(|| crate::agent_tools::own_names(agent, repo));
@@ -345,26 +348,38 @@ pub async fn run_protocol_host(
             args
         }
         Kind::Acp => {
-            // Antigravity also loads its global MCP config, and a global server wins over a
-            // `session/new` one with the same name (checked live with agy). The installed Noyce
-            // keeps the global `noyce` entry pointing at itself, so a stale entry from another
-            // copy cannot shadow this chat's tools, and clears the managed entries a terminal
-            // launch wrote, since they come in `session/new` here. Both calls leave the file alone
-            // in an isolated `NOYCE_HOME` or dev copy; a global `noyce` entry there still starts
-            // with this process's environment (`NOYCE_HOME`, the chat ID), so it reaches this
-            // daemon. Either way the chat sees exactly one `noyce` server.
+            // Antigravity also loads its global MCP config, and renames a `session/new` server
+            // that has the name of one there (`noyce_6e89a083`, agy 1.6), so the chat would have
+            // both. The installed Noyce keeps the global `noyce` entry pointing at itself, and
+            // clears the managed entries a terminal launch wrote, since they come in
+            // `session/new` here. Both calls leave the file alone in an isolated `NOYCE_HOME` or
+            // dev copy. A global `noyce` that starts this program is the chat's server (it starts
+            // with this process's environment: `NOYCE_HOME`, the chat ID) and none is passed;
+            // one that starts another Noyce is refused in this chat, whose own comes under
+            // another name. Jake's always comes under his.
             if own.is_none() {
                 crate::agent_tools::sync_antigravity(session_id, repo);
                 if managed.is_some() && !only {
                     crate::agent_tools::sync_antigravity_managed(repo, &serde_json::Map::new());
                 }
             }
+            let passed = crate::agent_tools::AgyTools::Launch {
+                name: server_name,
+                refuse_listed: false,
+            };
+            how = tools.as_ref().map(|server| {
+                if own.is_some() || talks {
+                    passed
+                } else {
+                    crate::agent_tools::antigravity_tools_for(repo, server)
+                }
+            });
             let mut acp = Vec::new();
-            if let Some(mut entry) = tools
-                .as_ref()
-                .map(crate::agent_tools::ToolServer::acp_entry)
+            if let (Some(server), Some(crate::agent_tools::AgyTools::Launch { name, .. })) =
+                (&tools, how)
             {
-                entry["name"] = json!(server_name);
+                let mut entry = server.acp_entry();
+                entry["name"] = json!(name);
                 acp.push(entry);
             }
             acp.extend(plan.acp.iter().cloned());
@@ -373,10 +388,12 @@ pub async fn run_protocol_host(
         }
     };
     if managed.is_some() {
-        crate::mcp_servers::write_record(
-            session_id,
-            &crate::mcp_servers::record_for(agent, &plan, tools.is_some()),
-        );
+        let mut record = crate::mcp_servers::record_for(agent, &plan, tools.is_some());
+        record.noyce_name = how
+            .map(crate::agent_tools::AgyTools::name)
+            .filter(|name| *name != noyce_core::integration::MCP_KEY)
+            .map(str::to_owned);
+        crate::mcp_servers::write_record(session_id, &record);
     }
     // Both take these before the subcommand (checked live with codex and agy).
     if talks {
@@ -497,8 +514,9 @@ pub async fn run_protocol_host(
         daemon,
         tools_note: crate::agent_tools::first_prompt_note(
             agent,
-            tools.is_some().then_some(server_name),
+            how.map(crate::agent_tools::AgyTools::name),
         ),
+        refuse_listed: how.is_some_and(crate::agent_tools::AgyTools::refuses_listed),
         skip_all_permissions: !is_own
             && matches!(
                 std::env::var(crate::PROJECT_TRUST_ENV).ok().as_deref(),
@@ -617,7 +635,10 @@ struct Context {
     skip_all_permissions: bool,
     /// The agent speaks as Jake ([`crate::TALK`]): Noyce's own tools are his, nothing else is.
     talks: bool,
-    /// Something Jake asked for was refused in this turn.
+    /// The agent's own MCP config has the `noyce` of another Noyce, and this chat's tools came
+    /// under another name ([`crate::agent_tools::AgyTools`]): calls of that one are refused.
+    refuse_listed: bool,
+    /// Something Jake asked for, or a call of another Noyce's server, was refused in this turn.
     refused: AtomicBool,
     /// The agent's own id of a saved conversation to continue instead of starting a new one.
     resume: Option<String>,
@@ -1193,7 +1214,7 @@ where
         }
         if !turn.busy && ctx.refused.swap(false, Ordering::Relaxed) && nudges < MOST_NUDGES {
             nudges += 1;
-            queued.push_front(GO_ON.to_owned());
+            queued.push_front(if ctx.talks { GO_ON } else { USE_OWN }.to_owned());
         }
         busy_flag.store(turn.busy, Ordering::Relaxed);
         while !turn.busy {
@@ -1676,6 +1697,20 @@ async fn answer_server_request<W: AsyncWrite + Unpin>(
         && let Some(request) =
             acp_approvals::parse_permission_request(&with_known_tool(message, tools))
     {
+        if ctx.refuse_listed && request.listed_noyce {
+            term.emit(&format!(
+                "\r\n[DENY] another Noyce's tools, not this chat's: {}\r\n",
+                request.summary
+            ));
+            // Antigravity ends the turn at a refusal: it is told where the tools are.
+            ctx.refused.store(true, Ordering::Relaxed);
+            wire.send(&acp_approvals::build_permission_response(
+                &request,
+                AcpApprovalOutcome::Deny,
+            ))
+            .await?;
+            return Ok(false);
+        }
         let free = request.is_free(ctx.talks);
         if ctx.skip_all_permissions || free {
             let why = if free {
@@ -2105,6 +2140,7 @@ mod tests {
             tools_note: None,
             skip_all_permissions: false,
             talks: false,
+            refuse_listed: false,
             refused: AtomicBool::new(false),
             resume: None,
         }
@@ -2790,6 +2826,49 @@ mod tests {
         assert!(!answer(false, "call_mcp_tool", ask("noyce_other")).await);
         assert!(!answer(false, "call_mcp_tool", ask("other")).await);
         assert!(!answer(false, "run_command", ask("noyce")).await);
+    }
+
+    /// Antigravity's own settings start another Noyce as `noyce` (the installed one, under a
+    /// development build), and the chat's tools came as `noyce-launch`: only those answer.
+    #[tokio::test]
+    async fn a_chat_with_its_own_tools_refuses_another_noyces() {
+        let answer = async |refuse: bool, skip_all: bool, server: &str, tool: &str| {
+            let mut ctx = context(Kind::Acp, Arc::new(|| None));
+            ctx.refuse_listed = refuse;
+            ctx.skip_all_permissions = skip_all;
+            let args = json!({"ServerName": server, "ToolName": tool});
+            let request = json!({
+                "jsonrpc": "2.0", "id": 5, "method": "session/request_permission",
+                "params": {
+                    "toolCall": {"kind": "execute", "title": "MCP Tool", "name": "call_mcp_tool",
+                        "args": args.clone(), "rawInput": args},
+                    "options": [
+                        {"optionId": "allow", "kind": "allow_once"},
+                        {"optionId": "deny", "kind": "reject_once"}
+                    ]
+                }
+            });
+            let chosen =
+                answer_alone(&ctx, &request).await["result"]["outcome"]["optionId"].clone();
+            // Antigravity ends the turn at a refusal, so the agent is then told where to call.
+            assert_eq!(ctx.refused.load(Ordering::Relaxed), chosen == "deny");
+            chosen
+        };
+        // Also its question card, and in a project where nothing asks.
+        assert_eq!(answer(true, false, "noyce", "ask_question").await, "deny");
+        assert_eq!(answer(true, true, "noyce", "noyce_desktop").await, "deny");
+        assert_eq!(
+            answer(true, false, "noyce-launch", "ask_question").await,
+            "allow"
+        );
+        assert_eq!(
+            answer(true, true, "noyce-launch", "noyce_desktop").await,
+            "allow"
+        );
+        assert_eq!(answer(true, true, "other", "x").await, "allow");
+        // A chat whose tools are the listed ones keeps them.
+        assert_eq!(answer(false, false, "noyce", "ask_question").await, "allow");
+        assert!(USE_OWN.contains(crate::agent_tools::LAUNCH_KEY));
     }
 
     /// Antigravity takes no message during a turn, so nobody holds the other end of `steers`. The

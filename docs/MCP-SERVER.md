@@ -11,6 +11,15 @@ Noyce tools). For Claude Code sessions started outside Noyce, `noyce integrate c
 adds it to Claude Code's user config (`~/.claude.json`, or `.claude.json` in
 `CLAUDE_CONFIG_DIR`) and says whether it was added or already there.
 
+Antigravity: in a terminal Noyce passes a folder in its own data folder with `--add-dir`; the
+folder holds `.agents/mcp_config.json` with this Noyce's server. In protocol mode the server goes
+in `session/new`. Nothing in `~/.gemini` is written for it. When Antigravity's own MCP config
+already starts the same Noyce as `noyce`, nothing is added. When it starts another Noyce (an
+installed one beside a development build, or a Noyce with its own `NOYCE_HOME`), this launch's
+server is named `noyce-launch` and the other one is refused for that launch: by a
+`permissions.deny` rule in `--settings` in a terminal, by Noyce itself in protocol mode.
+Antigravity still lists both.
+
 This is Noyce's own tool server for agents. Servers you add yourself (Settings > MCP servers) are separate; Noyce adds those to each agent it starts, for that chat only.
 
 In a chat Noyce started, `session_id` can be left out: the tools use that chat. Otherwise pass a

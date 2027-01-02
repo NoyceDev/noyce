@@ -3,12 +3,15 @@
 //! per-launch option exists: Claude Code reads a config file Noyce keeps in its data folder
 //! (`--mcp-config`, without `--strict-mcp-config`, so the person's own servers still load),
 //! Codex takes `-c` overrides, and Antigravity in protocol mode (`agy acp`) takes `mcpServers`
-//! in `session/new`. Antigravity in a terminal has no per-launch option, so a single `noyce`
-//! entry is kept in its MCP config (the file `agy mcp add` writes) only by the user's installed
-//! Noyce (never by an isolated `NOYCE_HOME` or dev copy); the chat comes from
-//! `NOYCE_HOST_SESSION_ID` in the agent's environment, which Antigravity passes to the servers it
-//! starts. Attaching fails open: when the program path or a config file is unavailable the agent
-//! starts without the tools.
+//! in `session/new`. Antigravity in a terminal reads the MCP list of every folder of its
+//! workspace (`<folder>/.agents/mcp_config.json`), so it gets a folder in Noyce's data folder
+//! with `--add-dir` ([`antigravity_args`]). The user's installed Noyce (never an isolated
+//! `NOYCE_HOME` or dev copy) also keeps a single `noyce` entry in Antigravity's own MCP config
+//! (the file `agy mcp add` writes); a launch whose program that entry already starts adds
+//! nothing, and one it does not start gets its own under another name ([`AgyTools`]). The chat
+//! comes from `NOYCE_HOST_SESSION_ID` in the agent's environment, which Antigravity passes to
+//! the servers it starts. Attaching fails open: when the program path or a config file is
+//! unavailable the agent starts without the tools.
 
 use noyce_core::agent_cli::CliScan;
 use noyce_core::integration::MCP_KEY;
@@ -476,6 +479,23 @@ impl ToolServer {
             "env": env,
         })
     }
+
+    /// The MCP list Antigravity reads from a folder of its workspace
+    /// (`<folder>/.agents/mcp_config.json`), with this server as `name`.
+    #[must_use]
+    pub fn agy_config(&self, name: &str) -> Value {
+        let env: serde_json::Map<String, Value> = self
+            .env()
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), json!(value)))
+            .collect();
+        json!({"mcpServers": {name: {
+            "command": self.command,
+            "args": ["mcp-server"],
+            "env": env,
+            "timeoutSeconds": TOOL_TIMEOUT_SECS,
+        }}})
+    }
 }
 
 /// The server for one launch, or `None` when `exe` (the running engine) is unknown or, for a
@@ -530,8 +550,8 @@ pub(crate) fn config_path(home: &Path, session_id: &str) -> std::path::PathBuf {
     home.join("agent-tools").join(format!("{session_id}.json"))
 }
 
-/// Removes config files in `dir` last written before `cutoff` (sessions that ended without
-/// their record being removed). Best effort.
+/// Removes config files and launch folders ([`agy_folder`]) in `dir` last written before
+/// `cutoff` (sessions that ended without their record being removed). Best effort.
 fn prune(dir: &Path, cutoff: std::time::SystemTime) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -541,8 +561,11 @@ fn prune(dir: &Path, cutoff: std::time::SystemTime) {
             .metadata()
             .and_then(|meta| meta.modified())
             .is_ok_and(|modified| modified < cutoff);
-        if stale && entry.path().extension().is_some_and(|ext| ext == "json") {
-            let _ = std::fs::remove_file(entry.path());
+        let path = entry.path();
+        if stale && path.extension().is_some_and(|ext| ext == "json") {
+            let _ = std::fs::remove_file(path);
+        } else if stale && path.is_dir() {
+            let _ = std::fs::remove_dir_all(path);
         }
     }
 }
@@ -885,6 +908,176 @@ pub fn remove_antigravity_entry(home: &Path) {
     );
 }
 
+/// What Antigravity calls Noyce's tools in a launch whose own MCP config has a `noyce` that is
+/// not this program: another Noyce (the installed one beside a development build), or a server
+/// the person gave that name. Of two servers of one name it starts the one in its own config
+/// and never the other (agy 1.6.7), and in protocol mode it renames the second.
+pub const LAUNCH_KEY: &str = "noyce-launch";
+
+/// How one launch of Antigravity gets the tools of the Noyce that starts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgyTools {
+    /// Its own MCP config already starts this program as `noyce`: nothing is added, so the
+    /// tools are not there twice.
+    Listed,
+    /// Passed with the launch.
+    Launch {
+        /// The name the server gets.
+        name: &'static str,
+        /// Its own MCP config has the `noyce` of another Noyce, which is refused for this
+        /// launch, so only the tools of this one answer.
+        refuse_listed: bool,
+    },
+}
+
+impl AgyTools {
+    /// The name the agent knows the tools by.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Listed => MCP_KEY,
+            Self::Launch { name, .. } => name,
+        }
+    }
+
+    /// Whether the `noyce` of the agent's own MCP config is refused for this launch.
+    #[must_use]
+    pub const fn refuses_listed(self) -> bool {
+        matches!(
+            self,
+            Self::Launch {
+                refuse_listed: true,
+                ..
+            }
+        )
+    }
+}
+
+/// [`AgyTools`] for a server that runs `command`, beside the text of Antigravity's own MCP
+/// config (`None` when there is none, or it cannot be read).
+#[must_use]
+pub fn antigravity_tools(config: Option<&str>, command: &str) -> AgyTools {
+    let listed = config
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .and_then(|root| root.get("mcpServers")?.get(MCP_KEY).cloned());
+    match listed {
+        None => AgyTools::Launch {
+            name: MCP_KEY,
+            refuse_listed: false,
+        },
+        Some(entry) if is_own_entry(&entry) && entry["command"] == command => AgyTools::Listed,
+        Some(entry) => AgyTools::Launch {
+            name: LAUNCH_KEY,
+            refuse_listed: is_own_entry(&entry),
+        },
+    }
+}
+
+/// [`antigravity_tools`] for `server` in a launch in `repo`.
+pub(crate) fn antigravity_tools_for(repo: &Path, server: &ToolServer) -> AgyTools {
+    let config = antigravity_config_for(repo).and_then(|path| std::fs::read_to_string(path).ok());
+    antigravity_tools(config.as_deref(), &server.command)
+}
+
+/// The folder a terminal launch of Antigravity for `session_id` gets with `--add-dir`, under
+/// Noyce's data folder `home`. All it holds is the MCP list of that launch.
+pub(crate) fn agy_folder(home: &Path, session_id: &str) -> PathBuf {
+    home.join("agent-tools").join(session_id)
+}
+
+/// Writes the MCP list of one Antigravity launch into its [`agy_folder`] and returns the folder
+/// as the agent sees it (the `/mnt/<drive>` form for a WSL agent).
+fn write_agy_config(session_id: &str, repo: &Path, config: &Value) -> Option<String> {
+    let folder = agy_folder(&noyce_platform::noyce_home(), session_id);
+    if let (Some(dir), Some(cutoff)) = (
+        folder.parent(),
+        std::time::SystemTime::now().checked_sub(KEEP_CONFIG),
+    ) {
+        prune(dir, cutoff);
+    }
+    let list = folder.join(".agents");
+    let written = std::fs::create_dir_all(&list).is_ok()
+        && noyce_platform::write_private_file(
+            &list.join("mcp_config.json"),
+            config.to_string().as_bytes(),
+        )
+        .is_ok();
+    if !written {
+        tracing::warn!("Noyce tools not attached: the agent tools config could not be written");
+        return None;
+    }
+    if crate::wsl::target(repo).is_some() {
+        noyce_platform::wsl::windows_to_wsl_path(&folder.to_string_lossy())
+    } else {
+        Some(folder.to_string_lossy().into_owned())
+    }
+}
+
+/// Adds `server` to the arguments of one terminal launch of Antigravity, as `how` says, and
+/// returns whether the launch has Noyce's tools. `write` saves the MCP list and returns its
+/// folder, which the launch gets with `--add-dir`: Antigravity reads the list of every folder
+/// of its workspace, and nothing of its own settings is written. When the list cannot be saved
+/// the arguments stay as they are (fail open).
+pub fn antigravity_args(
+    arguments: &mut Vec<String>,
+    server: &ToolServer,
+    how: AgyTools,
+    write: impl FnOnce(&Value) -> Option<String>,
+) -> bool {
+    let AgyTools::Launch {
+        name,
+        refuse_listed,
+    } = how
+    else {
+        return true;
+    };
+    let Some(folder) = write(&server.agy_config(name)) else {
+        return false;
+    };
+    arguments.extend(["--add-dir".to_owned(), folder]);
+    if refuse_listed {
+        refuse_listed_noyce(arguments, name);
+    }
+    true
+}
+
+/// Refuses the `noyce` of Antigravity's own MCP config for one launch, and gives what the launch
+/// allowed it to `name` instead. agy reads one `--settings` only, the last (checked with 1.6.7),
+/// so the rule joins the settings the launch already has. A settings file is not Noyce's to
+/// change: the launch then keeps both servers.
+fn refuse_listed_noyce(arguments: &mut Vec<String>, name: &str) {
+    let listed = format!("mcp({MCP_KEY}/*)");
+    let at = arguments.iter().position(|arg| arg == "--settings");
+    let at = at.map(|at| at + 1);
+    let mut settings = match at {
+        None => json!({}),
+        Some(at) => match arguments
+            .get(at)
+            .map(|it| serde_json::from_str::<Value>(it))
+        {
+            Some(Ok(settings)) if settings.is_object() => settings,
+            _ => return,
+        },
+    };
+    if !settings["permissions"].is_object() {
+        settings["permissions"] = json!({});
+    }
+    let rules = &mut settings["permissions"];
+    if let Some(allow) = rules.get_mut("allow").and_then(Value::as_array_mut) {
+        for rule in allow.iter_mut().filter(|rule| **rule == listed.as_str()) {
+            *rule = json!(format!("mcp({name}/*)"));
+        }
+    }
+    match rules.get_mut("deny").and_then(Value::as_array_mut) {
+        Some(deny) => deny.push(json!(listed)),
+        None => rules["deny"] = json!([listed]),
+    }
+    match at.and_then(|at| arguments.get_mut(at)) {
+        Some(given) => *given = settings.to_string(),
+        None => arguments.extend(["--settings".to_owned(), settings.to_string()]),
+    }
+}
+
 /// Set for an agent that works for Jake: it gets Noyce's tools and no others. The person's own MCP
 /// servers and the apps their agent account is connected to act without Noyce's yes.
 pub const ONLY_NOYCE_TOOLS_ENV: &str = "NOYCE_ONLY_NOYCE_TOOLS";
@@ -965,7 +1158,8 @@ fn codex_tool_trust(arguments: &[String]) -> Vec<String> {
 
 /// Appends [`launch_args_with`] for a terminal launch of `agent` in `repo` (Noyce's tools and
 /// the managed MCP servers in scope); for Antigravity, brings its MCP config in step with the
-/// setting instead. The chat's record of what it got is written when the server list is known.
+/// setting and appends [`antigravity_args`] for what that config does not already start. The
+/// chat's record of what it got is written when the server list is known.
 pub(crate) fn attach(
     mut launch: crate::LaunchCommand,
     session_id: &str,
@@ -983,15 +1177,30 @@ pub(crate) fn attach(
     };
     if matches!(agent, "agy" | "antigravity") {
         sync_antigravity(session_id, repo);
+        // After the sync, so an entry the installed Noyce just wrote counts as listed.
+        let server = current_server(session_id, repo);
+        let how = server
+            .as_ref()
+            .map(|server| antigravity_tools_for(repo, server));
+        let tools = match (&server, how) {
+            (Some(server), Some(how)) => {
+                antigravity_args(&mut launch.arguments, server, how, |config| {
+                    write_agy_config(session_id, repo, config)
+                })
+            }
+            _ => false,
+        };
         if let Some(plan) = &managed {
             // It cannot leave servers out, so for Jake its list stays as it is.
             if !only {
                 sync_antigravity_managed(repo, &plan.agy_file);
             }
-            crate::mcp_servers::write_record(
-                session_id,
-                &crate::mcp_servers::record_for(agent, plan, enabled()),
-            );
+            let mut record = crate::mcp_servers::record_for(agent, plan, tools);
+            record.noyce_name = how
+                .map(AgyTools::name)
+                .filter(|name| *name != MCP_KEY)
+                .map(str::to_owned);
+            crate::mcp_servers::write_record(session_id, &record);
         }
         return launch;
     }
@@ -1656,6 +1865,16 @@ mod tests {
         prune(old.parent().expect("dir"), now - KEEP_CONFIG);
         assert!(!old.exists());
         assert!(fresh.exists());
+        // The folder of an Antigravity launch goes the same way.
+        let folder = agy_folder(home.path(), "agy-host");
+        std::fs::create_dir_all(folder.join(".agents")).expect("folder");
+        prune(old.parent().expect("dir"), now - KEEP_CONFIG);
+        assert!(folder.exists());
+        prune(
+            old.parent().expect("dir"),
+            now + std::time::Duration::from_secs(60),
+        );
+        assert!(!folder.exists());
     }
 
     #[test]
@@ -1747,6 +1966,137 @@ mod tests {
         for agent in ["agy", "antigravity", "opencode", "generic-cli:x"] {
             assert!(launch_args(true, agent, Some(&s), false, |_| Some("x".into())).is_empty());
         }
+    }
+
+    /// Antigravity's own MCP config with one `noyce` entry.
+    fn agy_list(entry: &Value) -> String {
+        json!({"mcpServers": {"mine": {"command": "node"}, "noyce": entry}}).to_string()
+    }
+
+    #[test]
+    fn antigravity_gets_its_tools_with_the_launch_in_a_folder_of_noyces() {
+        let s = server(false);
+        // No `noyce` in its own config, or one that cannot be read: the launch brings it.
+        let lists = [
+            None,
+            Some("{}"),
+            Some("not json"),
+            Some(r#"{"mcpServers":[]}"#),
+        ];
+        for list in lists {
+            let how = antigravity_tools(list, &s.command);
+            assert_eq!(how.name(), "noyce", "{list:?}");
+            assert!(!how.refuses_listed());
+            let mut args = vec!["--model".to_owned(), "m".to_owned()];
+            let mut seen = None;
+            assert!(antigravity_args(&mut args, &s, how, |config| {
+                seen = Some(config.clone());
+                Some("/data/agent-tools/host-1".into())
+            }));
+            // The folder is the only thing said to the agent: no settings, none of its files.
+            assert_eq!(args[2..], ["--add-dir", "/data/agent-tools/host-1"]);
+            let entry = seen.expect("config")["mcpServers"]["noyce"].clone();
+            assert_eq!(entry["command"], s.command);
+            assert_eq!(entry["args"], json!(["mcp-server"]));
+            assert_eq!(entry["env"], json!({SESSION_ENV: "host-1"}));
+            assert_eq!(entry["timeoutSeconds"], 400, "long enough for a yes");
+        }
+        // The list could not be saved: the agent starts as it would without Noyce.
+        let mut args = vec!["--model".to_owned()];
+        let how = antigravity_tools(None, &s.command);
+        assert!(!antigravity_args(&mut args, &s, how, |_| None));
+        assert_eq!(args, ["--model"]);
+        // It lives in Noyce's data folder, beside the Claude config of a launch.
+        let folder = agy_folder(Path::new("/data"), "host-1");
+        assert_eq!(folder, Path::new("/data/agent-tools/host-1"));
+        assert_ne!(folder, config_path(Path::new("/data"), "host-1"));
+    }
+
+    #[test]
+    fn antigravity_tools_are_not_there_twice_and_this_noyces_win() {
+        let s = server(false);
+        // Its own config already starts this program: nothing is added or written.
+        let same = agy_list(&json!({"command": s.command, "args": ["mcp-server"]}));
+        let how = antigravity_tools(Some(&same), &s.command);
+        assert_eq!(how, AgyTools::Listed);
+        assert_eq!(how.name(), "noyce");
+        let mut args = vec!["--model".to_owned()];
+        let mut wrote = false;
+        assert!(antigravity_args(&mut args, &s, how, |_| {
+            wrote = true;
+            None
+        }));
+        assert!(!wrote);
+        assert_eq!(args, ["--model"]);
+
+        // It starts another Noyce (the installed one, and this is a development build): this
+        // launch's comes under a name of its own and the other is refused for the launch.
+        let other = agy_list(&json!({"command": HOOK, "args": ["mcp-server"], "disabled": true}));
+        let how = antigravity_tools(Some(&other), &s.command);
+        assert_eq!(how.name(), LAUNCH_KEY);
+        assert!(how.refuses_listed());
+        let mut args = Vec::new();
+        let mut seen = None;
+        assert!(antigravity_args(&mut args, &s, how, |config| {
+            seen = Some(config.clone());
+            Some("dir".into())
+        }));
+        assert_eq!(
+            args,
+            [
+                "--add-dir",
+                "dir",
+                "--settings",
+                r#"{"permissions":{"deny":["mcp(noyce/*)"]}}"#
+            ]
+        );
+        let servers = seen.expect("config")["mcpServers"].clone();
+        assert_eq!(servers[LAUNCH_KEY]["command"], s.command);
+        assert!(servers.get("noyce").is_none(), "one server, not two");
+
+        // A `noyce` the person made for something else is theirs: it is not refused.
+        let theirs = agy_list(&json!({"command": "node", "args": ["mine.js"]}));
+        let how = antigravity_tools(Some(&theirs), &s.command);
+        assert_eq!(how.name(), LAUNCH_KEY);
+        assert!(!how.refuses_listed());
+        let mut args = Vec::new();
+        assert!(antigravity_args(&mut args, &s, how, |_| Some("dir".into())));
+        assert_eq!(args, ["--add-dir", "dir"]);
+    }
+
+    #[test]
+    fn refusing_another_noyce_joins_the_settings_the_launch_already_has() {
+        let s = server(false);
+        let how = AgyTools::Launch {
+            name: LAUNCH_KEY,
+            refuse_listed: true,
+        };
+        let settings_of = |given: Vec<String>| {
+            let mut args = given;
+            assert!(antigravity_args(&mut args, &s, how, |_| Some("dir".into())));
+            let named: Vec<_> = args.iter().filter(|arg| *arg == "--settings").collect();
+            assert_eq!(named.len(), 1, "agy reads one only: {args:?}");
+            let at = args.iter().position(|arg| arg == "--settings").expect("it");
+            serde_json::from_str::<Value>(&args[at + 1]).expect("json")
+        };
+        // Jake may use Noyce's tools without a question: that goes to this launch's.
+        let talk = settings_of(crate::talk_args("agy"));
+        assert_eq!(
+            talk["permissions"]["deny"],
+            json!(["command(*)", "write_file(*)", "mcp(noyce/*)"])
+        );
+        assert_eq!(talk["permissions"]["allow"], json!(["mcp(noyce-launch/*)"]));
+        // Another setting of the launch stays.
+        let sandboxed = settings_of(crate::unattended_args("agy", "commands"));
+        assert_eq!(sandboxed["toolPermission"], "proceed-in-sandbox");
+        assert_eq!(sandboxed["permissions"]["deny"], json!(["mcp(noyce/*)"]));
+        // A settings file is not Noyce's to change.
+        let mut args = vec!["--settings".to_owned(), r"C:\mine\agy.json".to_owned()];
+        assert!(antigravity_args(&mut args, &s, how, |_| Some("dir".into())));
+        assert_eq!(
+            args,
+            ["--settings", r"C:\mine\agy.json", "--add-dir", "dir"]
+        );
     }
 
     #[test]

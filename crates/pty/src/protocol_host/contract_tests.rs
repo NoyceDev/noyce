@@ -83,6 +83,7 @@ fn context(agent: Agent, resume: Option<&str>, port: u16) -> Context {
         tools_note: None,
         skip_all_permissions: false,
         talks: false,
+        refuse_listed: false,
         refused: AtomicBool::new(false),
         resume: resume.map(str::to_owned),
     }

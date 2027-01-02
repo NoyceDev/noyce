@@ -880,6 +880,7 @@ fn remove_launch_config(sessions: &Path, id: &str) {
         .and_then(Path::parent)
     {
         let _ = fs::remove_file(agent_tools::config_path(home, id));
+        let _ = fs::remove_dir_all(agent_tools::agy_folder(home, id));
         let _ = fs::remove_file(agent_tools::hook_settings_path(home, id));
         let _ = fs::remove_file(mcp_servers::record_path(home, id));
     }
@@ -7819,8 +7820,12 @@ mod attachment_access_tests {
         for file in [&record, &config, &other] {
             fs::write(file, "{}").unwrap();
         }
+        // The folder an Antigravity launch got its tools from.
+        let folder = agent_tools::agy_folder(home.path(), "host-c");
+        fs::create_dir_all(folder.join(".agents")).unwrap();
+        fs::write(folder.join(".agents").join("mcp_config.json"), "{}").unwrap();
         remove_session_files(&record);
-        assert!(!record.exists() && !config.exists());
+        assert!(!record.exists() && !config.exists() && !folder.exists());
         assert!(other.exists());
     }
 

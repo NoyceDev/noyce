@@ -44,6 +44,8 @@ pub struct AcpPermissionRequest {
     pub noyce_tool: bool,
     /// The call is Noyce's question card: all it does is ask the person.
     pub asks_person: bool,
+    /// The call goes to the server the agent's own MCP config calls `noyce`.
+    pub listed_noyce: bool,
 }
 
 impl AcpPermissionRequest {
@@ -59,10 +61,11 @@ impl AcpPermissionRequest {
 /// settings have a server of that name too (`noyce_6e89a083`).
 fn is_noyce(name: &str) -> bool {
     let key = noyce_core::integration::MCP_KEY;
-    name.strip_prefix(key).is_some_and(|rest| {
-        let added = rest.strip_prefix('_').unwrap_or_default();
-        rest.is_empty() || added.len() == 8 && added.bytes().all(|it| it.is_ascii_hexdigit())
-    })
+    name == crate::agent_tools::LAUNCH_KEY
+        || name.strip_prefix(key).is_some_and(|rest| {
+            let added = rest.strip_prefix('_').unwrap_or_default();
+            rest.is_empty() || added.len() == 8 && added.bytes().all(|it| it.is_ascii_hexdigit())
+        })
 }
 
 /// Extracts an ADR 0032 approval request from an ACP JSON-RPC `session/request_permission` message.
@@ -144,6 +147,11 @@ pub fn parse_permission_request(msg: &Value) -> Option<AcpPermissionRequest> {
                     .and_then(Value::as_str),
                 Some(crate::agent_tools::JAKE_KEY | noyce_core::integration::MCP_KEY)
             ),
+        listed_noyce: tool_call.get("name").and_then(Value::as_str) == Some("call_mcp_tool")
+            && tool_call
+                .pointer("/rawInput/ServerName")
+                .and_then(Value::as_str)
+                == Some(noyce_core::integration::MCP_KEY),
     })
 }
 
