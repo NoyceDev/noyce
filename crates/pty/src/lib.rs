@@ -478,7 +478,8 @@ pub(crate) fn talk_args(agent: &str) -> Vec<String> {
 /// - `edits`: Claude Code accepts file edits in its folder (`acceptEdits`) and still asks
 ///   before commands; Codex works in its `workspace-write` sandbox and asks only to go past
 ///   it (`on-request`; it has no edits-only mode, so sandboxed commands run without asking);
-///   Antigravity accepts edits (`--mode accept-edits`).
+///   Antigravity accepts edits (`--mode accept-edits`). Claude Code and Antigravity also use
+///   Noyce's own tools without their own question (`mcp__noyce__*`, `mcp(noyce/*)`).
 /// - `full`: as `edits`, and Claude Code may run any command (`Bash`), Codex's sandboxed
 ///   commands may use the network, and Antigravity runs commands in its terminal sandbox
 ///   without asking and asks before any that need to leave it (`AGY_SANDBOXED_COMMANDS`).
@@ -541,9 +542,22 @@ pub fn project_trust_args(agent: &str, level: &str) -> Vec<String> {
             "-c",
             "sandbox_workspace_write.network_access=true",
         ],
-        ("agy" | "antigravity", _) => {
-            return unattended_args(agent, if full { "commands" } else { "edits" });
-        }
+        // As Claude Code gets `mcp__noyce__*`: Noyce's own tools run without Antigravity's
+        // question, because what they do to others waits for the person in Noyce. Only the
+        // last `--settings` counts, so the sandbox setting and this rule go in one value.
+        ("agy" | "antigravity", false) => &[
+            "--mode",
+            "accept-edits",
+            "--settings",
+            r#"{"permissions":{"allow":["mcp(noyce/*)"]}}"#,
+        ],
+        ("agy" | "antigravity", true) => &[
+            "--mode",
+            "accept-edits",
+            "--sandbox",
+            "--settings",
+            r#"{"toolPermission":"proceed-in-sandbox","permissions":{"allow":["mcp(noyce/*)"]}}"#,
+        ],
         _ => &[],
     };
     args.iter().map(|arg| (*arg).to_owned()).collect()
@@ -6858,7 +6872,16 @@ mod tests {
                 assert!(!args.iter().any(|arg| arg == "danger-full-access"));
             }
         }
-        assert_eq!(edits("antigravity"), ["--mode", "accept-edits"]);
+        // Noyce's own tools are allowed, as for Claude Code, and nothing else is.
+        assert_eq!(
+            edits("antigravity"),
+            [
+                "--mode",
+                "accept-edits",
+                "--settings",
+                r#"{"permissions":{"allow":["mcp(noyce/*)"]}}"#
+            ]
+        );
         assert_eq!(
             full("agy"),
             [
@@ -6866,9 +6889,11 @@ mod tests {
                 "accept-edits",
                 "--sandbox",
                 "--settings",
-                r#"{"toolPermission":"proceed-in-sandbox"}"#
+                r#"{"toolPermission":"proceed-in-sandbox","permissions":{"allow":["mcp(noyce/*)"]}}"#
             ]
         );
+        // A run nobody watches keeps Antigravity's own question before a Noyce tool.
+        assert_eq!(unattended_args("agy", "edits"), ["--mode", "accept-edits"]);
         assert_eq!(full("antigravity"), full("agy"));
         for agent in ["opencode", "generic-cli:aider", "terminal"] {
             assert!(edits(agent).is_empty() && full(agent).is_empty(), "{agent}");
