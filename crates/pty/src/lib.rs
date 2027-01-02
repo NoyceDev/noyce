@@ -3898,6 +3898,8 @@ async fn start_host(
     // Asked while the rest is prepared.
     let tells_reply = matches!(agent, "claude" | "claude-code")
         .then(|| tokio::spawn(agent_tools::tells_reply(repo.to_owned(), found.clone())));
+    let calls_directly = (agent == "codex")
+        .then(|| tokio::spawn(agent_tools::calls_directly(repo.to_owned(), found.clone())));
     let workspace = repo.to_owned();
     let ports = tokio::task::spawn_blocking(move || worktree_ports::environment(&workspace))
         .await
@@ -3969,6 +3971,11 @@ async fn start_host(
     {
         cmd.env(agent_tools::TELLS_REPLY_ENV, "1");
     }
+    if let Some(asked) = calls_directly
+        && asked.await.unwrap_or(false)
+    {
+        cmd.env(agent_tools::CALLS_DIRECTLY_ENV, "1");
+    }
     // The host's startup error goes to a file beside the session, so a host that exits says why
     // (for example the agent could not be started) instead of the launch waiting out its deadline.
     let sessions = sessions_dir();
@@ -4001,6 +4008,7 @@ fn host_command(exe: &Path, args: &[String], env: &[&(String, String)]) -> std::
         .env_remove(UNATTENDED_ENV)
         .env_remove(PROJECT_TRUST_ENV)
         .env_remove(agent_tools::TELLS_REPLY_ENV)
+        .env_remove(agent_tools::CALLS_DIRECTLY_ENV)
         .envs(env.iter().map(|pair| (&pair.0, &pair.1)));
     cmd
 }

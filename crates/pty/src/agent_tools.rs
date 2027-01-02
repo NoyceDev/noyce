@@ -38,6 +38,13 @@ fn enabled() -> bool {
     SETTING.load(Ordering::Relaxed) == ON
 }
 
+static DESKTOP: AtomicU8 = AtomicU8::new(UNKNOWN);
+
+/// Records the "Computer use" setting for launches from this process, like [`set_enabled`].
+pub fn set_desktop(on: bool) {
+    DESKTOP.store(if on { ON } else { OFF }, Ordering::Relaxed);
+}
+
 static SUGGESTIONS: AtomicU8 = AtomicU8::new(UNKNOWN);
 
 /// Records the "Suggested messages" setting for launches from this process, like [`set_enabled`]:
@@ -169,6 +176,12 @@ pub const TOOL_NAMES: &[&str] = &[
     "noyce_slack",
     "noyce_discord",
 ];
+
+/// The tool that uses other apps on this computer.
+const DESKTOP_TOOL: &str = "noyce_desktop";
+
+/// What Codex calls the server that offers only [`DESKTOP_TOOL`].
+const DESKTOP_KEY: &str = "noyce_desktop";
 
 /// Seconds an agent waits for one Noyce tool call. The defaults of Codex and OpenCode (60) and
 /// Antigravity (180) are shorter than a call waits for the person to approve it (five minutes),
@@ -462,6 +475,31 @@ impl ToolServer {
             "-c".into(),
             format!("mcp_servers.{MCP_KEY}.tool_timeout_sec={TOOL_TIMEOUT_SECS}"),
         ]
+    }
+
+    /// The desktop tool under a server of its own ([`DESKTOP_KEY`]), which Codex calls directly
+    /// and not from its code tool: what code prints is text, so a picture taken from there never
+    /// reaches the model. Only this tool, because each one offered so is in every request.
+    /// `launch` is what Codex gets besides, for whether Noyce's tools are called without asking.
+    fn codex_desktop_args(&self, launch: &[String]) -> Vec<String> {
+        let own = format!("mcp_servers.{MCP_KEY}.");
+        let desktop = format!("mcp_servers.{DESKTOP_KEY}.");
+        let mut args: Vec<String> = self
+            .codex_args()
+            .iter()
+            .map(|arg| arg.replacen(&own, &desktop, 1))
+            .collect();
+        let mut set = |value: String| args.extend(["-c".to_owned(), value]);
+        set(format!("{desktop}enabled_tools=[\"{DESKTOP_TOOL}\"]"));
+        set(format!("{own}disabled_tools=[\"{DESKTOP_TOOL}\"]"));
+        set(format!(
+            "features.code_mode.direct_only_tool_namespaces=[\"mcp__{DESKTOP_KEY}\"]"
+        ));
+        let free = "default_tools_approval_mode=\"approve\"";
+        if launch.contains(&format!("{own}{free}")) {
+            set(format!("{desktop}{free}"));
+        }
+        args
     }
 
     /// ACP `session/new` `mcpServers` entry for Antigravity in protocol mode.
@@ -1238,6 +1276,8 @@ pub(crate) fn attach(
         if agent == "codex" && server.is_some() {
             let trusted = codex_tool_trust(&launch.arguments);
             launch.arguments.extend(trusted);
+            let desktop = codex_desktop(server.as_ref(), &launch.arguments);
+            launch.arguments.extend(desktop);
         }
         launch.arguments.extend(args);
     }
@@ -1279,25 +1319,45 @@ pub const REPLY_TOKEN_ENV: &str = "NOYCE_REPLY_TOKEN";
 /// Path on the host that takes what the hook heard.
 pub(crate) const REPLY_HOOK_PATH: &str = "/reply-hook";
 
+/// The first Codex seen to take a server whose tools it calls directly. One that does not know the
+/// option could refuse to start, so an older one gets Noyce's tools as before.
+const CALLS_DIRECTLY: [u32; 3] = [0, 179, 0];
+
+/// Environment key of a session host whose Codex is new enough for [`CALLS_DIRECTLY`].
+pub(crate) const CALLS_DIRECTLY_ENV: &str = "NOYCE_INTERNAL_CALLS_DIRECTLY";
+
+/// Codex's options for the desktop tool as a server of its own, when computer use is on and this
+/// Codex knows them; none otherwise.
+pub(crate) fn codex_desktop(server: Option<&ToolServer>, launch: &[String]) -> Vec<String> {
+    let on =
+        DESKTOP.load(Ordering::Relaxed) == ON && std::env::var_os(CALLS_DIRECTLY_ENV).is_some();
+    server
+        .filter(|_| on)
+        .map(|server| server.codex_desktop_args(launch))
+        .unwrap_or_default()
+}
+
 /// The first Claude Code with a hook for the reply. One before it stops at its start, until the
 /// person presses Enter, to say that it does not know this hook.
 const TELLS_REPLY: [u32; 3] = [2, 1, 152];
 
-/// How long a launch waits to hear Claude Code's version.
+/// How long a launch waits to hear the agent's version.
 const VERSION_WAIT: Duration = Duration::from_secs(2);
 
-/// Whether the Claude Code that `version` (`2.1.358 (Claude Code)`) names has the hook.
-fn version_tells_reply(version: &str) -> bool {
-    let mut parts = version
+/// Whether the agent that says `version` (`2.1.358 (Claude Code)`, `codex-cli 0.179.0`) is `first`
+/// or newer.
+fn version_from(version: &str, first: [u32; 3]) -> bool {
+    let number = |word: &str| {
+        let mut parts = word.split('.').map(str::parse::<u32>);
+        match (parts.next(), parts.next(), parts.next()) {
+            (Some(Ok(major)), Some(Ok(minor)), Some(Ok(patch))) => Some([major, minor, patch]),
+            _ => None,
+        }
+    };
+    version
         .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .split('.')
-        .map(str::parse::<u32>);
-    match (parts.next(), parts.next(), parts.next()) {
-        (Some(Ok(major)), Some(Ok(minor)), Some(Ok(patch))) => [major, minor, patch] >= TELLS_REPLY,
-        _ => false,
-    }
+        .find_map(number)
+        .is_some_and(|it| it >= first)
 }
 
 /// Environment key of a session host whose Claude Code is new enough, so the host does not ask.
@@ -1312,21 +1372,40 @@ const YES_HOLDS: Duration = Duration::from_secs(24 * 60 * 60);
 /// the launch found in the WSL distro. One that does not say its version in time counts as too
 /// old: its replies then show when they are finished.
 pub(crate) async fn tells_reply(repo: PathBuf, scan: Option<Arc<CliScan>>) -> bool {
-    let command = tokio::task::spawn_blocking(move || version_command(&repo, scan.as_deref()));
+    new_enough("claude", TELLS_REPLY, repo, scan).await
+}
+
+/// Whether the Codex a launch in `repo` starts is new enough for [`CALLS_DIRECTLY`].
+pub(crate) async fn calls_directly(repo: PathBuf, scan: Option<Arc<CliScan>>) -> bool {
+    new_enough("codex", CALLS_DIRECTLY, repo, scan).await
+}
+
+async fn new_enough(
+    program: &'static str,
+    first: [u32; 3],
+    repo: PathBuf,
+    scan: Option<Arc<CliScan>>,
+) -> bool {
+    let command =
+        tokio::task::spawn_blocking(move || version_command(program, &repo, scan.as_deref()));
     match command.await {
-        Ok(Some(command)) => says_it_tells_reply(command).await,
+        Ok(Some(command)) => says_it_is(first, command).await,
         _ => false,
     }
 }
 
-fn version_command(repo: &Path, scan: Option<&CliScan>) -> Option<std::process::Command> {
+fn version_command(
+    program: &str,
+    repo: &Path,
+    scan: Option<&CliScan>,
+) -> Option<std::process::Command> {
     let Some((distro, _)) = crate::wsl::target(repo) else {
-        let mut command = noyce_platform::executables::background_agent_command("claude");
+        let mut command = noyce_platform::executables::background_agent_command(program);
         command.arg("--version");
         return Some(command);
     };
     let asked = crate::LaunchCommand {
-        executable: "claude".to_owned(),
+        executable: program.to_owned(),
         arguments: vec!["--version".to_owned()],
     };
     let asked = crate::wsl::wrap_resolved(&distro, "/", &asked, &[], scan).ok()?;
@@ -1335,7 +1414,7 @@ fn version_command(repo: &Path, scan: Option<&CliScan>) -> Option<std::process::
     Some(command)
 }
 
-async fn says_it_tells_reply(command: std::process::Command) -> bool {
+async fn says_it_is(first: [u32; 3], command: std::process::Command) -> bool {
     let program: Vec<OsString> = std::iter::once(command.get_program())
         .chain(command.get_args())
         .map(ToOwned::to_owned)
@@ -1353,7 +1432,7 @@ async fn says_it_tells_reply(command: std::process::Command) -> bool {
         .output();
     let yes = matches!(
         tokio::time::timeout(VERSION_WAIT, answer).await,
-        Ok(Ok(output)) if version_tells_reply(&String::from_utf8_lossy(&output.stdout))
+        Ok(Ok(output)) if version_from(&String::from_utf8_lossy(&output.stdout), first)
     );
     if yes && let Ok(mut known) = TELLING.lock() {
         known.retain(|(it, _)| *it != program);
@@ -2261,8 +2340,49 @@ mod tests {
             ("", false),
             ("claude: not found", false),
         ] {
-            assert_eq!(version_tells_reply(version), tells, "{version}");
+            assert_eq!(version_from(version, TELLS_REPLY), tells, "{version}");
         }
+    }
+
+    #[test]
+    fn only_a_codex_known_to_call_a_server_directly_is_told_to() {
+        for (version, knows) in [
+            ("codex-cli 0.179.0\n", true),
+            ("codex-cli 0.180.1", true),
+            ("codex-cli 1.0.0", true),
+            ("codex-cli 0.178.0", false),
+            ("codex-cli 0.179.0-alpha.1", false),
+            ("", false),
+        ] {
+            assert_eq!(version_from(version, CALLS_DIRECTLY), knows, "{version}");
+        }
+    }
+
+    #[test]
+    fn codex_gets_the_desktop_tool_once_and_under_its_own_server() {
+        let s = server(false);
+        let args = s.codex_desktop_args(&[]);
+        let values: Vec<&str> = args.iter().skip(1).step_by(2).map(String::as_str).collect();
+        assert!(args.iter().step_by(2).all(|flag| flag == "-c"));
+        assert_eq!(
+            values,
+            [
+                r#"mcp_servers.noyce_desktop.command="C:\\Program Files\\Noyce\\noyce-hook.exe""#,
+                r#"mcp_servers.noyce_desktop.args=["mcp-server"]"#,
+                r#"mcp_servers.noyce_desktop.env={NOYCE_HOST_SESSION_ID="host-1"}"#,
+                "mcp_servers.noyce_desktop.tool_timeout_sec=400",
+                r#"mcp_servers.noyce_desktop.enabled_tools=["noyce_desktop"]"#,
+                r#"mcp_servers.noyce.disabled_tools=["noyce_desktop"]"#,
+                r#"features.code_mode.direct_only_tool_namespaces=["mcp__noyce_desktop"]"#,
+            ]
+        );
+        // Called without asking only where Noyce's other tools are.
+        let trusted = codex_tool_trust(&crate::project_trust_args("codex", "edits"));
+        assert!(!trusted.is_empty());
+        assert_eq!(
+            s.codex_desktop_args(&trusted).last().map(String::as_str),
+            Some(r#"mcp_servers.noyce_desktop.default_tools_approval_mode="approve""#)
+        );
     }
 
     /// Asking takes a third of a second in WSL, so a chat start does it once a day.
@@ -2279,7 +2399,7 @@ mod tests {
             std::fs::write(&script, text).expect("script");
             let mut command = std::process::Command::new("/bin/sh");
             command.arg(&script);
-            let yes = says_it_tells_reply(command).await;
+            let yes = says_it_is(TELLS_REPLY, command).await;
             let asked = std::fs::read_to_string(&log).map_or(0, |log| log.lines().count());
             (yes, asked)
         };

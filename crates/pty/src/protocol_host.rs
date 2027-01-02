@@ -345,6 +345,8 @@ pub async fn run_protocol_host(
             );
             // "Let agents use the web": a root `-c` like the others.
             args.extend(crate::web_args(agent, false, crate::web_enabled()));
+            let desktop = crate::agent_tools::codex_desktop(tools.as_ref(), &args);
+            args.extend(desktop);
             args
         }
         Kind::Acp => {
