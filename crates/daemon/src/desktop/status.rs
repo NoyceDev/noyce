@@ -9,6 +9,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use futures_util::Stream;
 use noyce_core::desktop::Rect;
+use noyce_core::question::Question;
 use serde::Serialize;
 use tokio::sync::watch;
 
@@ -39,6 +40,45 @@ pub(crate) struct Status {
     pub(crate) pointer: bool,
     /// Goes up with every step, so the same place twice is still two steps.
     pub(crate) seq: u64,
+    /// A question of computer use that waits for the person. The desktop app shows it above
+    /// everything, because Noyce is rarely in front while an agent uses another app.
+    pub(crate) ask: Option<Ask>,
+}
+
+/// A waiting card of computer use: the same one the chat and the phone show.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct Ask {
+    /// The card's id, for `POST /api/v1/approvals/{id}/answer`.
+    pub(crate) id: String,
+    /// Who asks.
+    pub(crate) agent: String,
+    /// The questions with their choices, as on the card.
+    pub(crate) questions: Vec<Question>,
+}
+
+/// Shows a waiting card above everything until it is dropped: answered, withdrawn or timed out.
+pub(crate) struct Asking(String);
+
+impl Asking {
+    /// Shows the card `id`.
+    pub(crate) fn show(id: &str, agent: &str, questions: &[Question]) -> Self {
+        let ask = Ask {
+            id: id.to_owned(),
+            agent: agent.to_owned(),
+            questions: questions.to_vec(),
+        };
+        update(|status| status.ask = Some(ask));
+        Self(id.to_owned())
+    }
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        // Only its own card: another one may be shown by now.
+        if now().ask.is_some_and(|ask| ask.id == self.0) {
+            update(|status| status.ask = None);
+        }
+    }
 }
 
 static STATUS: LazyLock<watch::Sender<Status>> =
@@ -61,9 +101,11 @@ pub(crate) fn update(change: impl FnOnce(&mut Status)) {
 /// Nobody has the screen.
 pub(crate) fn clear() {
     update(|status| {
-        let seq = status.seq;
+        // A card that still waits is not over because the session is.
+        let (seq, ask) = (status.seq, status.ask.take());
         *status = Status {
             seq,
+            ask,
             ..Status::default()
         };
     });

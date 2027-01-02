@@ -915,3 +915,164 @@ async fn a_batch_run_leaves_a_routine_and_a_count() {
     let list = bench.call(json!({ "action": "routines" })).await;
     assert_eq!(list["routines"][0]["name"], "saved-run", "{list}");
 }
+
+#[test]
+fn a_session_outlives_a_closed_dialog_and_a_thinking_agent() {
+    let secs = Duration::from_secs;
+    // The agent thinks between two lists of steps: the person keeps seeing who has the screen.
+    assert_eq!(held(secs(200), true, true), Held::Keep);
+    assert_eq!(held(secs(SESSION_IDLE_SECS), true, true), Held::Keep);
+    assert_eq!(held(secs(SESSION_IDLE_SECS + 1), true, true), Held::End);
+    // A dialog the agent used closes, the app is still there.
+    assert_eq!(held(secs(3), false, true), Held::KeepWithoutFrame);
+    // The app itself is closed.
+    assert_eq!(held(secs(3), false, false), Held::End);
+}
+
+#[tokio::test]
+async fn the_idle_time_counts_from_the_end_of_a_call() {
+    let bench = bench().await;
+    let _ = bench
+        .call_answering(
+            snapshot_of("w7"),
+            &[("app", "Just this once")],
+            Decider::Console,
+        )
+        .await;
+    {
+        let mut desk = desk();
+        let session = desk.session.as_mut().expect("a session");
+        session.used = Instant::now() - Duration::from_secs(SESSION_IDLE_SECS - 1);
+    }
+    // A call that ends now leaves a fresh session, however long it has been open.
+    let _ = bench.call(json!({ "action": "windows" })).await;
+    let unused = desk().session.as_ref().expect("a session").used.elapsed();
+    assert!(unused < Duration::from_secs(5), "{unused:?}");
+}
+
+#[tokio::test]
+async fn every_app_is_the_persons_to_turn_on_and_opens_terminals_too() {
+    let mut root = DesktopNode::new(Role::Window, "Terminal");
+    root.children = Fake::settings().root.lock().expect("root").children.clone();
+    let bench = bench_with(Fake::new(info("windowsterminal.exe", "Terminal"), root)).await;
+    // Off until the person says so: a terminal is looked at only.
+    let (reply, _) = bench
+        .call_answering(act(tick()), &[("app", "Always")], Decider::Console)
+        .await;
+    assert_eq!(reply["type"], "error", "{reply}");
+    assert!(bench.fake.acted().is_empty());
+
+    // A phone cannot give it, and a request that does not say "on" gives nothing.
+    let on = json!({ "type": "desktop_allow_all_set", "on": true });
+    assert_eq!(remote_command(&bench.db, &on, true).await["type"], "error");
+    let _ = bench
+        .remote_sets(json!({ "type": "desktop_allow_all_set" }))
+        .await;
+    let access = bench.remote_sets(json!({ "type": "desktop_access" })).await;
+    assert_eq!(access["allow_all"], false, "{access}");
+
+    assert_eq!(bench.remote_sets(on).await["type"], "desktop_ack");
+    *desk() = Desk::default();
+    let reply = bench.call(act(tick())).await;
+    assert_eq!(reply["ended"], "done", "{reply}");
+    assert!(bench.no_card(), "nothing was asked");
+    let list = bench.call(json!({ "action": "windows" })).await;
+    assert!(
+        list["desktop_content"]["windows"][0]["note"].is_null(),
+        "{list}"
+    );
+
+    // A step that cannot be taken back is still asked about.
+    let delete =
+        json!([{ "op": "invoke", "target": { "role": "button", "name": "Delete account" } }]);
+    let (reply, asked) = bench
+        .call_answering(act(delete.clone()), &[("steps", "No")], Decider::Console)
+        .await;
+    assert_eq!(asked.len(), 1, "only the step");
+    assert_eq!(reply["type"], "error", "{reply}");
+
+    // Until the person gives that question up as well, which a phone cannot do either.
+    let unasked = json!({ "type": "desktop_step_questions_set", "on": true });
+    assert_eq!(
+        remote_command(&bench.db, &unasked, true).await["type"],
+        "error"
+    );
+    assert_eq!(bench.remote_sets(unasked).await["type"], "desktop_ack");
+    let reply = bench.call(act(delete)).await;
+    assert_eq!(reply["ended"], "done", "{reply}");
+    assert!(bench.no_card());
+
+    // A phone may take both back.
+    for kind in ["desktop_allow_all_set", "desktop_step_questions_set"] {
+        let off = remote_command(&bench.db, &json!({ "type": kind, "on": false }), true).await;
+        assert_eq!(off["type"], "desktop_ack", "{kind}");
+    }
+    let access = bench.remote_sets(json!({ "type": "desktop_access" })).await;
+    assert_eq!(access["allow_all"], false);
+    assert_eq!(access["skip_step_questions"], false);
+}
+
+#[tokio::test]
+async fn every_app_leaves_passwords_marked_apps_and_jake_alone() {
+    let mut root = DesktopNode::new(Role::Window, "Vault");
+    root.children = Fake::settings().root.lock().expect("root").children.clone();
+    let bench = bench_with(Fake::new(info("keepassxc.exe", "Vault"), root)).await;
+    let on = json!({ "type": "desktop_allow_all_set", "on": true });
+    assert_eq!(bench.remote_sets(on).await["type"], "desktop_ack");
+    // A password manager stays look-only.
+    let reply = bench.call(act(tick())).await;
+    assert_eq!(reply["type"], "error", "{reply}");
+    assert!(bench.fake.acted().is_empty());
+    // "Every app" is for agents in a chat the person watches: never for Jake.
+    let db = bench.db.lock().await;
+    assert!(every_app(&db, Grantee::Agents));
+    assert!(!every_app(&db, Grantee::Jake));
+    assert!(!no_step_questions(&db, Grantee::Jake));
+    // A terminal the person marked themselves stays look-only.
+    let marked = [AppId("windowsterminal.exe".to_owned())];
+    let terminal = info("WindowsTerminal.exe", "Terminal");
+    assert_eq!(class_with(&terminal, &[], None, true), AppClass::Normal);
+    assert!(matches!(
+        class_with(&terminal, &marked, None, true),
+        AppClass::CappedView(_)
+    ));
+    assert!(matches!(
+        class_with(&terminal, &[], None, false),
+        AppClass::CappedView(CapReason::Terminal)
+    ));
+}
+
+#[tokio::test]
+async fn a_waiting_card_is_in_the_status_until_it_is_answered() {
+    let bench = bench().await;
+    let backend: Backend = bench.fake.clone();
+    let (db, request) = (
+        Arc::clone(&bench.db),
+        bench.request(CHAT, snapshot_of("w7")),
+    );
+    let call = tokio::spawn(async move { handle(&db, &request, Some(backend)).await });
+    let mut ask = None;
+    for _ in 0..400 {
+        ask = status::now().ask;
+        if ask.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let ask = ask.expect("the card is shown on screen");
+    assert_eq!(ask.questions[0].id, "app");
+    assert_eq!(ask.questions[0].options[0].label, "Just this once");
+    // Ending the session does not take a waiting card off the screen.
+    status::clear();
+    assert!(status::now().ask.is_some());
+    let answer = [Answer {
+        question_id: "app".to_owned(),
+        values: vec!["Just this once".to_owned()],
+    }];
+    crate::approvals::global()
+        .answer(&ask.id, &answer, Decider::Console)
+        .expect("answer");
+    let reply = call.await.expect("call");
+    assert_eq!(reply["type"], "desktop_ack", "{reply}");
+    assert!(status::now().ask.is_none(), "gone once it is answered");
+}

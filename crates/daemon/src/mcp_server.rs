@@ -164,7 +164,7 @@ pub fn tool_definitions() -> Value {
                     "action": {
                         "type": "string",
                         "enum": ["windows", "open", "snapshot", "act", "screenshot", "stop", "routine_save", "routine_run", "routines"],
-                        "description": "What to do. stop says you are done with the app."
+                        "description": "What to do. stop says you are done with the app: call it when you are, because the person is shown that you have the screen until then."
                     },
                     "window": { "type": "string", "description": "A window id from windows, like w1a2b. Needed the first time; later calls use the same window." },
                     "access": { "type": "string", "enum": ["look", "click", "type"], "description": "The most you will need in this app, so the person is asked once: look, click, or type (which includes clicking)." },

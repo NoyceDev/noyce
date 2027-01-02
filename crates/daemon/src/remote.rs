@@ -2869,6 +2869,8 @@ async fn dispatch_request(
             | "desktop_grant_remove"
             | "desktop_sensitive_set"
             | "desktop_pointer_set"
+            | "desktop_allow_all_set"
+            | "desktop_step_questions_set"
             | "desktop_routine_delete",
         ) => crate::desktop::remote_command(db, &request, origin == CommandOrigin::Remote).await,
         Some(

@@ -655,7 +655,7 @@ fn every_command_of_the_app_is_his_or_kept_for_the_person() {
         switch_target \
         chat_turns turn_diff chat_version go_back_look go_back go_back_undo \
         desktop_access desktop_grant_remove desktop_pointer_set desktop_routine_delete \
-        desktop_sensitive_set desktop_status";
+        desktop_sensitive_set desktop_status desktop_allow_all_set desktop_step_questions_set";
     let answers = include_str!("../remote.rs");
     // Of a line in a comparison, of the link to a phone, of a piece of a document, and an answer.
     const NO_COMMANDS: [&str; 10] = [
