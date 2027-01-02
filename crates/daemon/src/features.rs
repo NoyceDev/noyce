@@ -45,25 +45,41 @@ pub(crate) async fn post_handler(
 }
 
 /// Saves the toggles and undoes what a setting that is off now had put on this computer. The one
-/// way to save them, so the desktop and a phone do the same.
+/// way to save them, so the desktop and a phone do the same. Computer use that was off and is on
+/// now asks the system for the permissions it needs.
 async fn save(db: &Arc<Mutex<Database>>, toggles: FeatureToggles) -> Result<(), String> {
     let shared = Arc::clone(db);
-    tokio::task::spawn_blocking(move || {
-        shared.blocking_lock().set_feature_toggles(&toggles)?;
+    let desktop_turned_on = tokio::task::spawn_blocking(move || {
+        let before = {
+            let db = shared.blocking_lock();
+            let before = db.get_feature_toggles().ok();
+            db.set_feature_toggles(&toggles)?;
+            before
+        };
         // Turning agent tools off also takes Noyce's entry out of Antigravity's own MCP config
         // (a WSL distro's copy goes at its next launch from Noyce).
         if !toggles.agent_tools_enabled {
             noyce_pty::agent_tools::remove_antigravity_entry(&noyce_platform::user_home_dir());
         }
-        Ok::<_, noyce_store::Error>(())
+        Ok::<_, noyce_store::Error>(turned_on(before.as_ref(), &toggles))
     })
     .await
     .map_err(|error| error.to_string())?
     .map_err(|error| error.to_string())?;
+    if desktop_turned_on {
+        crate::desktop::ask_for_access();
+    }
     if !toggles.turn_pictures_enabled {
         while crate::turn_files::clean(db).await > 0 {}
     }
     Ok(())
+}
+
+/// Whether this save turns computer use on: it is on now and was off, or what it was cannot be
+/// read. Saving the toggles again while it stays on is not that, so the system's question comes
+/// when the person turns it on and not with every other switch.
+fn turned_on(before: Option<&FeatureToggles>, now: &FeatureToggles) -> bool {
+    now.agent_desktop_control_enabled && before.is_none_or(|was| !was.agent_desktop_control_enabled)
 }
 
 /// Handles E2EE Remote `features.get` and `features.set` requests.
@@ -112,6 +128,24 @@ mod tests {
     use axum::http::Request;
     use tempfile::tempdir;
     use tower::ServiceExt;
+
+    #[test]
+    fn the_system_is_asked_when_computer_use_goes_from_off_to_on() {
+        let off = FeatureToggles::default();
+        let on = FeatureToggles {
+            agent_desktop_control_enabled: true,
+            ..off
+        };
+        assert!(!off.agent_desktop_control_enabled);
+        assert!(turned_on(Some(&off), &on));
+        // Another switch saved while it stays on, or it goes off: no question.
+        assert!(!turned_on(Some(&on), &on));
+        assert!(!turned_on(Some(&on), &off));
+        assert!(!turned_on(Some(&off), &off));
+        // What it was could not be read: on counts as turned on, off never does.
+        assert!(turned_on(None, &on));
+        assert!(!turned_on(None, &off));
+    }
 
     #[tokio::test]
     async fn feature_defaults_and_roundtrip() {

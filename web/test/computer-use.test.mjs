@@ -72,6 +72,8 @@ test('asking less is turned on through the warning only, and off at once',()=>{
 });
 
 test('what the computer says about its own limits is shown in its words',()=>{
+  // A permission the system still wants does not turn the switch off: turning it on asks for it.
+  assert.match(page,/\{access\.available && access\.permission_needed && <span className="desc-line status warn">\{access\.permission_needed\}<\/span>\}/);
   // When the keyboard and mouse are not held back there (a Mac with a password field in use).
   assert.match(page,/\$\{access\.hold_limit \? ` \$\{access\.hold_limit\}` : ''\}/);
 });

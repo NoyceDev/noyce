@@ -8,10 +8,11 @@ use std::time::{Duration, Instant};
 
 use noyce_core::desktop::{DesktopNode, MAX_DEPTH, MAX_NODES, NodeStates, Rect, Role};
 use objc2_application_services::{
-    AXCopyMultipleAttributeOptions, AXError, AXIsProcessTrusted, AXUIElement, AXValue, AXValueType,
+    AXCopyMultipleAttributeOptions, AXError, AXIsProcessTrusted, AXIsProcessTrustedWithOptions,
+    AXUIElement, AXValue, AXValueType, kAXTrustedCheckOptionPrompt,
 };
 use objc2_core_foundation::{
-    CFArray, CFBoolean, CFNumber, CFRetained, CFString, CFType, CGPoint, CGSize,
+    CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint, CGSize,
 };
 
 use super::super::macos_rules::{
@@ -63,6 +64,17 @@ const PLACE: [&str; 3] = ["AXTitle", "AXPosition", "AXSize"];
 pub(super) fn trusted() -> bool {
     // SAFETY: takes nothing and only reads a setting.
     unsafe { AXIsProcessTrusted() }
+}
+
+/// Asks the person to allow Noyce to use other apps. macOS shows its own question, which
+/// leads to the page of System Settings, and puts Noyce in the list there. It does not wait
+/// for the answer, and shows nothing when Noyce is allowed already.
+pub(super) fn ask_trust() {
+    // SAFETY: reads a constant of the system.
+    let prompt = unsafe { kAXTrustedCheckOptionPrompt };
+    let options = CFDictionary::from_slices(&[prompt], &[CFBoolean::new(true)]);
+    // SAFETY: the dictionary has the one key this call knows, with a boolean as it wants.
+    let _ = unsafe { AXIsProcessTrustedWithOptions(Some(options.as_opaque())) };
 }
 
 /// Sets how long any message of this process may take.

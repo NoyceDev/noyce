@@ -10,6 +10,7 @@
 ### Improvements
 
 - Antigravity gets Noyce's tools from the Noyce that started it, with the launch, as Claude Code and Codex do. Nothing in Antigravity's own settings is changed. In a project you trust, it uses them without asking each time. Needs agy 1.6.7 or later.
+- Computer use on a Mac: turning it on in Settings now brings up macOS's own questions for the Accessibility and Screen Recording permissions, each only if it is still missing. Before, the switch could not be used until Accessibility had been given by hand in System Settings. Until you allow them, Settings > Computer use names the permission that is missing and where to give it.
 
 ### Fixes
 

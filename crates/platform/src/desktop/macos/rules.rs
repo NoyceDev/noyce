@@ -17,6 +17,16 @@ pub(super) const ACCESSIBILITY: &str = "Noyce may not use other apps yet. Allow 
 /// As [`ACCESSIBILITY`], for pictures of windows.
 pub(super) const SCREEN_RECORDING: &str = "Noyce may not take pictures of windows yet. Allow Noyce (or the terminal you started it from) in System Settings > Privacy & Security > Screen Recording, then restart Noyce.";
 
+/// The permission computer use still lacks, in words for the person: Accessibility first,
+/// which everything needs, then Screen Recording, which only pictures of windows need.
+pub(super) fn permission_missing(trusted: bool, pictures: bool) -> Option<&'static str> {
+    match (trusted, pictures) {
+        (false, _) => Some(ACCESSIBILITY),
+        (true, false) => Some(SCREEN_RECORDING),
+        (true, true) => None,
+    }
+}
+
 /// What the person is told about the hold on their keyboard and mouse.
 pub(super) const SECURE_ENTRY: &str = "While a password field has the keyboard, or Secure Keyboard Entry is on in Terminal, macOS shows key presses to no other app: the keyboard and mouse are then not held back, and Esc does not stop the agent. Click Stop.";
 
@@ -591,6 +601,20 @@ mod tests {
         );
         assert!(ACCESSIBILITY.contains("Privacy & Security > Accessibility"));
         assert!(SCREEN_RECORDING.contains("Privacy & Security > Screen Recording"));
+    }
+
+    #[test]
+    fn the_permission_everything_needs_is_named_first() {
+        assert_eq!(permission_missing(false, false), Some(ACCESSIBILITY));
+        assert_eq!(permission_missing(false, true), Some(ACCESSIBILITY));
+        assert_eq!(permission_missing(true, false), Some(SCREEN_RECORDING));
+        assert_eq!(permission_missing(true, true), None);
+        // The same words that make the session unavailable: the daemon tells the two apart
+        // by them.
+        assert_eq!(
+            session_state(Some(true), false, false),
+            DesktopSession::Unavailable(ACCESSIBILITY)
+        );
     }
 
     #[test]

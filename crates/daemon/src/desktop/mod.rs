@@ -32,7 +32,7 @@ use noyce_core::question::{Choice, Question};
 use noyce_platform::desktop::apps::{InstalledApp, installed_apps, open_app};
 use noyce_platform::desktop::{
     CACHE_IDLE_SECS, DesktopBackend, DesktopSession, OcrLine, SCREENSHOT_MAX_EDGE, desktop_backend,
-    desktop_session,
+    desktop_permission_missing, desktop_session, request_desktop_access,
 };
 use noyce_store::Database;
 use serde_json::{Value, json};
@@ -1694,6 +1694,53 @@ async fn call(
     reply
 }
 
+/// Whether computer use can be turned on at this computer, or why not. A permission the system
+/// still wants is no reason: turning computer use on is what asks for it, and Settings names it
+/// beside the switch. A call of an agent is still refused until the person has given it.
+fn usable_here(
+    session: DesktopSession,
+    permission: Option<&'static str>,
+) -> Result<(), &'static str> {
+    match session {
+        DesktopSession::Unavailable(why) if permission != Some(why) => Err(why),
+        _ => Ok(()),
+    }
+}
+
+/// How often Settings is told of a permission the person gave meanwhile, and for how long.
+const ACCESS_CHECK: Duration = Duration::from_secs(2);
+const ACCESS_CHECKS: u32 = 150;
+
+/// The person turned computer use on: asks the system for what it needs (on a Mac the
+/// Accessibility permission, and Screen Recording for pictures), then tells Settings when the
+/// person has given it, so that what Settings says is missing stays true. Does nothing where
+/// the system has no such permission. Never holds anything up: it runs beside the caller.
+pub(crate) fn ask_for_access() {
+    tokio::spawn(async {
+        let ask = || {
+            request_desktop_access();
+            desktop_permission_missing()
+        };
+        let Ok(mut missing) = tokio::task::spawn_blocking(ask).await else {
+            return;
+        };
+        // The person answers in System Settings, in their own time.
+        for _ in 0..ACCESS_CHECKS {
+            if missing.is_none() {
+                return;
+            }
+            tokio::time::sleep(ACCESS_CHECK).await;
+            let Ok(now) = tokio::task::spawn_blocking(desktop_permission_missing).await else {
+                return;
+            };
+            if now != missing {
+                missing = now;
+                crate::changes::notify(&["desktop"], Vec::new());
+            }
+        }
+    });
+}
+
 /// What the app itself asks: the status, Stop, permissions and routines. `remote` is a
 /// paired phone, which may look, stop and take permissions away, never give any.
 pub(crate) async fn remote_command(
@@ -1737,6 +1784,8 @@ pub(crate) async fn remote_command(
             json!({ "type": "desktop_ack" })
         }
         "desktop_access" => {
+            let permission = desktop_permission_missing();
+            let usable = usable_here(desktop_session(), permission);
             let db = db.lock().await;
             let sensitive: Vec<AppId> = pref(&db, SENSITIVE_PREF);
             json!({
@@ -1747,11 +1796,10 @@ pub(crate) async fn remote_command(
                 "allow_all": allow_all(&db),
                 "skip_step_questions": skip_step_questions(&db),
                 "routines": routine_list(&db),
-                "available": !matches!(desktop_session(), DesktopSession::Unavailable(_)),
-                "unavailable_reason": match desktop_session() {
-                    DesktopSession::Unavailable(why) => Some(why),
-                    _ => None,
-                },
+                "available": usable.is_ok(),
+                "unavailable_reason": usable.err(),
+                // A permission of the system that is still missing, and where to give it.
+                "permission_needed": permission,
                 // When the keyboard and mouse are not held back here although an agent works.
                 "hold_limit": noyce_platform::desktop::input_hold_limit(),
             })

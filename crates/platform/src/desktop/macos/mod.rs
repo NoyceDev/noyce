@@ -35,10 +35,32 @@ pub(super) fn session() -> super::DesktopSession {
     list::session()
 }
 
+/// The permission of macOS that computer use still lacks, in words for the person.
+pub(super) fn permission_missing() -> Option<&'static str> {
+    super::macos_rules::permission_missing(ax::trusted(), capture::may())
+}
+
+/// Asks macOS for the permissions computer use needs, each only when the person has not
+/// given it yet: Accessibility, and Screen Recording for pictures of windows.
+pub(super) fn request_access() {
+    if !ax::trusted() {
+        ax::ask_trust();
+    }
+    if !capture::may() {
+        capture::ask();
+    }
+}
+
 /// What computer use sees of the keyboard and of its own watch on the person's input, in one
 /// line. Nothing the person typed is in it.
 pub(super) fn diagnostics() -> String {
-    format!("{}; {}", act::keyboard_report(), input::report())
+    format!(
+        "{}; {}; accessibility allowed {}, pictures allowed {}",
+        act::keyboard_report(),
+        input::report(),
+        ax::trusted(),
+        capture::may()
+    )
 }
 
 /// Longest the worker sleeps before it looks whether a window went unused.

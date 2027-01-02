@@ -192,6 +192,33 @@ pub fn accessibility_setting_off() -> bool {
     }
 }
 
+/// Asks the system for what computer use needs and the person has not given yet. On a Mac
+/// that is the Accessibility permission, and Screen Recording for pictures of windows: macOS
+/// shows its own questions and puts Noyce in the lists of System Settings. It does not wait
+/// for an answer. Nothing on Windows and Linux, which have no such permission, and nothing in
+/// a test, which must not put a question on somebody's screen. Call it when the person turns
+/// computer use on, and not from an async thread: it talks to the system.
+pub fn request_desktop_access() {
+    #[cfg(target_os = "macos")]
+    if !noyce_core::env::in_test_binary() {
+        macos::request_access();
+    }
+}
+
+/// The permission of the system that computer use still lacks, in words for the person that
+/// say where to give it. None when nothing is missing, and always on Windows and Linux.
+#[must_use]
+pub fn desktop_permission_missing() -> Option<&'static str> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::permission_missing()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
 /// When the person's keyboard and mouse are not held back on this system although an agent
 /// has the screen, in words for the person. None where there is nothing of the kind to tell:
 /// a system that can never hold them says so with every [`DesktopBackend::watch_input`].

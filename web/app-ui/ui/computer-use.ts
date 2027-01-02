@@ -23,6 +23,8 @@ export type DesktopAccess = {
   available: boolean;
   /** Why it has none, when the computer says. */
   unavailable_reason?: string | null;
+  /** A permission of that computer's system that computer use still lacks, and where to give it, in its own words. The switch still works: turning it on asks for the permission. */
+  permission_needed?: string | null;
   /** When the keyboard and mouse are not held back on that computer although an agent works, in its own words. */
   hold_limit?: string | null;
 };

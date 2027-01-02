@@ -85,6 +85,7 @@ export function ComputerUseSettings({ source }: { source: Source }) {
         : 'While an agent works, your mouse and keyboard are held back and a green glow shows at the edges of the screen. Press Esc or Stop to take over at once. While the agent is thinking between steps, press Ctrl+Alt+Esc (Control+Option+Esc on a Mac) or Stop.'} Passwords are never read or typed. Password managers, banking apps${access.allow_all ? ' and' : ', terminals and'} other agent apps can only be looked at. What is on screen is sent to the agent's provider, like the rest of the chat.${access.hold_limit ? ` ${access.hold_limit}` : ''}`}>
         <Row title={letAgents} desc={<>
           {!access.available && <span className="desc-line status warn">{unavailableText(access.unavailable_reason)}</span>}
+          {access.available && access.permission_needed && <span className="desc-line status warn">{access.permission_needed}</span>}
           <span className="desc-line">Agents can look at, click and type in apps you allow. Noyce asks first, and again before anything that cannot be undone.</span>
           {phone && <span className="desc-line">You can turn it off from here. Turn it on in Noyce on the computer.</span>}
         </>}>

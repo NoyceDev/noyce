@@ -34,16 +34,26 @@ fn failed(call: &'static str) -> Error {
     Error::DesktopOs { call, code: 0 }
 }
 
+/// Whether the person allowed pictures of the screen.
+pub(super) fn may() -> bool {
+    CGPreflightScreenCaptureAccess()
+}
+
+/// Asks the person to allow pictures of the screen. macOS shows its own question the first
+/// time only; every time, Noyce is put in the list of the settings page, where the person
+/// can switch it on. It does not wait for the answer.
+pub(super) fn ask() {
+    CGRequestScreenCaptureAccess();
+}
+
 fn allowed() -> Result<(), Error> {
     static ASK: Once = Once::new();
-    if CGPreflightScreenCaptureAccess() {
+    if may() {
         return Ok(());
     }
-    // Asked when a picture is first wanted, once: it also puts Noyce in the list of the
-    // settings page, where the person can then switch it on.
-    ASK.call_once(|| {
-        CGRequestScreenCaptureAccess();
-    });
+    // Asked when computer use is turned on; for a Noyce where it was on before that, also
+    // when a picture is first wanted, once.
+    ASK.call_once(ask);
     Err(Error::DesktopPermission(SCREEN_RECORDING))
 }
 

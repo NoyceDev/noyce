@@ -1379,3 +1379,43 @@ fn a_window_without_controls_says_when_the_desktop_keeps_apps_silent() {
     assert!(told.contains("toolkit-accessibility true"));
     assert!(told.contains("Noyce does not change it"));
 }
+
+#[test]
+fn a_missing_permission_does_not_make_the_computer_unusable() {
+    const ALLOW: &str = "Allow Noyce in System Settings.";
+    let unavailable = DesktopSession::Unavailable;
+    // Only the permission is missing: the switch can be used, and turning it on asks.
+    assert_eq!(usable_here(unavailable(ALLOW), Some(ALLOW)), Ok(()));
+    // No screen at all, whatever is said about permissions.
+    assert_eq!(
+        usable_here(unavailable("No desktop."), None),
+        Err("No desktop.")
+    );
+    assert_eq!(
+        usable_here(unavailable("No desktop."), Some(ALLOW)),
+        Err("No desktop.")
+    );
+    // A screen that can be used, or is locked for now.
+    assert_eq!(usable_here(DesktopSession::Available, None), Ok(()));
+    assert_eq!(usable_here(DesktopSession::Available, Some(ALLOW)), Ok(()));
+    assert_eq!(usable_here(DesktopSession::Locked, Some(ALLOW)), Ok(()));
+}
+
+#[tokio::test]
+async fn settings_are_told_what_the_system_still_wants() {
+    let bench = bench().await;
+    let access = remote_command(&bench.db, &json!({ "type": "desktop_access" }), false).await;
+    let permission = desktop_permission_missing();
+    assert_eq!(access["permission_needed"], json!(permission), "{access}");
+    assert_eq!(
+        access["hold_limit"],
+        json!(noyce_platform::desktop::input_hold_limit())
+    );
+    let usable = usable_here(desktop_session(), permission);
+    assert_eq!(access["available"], usable.is_ok(), "{access}");
+    assert_eq!(
+        access["unavailable_reason"],
+        json!(usable.err()),
+        "{access}"
+    );
+}
