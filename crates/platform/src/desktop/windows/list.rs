@@ -180,7 +180,12 @@ pub(super) fn point_in_app(target: HWND, x: i32, y: i32) -> bool {
     };
     // SAFETY: plain calls that take any value.
     let top = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
-    top == target || (pid_of(top) != 0 && pid_of(top) == pid_of(target))
+    // Every Store app's frame belongs to one shared program: there only the window itself
+    // counts, not its process.
+    top == target
+        || (pid_of(top) != 0
+            && pid_of(top) == pid_of(target)
+            && class_of(top) != "ApplicationFrameWindow")
 }
 
 /// What Noyce knows about a window, or none when it is gone.
@@ -274,11 +279,16 @@ fn belongs_to(hwnd: HWND, target: HWND) -> bool {
         if owner != hwnd {
             return false;
         }
-        let mut class = [0u16; 32];
-        let len = GetClassNameW(hwnd, &mut class).max(0) as usize;
-        let class = String::from_utf16_lossy(&class[..len]);
-        matches!(class.as_str(), "#32768" | "ComboLBox") && GetForegroundWindow() == target
+        matches!(class_of(hwnd).as_str(), "#32768" | "ComboLBox") && GetForegroundWindow() == target
     }
+}
+
+/// The window's class name, empty when it is gone.
+fn class_of(hwnd: HWND) -> String {
+    let mut class = [0u16; 32];
+    // SAFETY: `class` is a writable buffer of the length passed.
+    let len = unsafe { GetClassNameW(hwnd, &mut class) }.max(0) as usize;
+    String::from_utf16_lossy(&class[..len])
 }
 
 /// The other windows a program shows on top of `target`: its dialogs, menus, lists and floating

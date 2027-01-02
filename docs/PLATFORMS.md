@@ -75,10 +75,10 @@ What this does not cover:
 Tested live on Windows 11 with Claude Code, Codex and Antigravity.
 
 - **Reading and acting.** Through UI Automation: a window's controls are read as text and acted on through their own patterns (invoke, value, selection, toggle, scroll), without moving the pointer. Password fields are never read or written.
-- **Real mouse and keyboard.** Only when a control offers no pattern, or for a click at a point, typing where the keyboard is, and shortcuts.
+- **Real mouse and keyboard.** Only when a control offers no pattern, or for a click at a point, typing where the keyboard is, and shortcuts. A shortcut with a letter or a digit goes by the key itself, so Ctrl+S works on every keyboard layout.
 - **Input lock.** While a list of steps runs, low-level mouse and keyboard hooks hold back the person's input and let Noyce's own pass. Esc ends the run. Ctrl+Alt+Del and the lock screen always work, because Windows does not let an app hold them back. When the daemon ends, the hooks end with it.
 - **What is shown.** The glow at the screen edges, the outline around the window, the drawn pointer and the bar with Stop are drawn by the desktop app. With the daemon alone (`noyce daemon`), computer use works and Esc stops it, but nothing is drawn.
-- **Typing.** Key by key at about 100 characters a second, because apps such as Windows 11 Notepad mix up faster keys; a character with no key on the current keyboard layout takes longer. A long text is typed in parts, and Esc between two parts ends it there. `set_text` writes a field in one go.
+- **Typing.** Key by key at about 100 characters a second, because apps such as Windows 11 Notepad mix up faster keys; a character with no key on the current keyboard layout takes longer. A long text is typed in pieces of 48 characters, and Esc or Stop ends it within about a second. `set_text` writes a field in one go.
 - **Clicks.** A click at a point is sent only when the point is inside the window and the topmost window there belongs to the same program, so it cannot land on another app that covers it.
 - **Opening apps.** `open` starts an app from the Start menu's list (on macOS from the Applications folders, on Linux from the desktop entries) and asks the person each time. Noyce itself and the system's security windows are never started.
 - **Dialogs and menus.** A picture of a window includes the dialogs, open menus and floating panels the same program shows over it, and nothing of another app. Keys go to such a dialog while it is open. A dialog that is a window of its own (File Explorer's "Delete File") is in the list of windows.
@@ -199,7 +199,7 @@ A saved default that is no longer installed falls back to the platform default. 
 - **Places** are in points, macOS's own unit, on every screen. A picture has one pixel for each point, so it is half as sharp as a Retina screen; text is still read at full resolution.
 - **Input lock.** An event tap holds back key presses, clicks and scrolling for at most 10 seconds at a time, and Esc ends it. It cannot hold back trackpad gestures (such as swiping between Spaces), the volume and brightness keys, or the power button. While any app has secure keyboard entry on (a focused password field, or the option in Terminal), macOS shows key presses to nobody else: they are then neither held back nor noticed, **and Esc does not stop the agent**. The Stop button still does.
 - **Windows** on another Space cannot be used, and minimized ones have no picture. macOS has no public way to tell which accessibility window belongs to an entry of its window list, so they are matched by app, place, title and order; when that is not certain, Noyce refuses instead of guessing.
-- **Pictures** come from ScreenCaptureKit on macOS 14 and newer, and from the older window list call before that.
+- **Pictures** come from ScreenCaptureKit on macOS 14 and newer, and from the older window list call before that. A picture shows the one window that was asked for: a menu or a sheet the app opens as a window of its own is not drawn into it, as it is on Windows.
 
 ## Linux (x64 and arm64)
 
@@ -233,6 +233,10 @@ Noyce reads and uses the windows of other apps through the accessibility service
 - **Apps of another user** (run with `sudo`, for example) are refused.
 - **The hold on X11** ends at once with Esc, by itself after ten seconds unless it is asked for again, and when Noyce ends for any reason. The pointer still moves and Stop can still be clicked. If a mouse or keyboard cannot be held, none is, and Noyce only watches.
 - **Remote desktops on X11** that pass your input on as a program does (x11vnc, for example) are noticed but cannot be held back.
+- **Keys that open a shell** are refused: Alt+F2 (the desktop's run box), Ctrl+Alt+T (a terminal) and Ctrl+Alt with a function key (another console).
+- **Pictures** show the one window that was asked for. A menu or a dialog the app opens as a window of its own is not drawn into it, as it is on Windows; take a picture of that window instead.
+- **Shortcuts** find their key on the current keyboard layout. On a layout without Latin letters (Russian alone, for example) a shortcut such as Ctrl+S is refused; add a Latin layout to use them.
+- **A dialog over a window:** keys sent to the window behind a dialog of its own may go to either, depending on the window manager. Send them to the dialog, which is listed as a window.
 - **Characters your keyboard does not have** are typed by lending them an unused key for a moment.
 - **Text in pictures** needs Tesseract (`sudo apt install tesseract-ocr`, or `sudo dnf install tesseract`). Noyce brings none of its own. The picture goes to it through a pipe and is not written to disk.
 - **No desktop:** without a display, on a locked screen, and with `NOYCE_HEADLESS=1`, desktop apps cannot be used and Noyce says why.

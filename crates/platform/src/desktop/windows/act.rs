@@ -242,6 +242,17 @@ pub(super) fn bring_to_front(hwnd: HWND) -> Result<(), Error> {
 }
 
 fn key_input(vk: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
+    // The arrows and the keys above them exist twice; without this mark Windows takes the ones
+    // on the number pad, and with Num Lock on lets go of Shift before them.
+    let extended = [
+        VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN, VK_HOME, VK_END, VK_PRIOR, VK_NEXT, VK_INSERT, VK_DELETE,
+    ]
+    .contains(&vk);
+    let flags = if extended {
+        flags | KEYEVENTF_EXTENDEDKEY
+    } else {
+        flags
+    };
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
@@ -348,7 +359,9 @@ const SHIFT_GAP: Duration = Duration::from_millis(5);
 const TYPING_MAX: Duration = Duration::from_secs(6);
 
 /// Types text as the keyboard would, any script.
-pub(super) fn type_text(text: &str) -> Result<(), Error> {
+/// The keys for a text and the wait after each, or an error when typing it would take longer
+/// than an action has.
+fn typing_plan(text: &str) -> Result<Vec<(Vec<INPUT>, Duration)>, Error> {
     let keyboard = keyboard();
     let keys: Vec<(Vec<INPUT>, Duration)> = text
         .chars()
@@ -374,8 +387,17 @@ pub(super) fn type_text(text: &str) -> Result<(), Error> {
     if needed > TYPING_MAX {
         return Err(Error::DesktopTooMuchToType);
     }
+    Ok(keys)
+}
+
+/// Whether the text can be typed in one go: asked before a field is emptied for it.
+pub(super) fn can_type(text: &str) -> Result<(), Error> {
+    typing_plan(text).map(drop)
+}
+
+pub(super) fn type_text(text: &str) -> Result<(), Error> {
     let mut after_packet = false;
-    for (keys, gap) in keys {
+    for (keys, gap) in typing_plan(text)? {
         // Going from keys to packets and back, the app needs longer still: it loses the Shift
         // of a key that comes soon after a packet.
         if (gap == PACKET_GAP) != after_packet {
@@ -442,24 +464,29 @@ pub(super) fn press_key(chord: &KeyChord) -> Result<(), Error> {
     add(chord.meta, VK_LWIN);
     let key = match named_key(&chord.key) {
         Some(vk) => vk,
+        // One character alone is typed, whatever keys the layout needs for it (AltGr too).
+        None if mods.is_empty() => return type_text(&chord.key),
         None => {
             let c = chord.key.chars().next().unwrap_or(' ');
-            let mut units = [0u16; 2];
-            let unit = c.encode_utf16(&mut units)[0];
-            // SAFETY: plain call.
-            let scan = unsafe { VkKeyScanW(unit) };
-            if scan == -1 {
-                // Not on this keyboard layout: only a bare character can be typed.
-                return if mods.is_empty() {
-                    type_text(&chord.key)
-                } else {
-                    Err(Error::DesktopNoPattern)
-                };
+            if c.is_ascii_alphanumeric() {
+                // A shortcut goes by the key, not by what the layout prints on it: Ctrl+S is
+                // the S key on a Russian keyboard too.
+                VIRTUAL_KEY(c.to_ascii_uppercase() as u16)
+            } else {
+                let mut units = [0u16; 2];
+                let unit = c.encode_utf16(&mut units)[0];
+                // SAFETY: plain call.
+                let scan = unsafe { VkKeyScanExW(unit, keyboard().0) };
+                // Not on the layout of the app in front, or only with AltGr, which is Ctrl+Alt
+                // and would change the shortcut.
+                if scan == -1 || (scan >> 8) & 0b110 != 0 {
+                    return Err(Error::DesktopNoPattern);
+                }
+                if (scan >> 8) & 1 == 1 && !mods.contains(&VK_SHIFT) {
+                    mods.push(VK_SHIFT);
+                }
+                VIRTUAL_KEY((scan & 0xff) as u16)
             }
-            if (scan >> 8) & 1 == 1 && !mods.contains(&VK_SHIFT) {
-                mods.push(VK_SHIFT);
-            }
-            VIRTUAL_KEY((scan & 0xff) as u16)
         }
     };
     let mut inputs: Vec<INPUT> = mods

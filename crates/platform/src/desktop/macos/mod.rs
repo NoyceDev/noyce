@@ -236,6 +236,29 @@ impl Worker {
     }
 
     fn act_inner(&mut self, found: &Found, handle: u32, action: &Action) -> Result<(), Error> {
+        // Real keys and clicks never go to a locked screen: they would land in whatever asks
+        // for the password there. The yes for this step may be minutes old.
+        let real_input = matches!(
+            action,
+            Action::ClickAt { .. }
+                | Action::Click { .. }
+                | Action::Hover { .. }
+                | Action::Drag { .. }
+                | Action::ScrollAt { .. }
+                | Action::TypeText(_)
+                | Action::Key(_)
+        );
+        if real_input {
+            match list::session() {
+                super::DesktopSession::Available => {}
+                super::DesktopSession::Locked => {
+                    return Err(Error::DesktopNoSession("The screen is locked."));
+                }
+                super::DesktopSession::Unavailable(why) => {
+                    return Err(Error::DesktopNoSession(why));
+                }
+            }
+        }
         match action {
             Action::ClickAt { x, y } => {
                 self.on_app(found, &[(*x, *y)])?;
@@ -279,14 +302,14 @@ impl Worker {
                 // field.
                 let app = self.bring_to_front(found)?;
                 if ax::focus_is_secure(&app) {
-                    return Err(Error::DesktopNoPattern);
+                    return Err(Error::DesktopSecureFocus);
                 }
                 act::type_text(text)
             }
             Action::Key(chord) => {
                 let app = self.bring_to_front(found)?;
                 if !is_navigation_key(chord) && ax::focus_is_secure(&app) {
-                    return Err(Error::DesktopNoPattern);
+                    return Err(Error::DesktopSecureFocus);
                 }
                 act::press_key(chord)
             }

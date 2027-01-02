@@ -509,7 +509,7 @@ impl Worker {
 fn typing_allowed(root: &DesktopNode, truncated: bool) -> Result<(), Error> {
     let password = |n: &DesktopNode| n.states.password;
     if root.find(&|n| n.states.focused && password(n)).is_some() {
-        return Err(Error::DesktopNoPattern);
+        return Err(Error::DesktopSecureFocus);
     }
     // The window itself may say it has the keyboard; that does not tell which field has.
     let known = root

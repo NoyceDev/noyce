@@ -468,6 +468,12 @@ impl Worker {
                 if let Action::SetValue(text) = pattern
                     && let Some(field) = act::combo_edit(&self.auto, element)
                 {
+                    // Typed, a line break is Enter and a tab leaves the field: neither belongs
+                    // in one line of text. And nothing is emptied for a text too long to type.
+                    if text.contains(['\n', '\r', '\t']) {
+                        return Err(Error::DesktopNoPattern);
+                    }
+                    act::can_type(text)?;
                     front()?;
                     act::act_pattern(&field, &Action::Focus)?;
                     if secure() {
