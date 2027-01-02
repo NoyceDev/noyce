@@ -155,16 +155,33 @@ jobs:
       - name: Windows, a fixture window and UI Automation
         if: runner.os == 'Windows'
         run: cargo test -p noyce-platform --test desktop_windows
-      # A display, a window manager and a session bus of its own, as a desktop session has.
+      # A display, a window manager and a session bus of its own, as a desktop session has. A
+      # GTK and a Qt window (PyQt5), and Tesseract for the text in a picture. The desktop's
+      # settings are kept in memory: the tests turn its accessibility setting off and on.
       - name: Linux, a GTK window on X11
         if: runner.os == 'Linux'
         env:
           XDG_SESSION_TYPE: x11
+          GSETTINGS_BACKEND: memory
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb openbox at-spi2-core libgtk-3-0 python3
+          sudo apt-get install -y xvfb openbox at-spi2-core libgtk-3-0 python3 python3-pyqt5 tesseract-ocr weston
           xvfb-run -a -s "-screen 0 1280x1024x24" dbus-run-session -- bash -c \
             'openbox & sleep 1; cargo test -p noyce-platform --test desktop_linux -- --test-threads=1'
+      # The GTK window again on a Wayland compositor without a screen, a mouse or a keyboard: what
+      # an app says about itself is all there is, and Noyce says what it cannot do there.
+      - name: Linux, a GTK window on Wayland
+        if: runner.os == 'Linux'
+        env:
+          XDG_SESSION_TYPE: wayland
+          WAYLAND_DISPLAY: wl-noyce
+          GSETTINGS_BACKEND: memory
+        run: |
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          weston --backend=headless-backend.so --socket=wl-noyce --width=1280 --height=1024 &
+          for _ in $(seq 100); do [ -S "$XDG_RUNTIME_DIR/wl-noyce" ] && break; sleep 0.1; done
+          env -u DISPLAY dbus-run-session -- \
+            cargo test -p noyce-platform --test desktop_linux -- --test-threads=1
       - name: macOS, a Cocoa window and the accessibility API
         if: runner.os == 'macOS'
         run: cargo test -p noyce-platform --test desktop_macos -- --test-threads=1

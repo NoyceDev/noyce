@@ -1,12 +1,15 @@
-//! The Linux desktop backend against a real GTK window. These open a small window on the
-//! screen and need a desktop session with an accessibility bus; without one they say so and
-//! pass, or fail with `NOYCE_DESKTOP_MUST_RUN=1`, which CI sets. The tests that send real mouse
-//! and keyboard input run only with `NOYCE_DESKTOP_INPUT_TESTS=1`, because they take the pointer
-//! and the focus for a moment.
+//! The Linux desktop backend against real windows: a GTK one and a Qt one. These open a small
+//! window on the screen and need a desktop session with an accessibility bus; without one they
+//! say so and pass, or fail with `NOYCE_DESKTOP_MUST_RUN=1`, which CI sets. The same holds for
+//! what single tests use: PyQt5 for the Qt window, Tesseract for the text in a picture. The
+//! tests that send real mouse and keyboard input run only with `NOYCE_DESKTOP_INPUT_TESTS=1`,
+//! because they take the pointer and the focus for a moment.
 //!
 //! The display decides what is covered: `XDG_SESSION_TYPE=x11` (and no `WAYLAND_DISPLAY`) for
 //! X11, a session with `WAYLAND_DISPLAY` for Wayland. Under `dbus-run-session` nothing of the
-//! person's own session is touched.
+//! person's own session is touched. The tests that turn the desktop's accessibility setting off
+//! and on run only with `NOYCE_DESKTOP_MUST_RUN=1`; `GSETTINGS_BACKEND=memory` keeps that
+//! setting out of the person's own saved settings.
 #![cfg(target_os = "linux")]
 #![allow(
     clippy::expect_used,
@@ -20,14 +23,15 @@ mod desktop_linux_fixture;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use desktop_linux_fixture::{Fixture, TITLE, spawn};
+use desktop_linux_fixture::{Fixture, QT_TITLE, QtTold, TITLE, spawn, spawn_qt};
 use noyce_core::desktop::{
     Action, ActionKind, DesktopNode, IdBook, MAX_NODES, Rect, Role, ScrollDir, WindowInfo,
     is_navigation_key, parse_key, render,
 };
 use noyce_platform::Error;
 use noyce_platform::desktop::{
-    DesktopBackend, DesktopSession, InputWatch, desktop_backend, desktop_session,
+    DesktopBackend, DesktopSession, InputWatch, OcrLine, accessibility_setting_off,
+    desktop_backend, desktop_session,
 };
 
 /// One window at a time: they share the screen, the focus and the input counters.
@@ -47,21 +51,48 @@ fn screen() -> Option<MutexGuard<'static, ()>> {
     } else {
         return Some(guard);
     };
-    // Where these have to run, as in CI, a screen that cannot be used is a failure.
-    assert!(
-        !std::env::var("NOYCE_DESKTOP_MUST_RUN").is_ok_and(|v| v == "1"),
-        "these tests have to run here and cannot: {missing}"
-    );
-    eprintln!("skipped: {missing}");
+    skipped(missing);
     None
 }
 
-fn gtk() -> bool {
+/// Whether these tests have to run here, as in CI, on a session bus of their own.
+fn must_run() -> bool {
+    std::env::var("NOYCE_DESKTOP_MUST_RUN").is_ok_and(|v| v == "1")
+}
+
+/// Says why a test does not run. Where it has to run, what is missing is a failure.
+fn skipped(missing: &str) {
+    assert!(
+        !must_run(),
+        "these tests have to run here and cannot: {missing}"
+    );
+    eprintln!("skipped: {missing}");
+}
+
+fn python_can(code: &str) -> bool {
     std::process::Command::new("python3")
-        .args(["-c", "import ctypes; ctypes.CDLL('libgtk-3.so.0')"])
+        .args(["-c", code])
         .stderr(std::process::Stdio::null())
         .status()
         .is_ok_and(|s| s.success())
+}
+
+fn gtk() -> bool {
+    python_can("import ctypes; ctypes.CDLL('libgtk-3.so.0')")
+}
+
+/// Whether the Qt window can be opened here. On X11 only: on a Wayland compositor without a
+/// screen, Qt as Ubuntu 24.04 has it never reaches the accessibility bus.
+fn qt() -> bool {
+    if wayland() {
+        eprintln!("skipped: the Qt window is opened on X11 only");
+        return false;
+    }
+    let there = python_can("import PyQt5.QtWidgets");
+    if !there {
+        skipped("no Python with PyQt5");
+    }
+    there
 }
 
 fn wayland() -> bool {
@@ -262,8 +293,13 @@ fn tree_respects_caps() {
 fn a_change_in_the_app_wakes_the_waiter() {
     let Some(_screen) = screen() else { return };
     let (b, mut fx, root) = open();
-    std::thread::sleep(Duration::from_millis(300));
-    let seq = b.snapshot(fx.window()).unwrap().seq;
+    // A window goes on saying things about itself for a moment after it opened.
+    let mut seq = b.snapshot(fx.window()).unwrap().seq;
+    let rest_by = Instant::now() + Duration::from_secs(5);
+    while let Ok(later) = b.wait_change(fx.window(), seq, Duration::from_millis(300)) {
+        assert!(Instant::now() < rest_by, "the window never came to rest");
+        seq = later;
+    }
     // Nothing happens: the wait ends by itself, on time.
     let start = Instant::now();
     let quiet = b.wait_change(fx.window(), seq, Duration::from_millis(200));
@@ -353,11 +389,17 @@ fn controls_act_without_the_pointer() {
 
     let focus = find(&root, Role::Edit, "Proxy address").handle;
     b.act(window, focus, &Action::Focus).expect("focus");
-    let root = read(&*b, &fx, |r| {
-        r.find(&|n| n.name == "Proxy address" && n.states.focused)
-            .is_some()
-    });
-    assert!(find(&root, Role::Edit, "Proxy address").states.focused);
+    // A field shows the focus while its window has the keyboard. A Wayland compositor without
+    // a keyboard (a headless one) gives it to no window.
+    if !wayland() || listed(&*b, &fx).focused {
+        let root = read(&*b, &fx, |r| {
+            r.find(&|n| n.name == "Proxy address" && n.states.focused)
+                .is_some()
+        });
+        assert!(find(&root, Role::Edit, "Proxy address").states.focused);
+    } else {
+        eprintln!("not covered: no window has the keyboard on this compositor");
+    }
 
     // A handle from nowhere is refused, not guessed.
     let gone = b.act(window, 99_999, &Action::Invoke);
@@ -383,6 +425,44 @@ fn an_app_that_hangs_holds_nobody_up() {
         "{:?}",
         start.elapsed()
     );
+    let start = Instant::now();
+    let root = b.snapshot(other.window()).expect("the other window").root;
+    find(&root, Role::Button, "Save");
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        start.elapsed()
+    );
+    b.release(other.window());
+}
+
+#[test]
+fn an_app_that_hangs_while_it_is_read_holds_nobody_up() {
+    let Some(_screen) = screen() else { return };
+    let b = backend();
+    let mut big = spawn(&*b, wayland(), &["--big"]);
+    let window = big.window();
+    // The app answers nobody while it builds its thousands of rows.
+    let until = Instant::now() + Duration::from_secs(10);
+    while b.snapshot(window).is_err() && Instant::now() < until {}
+    b.release(window);
+    let other = spawn(&*b, wayland(), &[]);
+    // It stops answering a moment after the read began, with most of its controls still to be
+    // asked about. None of them is waited for.
+    let (read, took) = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(60));
+            big.send("hang 30");
+        });
+        let start = Instant::now();
+        (b.snapshot(window), start.elapsed())
+    });
+    assert!(
+        matches!(read, Err(Error::DesktopTimeout | Error::DesktopWindowGone)),
+        "the app hung too late to tell: read in {took:?}"
+    );
+    assert!(took < Duration::from_secs(4), "{took:?}");
+    // And the next one to ask is answered at once.
     let start = Instant::now();
     let root = b.snapshot(other.window()).expect("the other window").root;
     find(&root, Role::Button, "Save");
@@ -461,19 +541,95 @@ fn capture_shows_the_window() {
     assert_eq!((part.width, part.height), (100, 20));
     let at = ((region.y as u32 * whole.width + region.x as u32) * 4) as usize;
     assert_eq!(part.rgba[..400], whole.rgba[at..at + 400]);
+    b.release(fx.window());
+}
 
-    match b.ocr(fx.window(), None) {
-        Ok(lines) => {
-            let line = lines.iter().find(|l| l.text.contains("Save"));
-            let line = line.unwrap_or_else(|| panic!("no Save in {lines:?}"));
-            assert!((line.bounds.y - region.y).abs() < save.h, "{line:?}");
-        }
+/// The text Tesseract finds in the window, or part of it. None where Tesseract is missing.
+fn text_in(b: &dyn DesktopBackend, fx: &Fixture, region: Option<Rect>) -> Option<Vec<OcrLine>> {
+    match b.ocr(fx.window(), region) {
+        Ok(lines) => Some(lines),
         Err(Error::DesktopPermission(why)) => {
             assert!(why.contains("Tesseract"), "{why}");
-            eprintln!("skipped text recognition: {why}");
+            skipped("no Tesseract");
+            None
         }
         Err(e) => panic!("ocr: {e}"),
     }
+}
+
+#[test]
+fn text_in_a_picture_is_read_where_it_is() {
+    let Some(_screen) = screen() else { return };
+    if wayland() {
+        eprintln!("skipped: Wayland gives no picture of a window");
+        return;
+    }
+    let (b, fx, root) = open();
+    std::thread::sleep(Duration::from_millis(300));
+    let Some(lines) = text_in(&*b, &fx, None) else {
+        return;
+    };
+    let window = listed(&*b, &fx).bounds;
+    // Where a control is in the picture: the picture begins at the window's top left.
+    let in_picture = |role, name| {
+        let on_screen = find(&root, role, name).bounds.expect("bounds");
+        Rect {
+            x: on_screen.x - window.x,
+            y: on_screen.y - window.y,
+            ..on_screen
+        }
+    };
+    let line = |lines: &[OcrLine], text: &str| {
+        lines
+            .iter()
+            .find(|l| l.text == text)
+            .unwrap_or_else(|| panic!("no {text:?} in {lines:#?}"))
+            .bounds
+    };
+    // A point of the text is a point of the control that shows it.
+    for (role, name) in [
+        (Role::Button, "Save"),
+        (Role::CheckBox, "Use a proxy server"),
+        (Role::ListItem, "Work"),
+        (Role::Text, "Row 3"),
+    ] {
+        let (text, control) = (line(&lines, name), in_picture(role, name));
+        let (x, y) = text.center();
+        assert!(
+            control.contains(x, y),
+            "{name:?} read at {text:?}, shown at {control:?}"
+        );
+        assert!(text.w <= control.w + 4 && text.h <= control.h + 4);
+    }
+    // Every line lies inside the window, and none of it is the secure field's content.
+    for l in &lines {
+        let inside = l.bounds.x >= 0
+            && l.bounds.y >= 0
+            && l.bounds.x + l.bounds.w <= window.w
+            && l.bounds.y + l.bounds.h <= window.h;
+        assert!(inside, "{l:?} in {window:?}");
+        assert!(!l.text.contains("hunter2"), "{l:?}");
+    }
+
+    // A part of the window: the same text at the same place, and nothing from outside it.
+    let rows = in_picture(Role::Text, "Row 3");
+    let region = Rect {
+        x: 0,
+        y: rows.y - 2 * rows.h,
+        w: window.w,
+        h: 5 * rows.h,
+    };
+    let part = text_in(&*b, &fx, Some(region)).expect("Tesseract is there");
+    let (whole, cut) = (line(&lines, "Row 3"), line(&part, "Row 3"));
+    assert!(
+        (whole.x - cut.x).abs() <= 3 && (whole.y - cut.y).abs() <= 3,
+        "{whole:?} and {cut:?}"
+    );
+    assert!(part.iter().all(|l| {
+        let (_, y) = l.bounds.center();
+        y >= region.y && y <= region.y + region.h
+    }));
+    assert!(!part.iter().any(|l| l.text.contains("Save")), "{part:#?}");
     b.release(fx.window());
 }
 
@@ -874,14 +1030,256 @@ fn set_accessibility(on: bool) {
 fn the_accessibility_setting_of_the_desktop_is_read() {
     let Some(_screen) = screen() else { return };
     // Only on a bus of its own: the person's own setting is never changed by a test.
-    if std::env::var("NOYCE_DESKTOP_MUST_RUN").as_deref() != Ok("1") {
+    if !must_run() {
         eprintln!("skipped: set NOYCE_DESKTOP_MUST_RUN=1 under dbus-run-session");
         return;
     }
     set_accessibility(false);
-    assert!(noyce_platform::desktop::accessibility_setting_off());
+    assert!(accessibility_setting_off());
     set_accessibility(true);
-    assert!(!noyce_platform::desktop::accessibility_setting_off());
+    assert!(!accessibility_setting_off());
+}
+
+/// The Qt window, which describes itself. On a bus of its own the desktop's setting says so,
+/// as on a person's desktop; elsewhere Qt's own variable does, and no setting is touched.
+fn open_qt() -> (Arc<dyn DesktopBackend>, Fixture, DesktopNode) {
+    let b = backend();
+    if must_run() {
+        set_accessibility(true);
+    }
+    let told = if must_run() {
+        QtTold::ByTheDesktop
+    } else {
+        QtTold::AlwaysOn
+    };
+    let fx = spawn_qt(&*b, told);
+    let root = read(&*b, &fx, has(Role::Button, "Save"));
+    (b, fx, root)
+}
+
+#[test]
+fn a_qt_window_is_read_and_used() {
+    let Some(_screen) = screen() else { return };
+    if !qt() {
+        return;
+    }
+    let (b, mut fx, mut root) = open_qt();
+    let window = fx.window();
+    let ours = listed(&*b, &fx);
+    assert_eq!((ours.title.as_str(), ours.pid), (QT_TITLE, fx.pid()));
+    assert_eq!(root.role, Role::Window);
+    assert_eq!(root.name, QT_TITLE);
+
+    let save = find(&root, Role::Button, "Save");
+    assert!(save.actions.contains(&ActionKind::Invoke), "{save:?}");
+    assert!(save.states.enabled && !save.states.offscreen, "{save:?}");
+    let proxy = find(&root, Role::Edit, "Proxy address");
+    assert!(proxy.actions.contains(&ActionKind::SetValue), "{proxy:?}");
+    assert_eq!(proxy.value.as_deref(), Some(""));
+    let check = find(&root, Role::CheckBox, "Use a proxy server");
+    assert_eq!(check.states.checked, Some(false));
+    assert!(check.actions.contains(&ActionKind::Toggle), "{check:?}");
+    // Positions are screen pixels inside the window.
+    for control in [save, proxy, check] {
+        let (x, y) = control.bounds.expect("bounds").center();
+        assert!(ours.bounds.contains(x, y), "{x},{y} in {:?}", ours.bounds);
+    }
+
+    // Qt's secure field is one too: never read, never written.
+    let password = find(&root, Role::Edit, "Password");
+    assert!(password.states.password, "{password:?}");
+    assert_eq!(password.value, None);
+    assert!(!password.actions.contains(&ActionKind::SetValue));
+    assert!(!format!("{root:?}").contains("hunter2"));
+    let refused = b.act(window, password.handle, &Action::SetValue("x".into()));
+    assert!(
+        matches!(refused, Err(Error::DesktopNoPattern)),
+        "{refused:?}"
+    );
+
+    b.act(window, save.handle, &Action::Invoke).expect("invoke");
+    assert_eq!(fx.until(|i| i.clicks == 1).clicks, 1);
+    b.act(
+        window,
+        proxy.handle,
+        &Action::SetValue("10.0.0.1 Grüße".into()),
+    )
+    .expect("set value");
+    assert_eq!(fx.until(|i| !i.proxy.is_empty()).proxy, "10.0.0.1 Grüße");
+    b.act(window, check.handle, &Action::Toggle)
+        .expect("toggle");
+    assert!(fx.until(|i| i.checked).checked);
+    let volume = find(&root, Role::Slider, "Volume");
+    assert_eq!(volume.value.as_deref(), Some("0"));
+    b.act(window, volume.handle, &Action::SetValue("40".into()))
+        .expect("slide");
+    // The app says how far its slider is where the GTK window says how far its log is scrolled.
+    assert_eq!(fx.until(|i| i.scrolled == 40).scrolled, 40);
+    assert_eq!(fx.inside().password, "hunter2");
+
+    // Qt names a dropdown after what is chosen in it. Noyce names it after its label, as a
+    // person would, and gives the choice as its value.
+    let mode = find(&root, Role::ComboBox, "Mode");
+    assert_eq!(mode.value.as_deref(), Some("Auto"));
+    assert!(
+        mode.actions.contains(&ActionKind::ExpandCollapse),
+        "{mode:?}"
+    );
+    fx.tell("mode 1");
+
+    // What changed is read back, and an agent is shown it as it is shown a GTK window.
+    root = read(&*b, &fx, |r| {
+        r.find(&|n| n.role == Role::CheckBox && n.states.checked == Some(true))
+            .is_some()
+            && r.find(&|n| n.value.as_deref() == Some("Manual")).is_some()
+    });
+    assert_eq!(
+        find(&root, Role::CheckBox, "Use a proxy server")
+            .states
+            .checked,
+        Some(true)
+    );
+    assert_eq!(
+        find(&root, Role::Edit, "Proxy address").value.as_deref(),
+        Some("10.0.0.1 Grüße")
+    );
+    assert_eq!(
+        find(&root, Role::Slider, "Volume").value.as_deref(),
+        Some("40")
+    );
+    assert_eq!(
+        find(&root, Role::ComboBox, "Mode").value.as_deref(),
+        Some("Manual")
+    );
+    IdBook::new().assign(&mut root);
+    let text = render(&listed(&*b, &fx), &root).text();
+    assert!(text.contains("button \"Save\""), "{text}");
+    assert!(text.contains("\"Password\" value=[hidden]"), "{text}");
+    assert!(text.contains("\"Mode\" value=\"Manual\""), "{text}");
+
+    // A menu of the menu bar opens, and what is in it can be chosen.
+    let file = find(&root, Role::MenuItem, "File");
+    assert!(file.actions.contains(&ActionKind::Invoke), "{file:?}");
+    let clear = find(&root, Role::MenuItem, "Clear");
+    assert!(clear.states.offscreen, "{clear:?}");
+    b.act(window, file.handle, &Action::Invoke).expect("open");
+    let shown = |root: &DesktopNode| !find(root, Role::MenuItem, "Clear").states.offscreen;
+    assert!(shown(&read(&*b, &fx, shown)), "the menu did not open");
+    b.act(window, clear.handle, &Action::Invoke)
+        .expect("choose");
+    assert_eq!(fx.until(|i| i.proxy.is_empty()).proxy, "");
+    // Shown once more, the menu closes.
+    b.act(window, file.handle, &Action::Invoke).expect("close");
+    assert!(!shown(&read(&*b, &fx, |root| !shown(root))));
+
+    // The app changes by itself, and says so.
+    let seq = b.snapshot(window).expect("snapshot").seq;
+    assert!(!fx.tell("check 0").checked);
+    b.wait_change(window, seq, Duration::from_secs(3))
+        .expect("change seen");
+
+    // Real keys and clicks land where Qt says its controls are, and never in its secure field.
+    if real_input() {
+        b.bring_to_front(window).expect("front");
+        fx.tell("focus proxy");
+        b.act(window, 0, &Action::TypeText("Grüße 1".into()))
+            .expect("type");
+        assert_eq!(fx.until(|i| i.proxy.ends_with('1')).proxy, "Grüße 1");
+        let (x, y) = find(&root, Role::Button, "Save")
+            .bounds
+            .expect("bounds")
+            .center();
+        b.act(window, 0, &Action::ClickAt { x, y }).expect("click");
+        assert_eq!(fx.until(|i| i.clicks == 2).clicks, 2);
+        fx.tell("focus password");
+        let refused = b.act(window, 0, &Action::TypeText("x".into()));
+        assert!(
+            matches!(refused, Err(Error::DesktopSecureFocus)),
+            "{refused:?}"
+        );
+        assert_eq!(fx.inside().password, "hunter2");
+    }
+    b.release(window);
+}
+
+#[test]
+fn an_app_that_says_nothing_is_listed_and_not_typed_into() {
+    let Some(_screen) = screen() else { return };
+    // Only on a bus of its own: the person's own setting is never changed by a test.
+    if !must_run() {
+        eprintln!("skipped: set NOYCE_DESKTOP_MUST_RUN=1 under dbus-run-session");
+        return;
+    }
+    if !qt() {
+        return;
+    }
+    let b = backend();
+    set_accessibility(false);
+    // An app that cannot reach the accessibility bus says nothing, whatever it is made with.
+    let mut silent = spawn_qt(&*b, QtTold::CutOff);
+    let window = silent.window();
+    // It is listed, with its place, and that is all there is to read.
+    let ours = listed(&*b, &silent);
+    assert_eq!((ours.title.as_str(), ours.pid), (QT_TITLE, silent.pid()));
+    assert!(ours.bounds.w > 100 && ours.bounds.h > 100, "{ours:?}");
+    std::thread::sleep(Duration::from_millis(500));
+    let tree = b.snapshot(window).expect("snapshot");
+    assert_eq!(tree.root.role, Role::Window);
+    assert_eq!(tree.root.name, QT_TITLE);
+    assert!(tree.root.children.is_empty(), "{:#?}", tree.root);
+    // An agent is then told that the setting is off, which may be why.
+    assert!(accessibility_setting_off());
+    // Nothing is typed into it: the keyboard may be in a secure field, and it is.
+    if real_input() {
+        silent.tell("focus password");
+        let refused = b.act(window, 0, &Action::TypeText("x".into()));
+        assert!(
+            matches!(refused, Err(Error::DesktopPermission(_))),
+            "{refused:?}"
+        );
+        assert_eq!(silent.inside().password, "hunter2");
+    }
+    // Its picture can still be taken.
+    let picture = b.capture(window, None).expect("capture");
+    assert_eq!(
+        (picture.width, picture.height),
+        (ours.bounds.w as u32, ours.bounds.h as u32)
+    );
+    b.release(window);
+    drop(silent);
+
+    // A Qt app that can reach the bus, with the setting still off: an older Qt 5 heeds the
+    // setting and says nothing, a later one describes itself all the same. Both are fine.
+    let plain = spawn_qt(&*b, QtTold::ByTheDesktop);
+    std::thread::sleep(Duration::from_secs(1));
+    let said = b.snapshot(plain.window()).expect("snapshot").root;
+    let heeds = said.children.is_empty();
+    eprintln!(
+        "with the accessibility setting off, this Qt {}",
+        if heeds {
+            "says nothing"
+        } else {
+            "describes itself all the same"
+        }
+    );
+    b.release(plain.window());
+    drop(plain);
+
+    // Qt's own variable makes an app describe itself whatever the desktop says.
+    let told = spawn_qt(&*b, QtTold::AlwaysOn);
+    let root = read(&*b, &told, has(Role::Button, "Save"));
+    find(&root, Role::Edit, "Proxy address");
+    assert!(accessibility_setting_off());
+    b.release(told.window());
+    drop(told);
+
+    // And so does the setting, for an app started after it was turned on.
+    set_accessibility(true);
+    let told = spawn_qt(&*b, QtTold::ByTheDesktop);
+    let root = read(&*b, &told, has(Role::Button, "Save"));
+    find(&root, Role::CheckBox, "Use a proxy server");
+    assert!(!accessibility_setting_off());
+    b.release(told.window());
 }
 
 #[test]

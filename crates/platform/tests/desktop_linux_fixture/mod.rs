@@ -1,5 +1,6 @@
 //! A small GTK 3 window in a process of its own, for the Linux desktop tests. It needs what a
-//! GTK desktop has anyway: Python, the GTK library and the accessibility service.
+//! GTK desktop has anyway: Python, the GTK library and the accessibility service. A second
+//! window is made with Qt (PyQt5), which describes itself in its own way.
 
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -8,8 +9,10 @@ use std::time::{Duration, Instant};
 use noyce_core::desktop::{WindowInfo, WindowRef};
 use noyce_platform::desktop::DesktopBackend;
 
-/// The window title.
+/// The title of the GTK window.
 pub(crate) const TITLE: &str = "Noyce Desktop Fixture";
+/// The title of the Qt window.
+pub(crate) const QT_TITLE: &str = "Noyce Qt Fixture";
 
 /// What the window's controls hold, as the app itself sees them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,18 +115,60 @@ fn accessibility_bus() -> String {
     .expect("accessibility bus")
 }
 
-/// Starts the fixture and waits until the backend lists its window.
+/// Starts the GTK window and waits until the backend lists it.
 pub(crate) fn spawn(backend: &dyn DesktopBackend, wayland: bool, args: &[&str]) -> Fixture {
-    let script = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/desktop_linux_fixture/fixture.py"
-    );
-    let mut child = Command::new("python3")
-        .arg(script)
+    let mut command = python("fixture.py");
+    command
         .args(args)
         .env("AT_SPI_BUS_ADDRESS", accessibility_bus())
         .env("GDK_BACKEND", if wayland { "wayland" } else { "x11" })
-        .env("GDK_SCALE", "1")
+        .env("GDK_SCALE", "1");
+    start(backend, command, TITLE)
+}
+
+/// What a Qt app is told about describing its controls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QtTold {
+    /// What the desktop says: its accessibility setting, as the app starts. Qt 5.15.3 (Ubuntu
+    /// 22.04) heeds it; Qt 5.15.13 (Ubuntu 24.04) describes itself whatever it says.
+    ByTheDesktop,
+    /// Qt's own variable, which makes it describe itself whatever the desktop says.
+    AlwaysOn,
+    /// Nothing: it cannot reach the session bus, and so not the accessibility bus either.
+    CutOff,
+}
+
+/// Starts the Qt window, on X11, and waits until the backend lists it. Qt finds the
+/// accessibility bus through the session bus.
+pub(crate) fn spawn_qt(backend: &dyn DesktopBackend, told: QtTold) -> Fixture {
+    const ALWAYS_ON: &str = "QT_LINUX_ACCESSIBILITY_ALWAYS_ON";
+    let mut command = python("qt_fixture.py");
+    command
+        .env_remove("AT_SPI_BUS_ADDRESS")
+        .env_remove(ALWAYS_ON)
+        .env("QT_QPA_PLATFORM", "xcb")
+        .env("QT_SCALE_FACTOR", "1");
+    match told {
+        QtTold::ByTheDesktop => {}
+        QtTold::AlwaysOn => {
+            command.env(ALWAYS_ON, "1");
+        }
+        QtTold::CutOff => {
+            command.env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent");
+        }
+    }
+    start(backend, command, QT_TITLE)
+}
+
+fn python(script: &str) -> Command {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/desktop_linux_fixture");
+    let mut command = Command::new("python3");
+    command.arg(std::path::Path::new(folder).join(script));
+    command
+}
+
+fn start(backend: &dyn DesktopBackend, mut command: Command, title: &str) -> Fixture {
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -139,7 +184,7 @@ pub(crate) fn spawn(backend: &dyn DesktopBackend, wayland: bool, args: &[&str]) 
     let until = Instant::now() + Duration::from_secs(10);
     loop {
         let listed = backend.windows().expect("windows");
-        let ours = |w: &&WindowInfo| w.pid == fixture.pid() && w.title == TITLE;
+        let ours = |w: &&WindowInfo| w.pid == fixture.pid() && w.title == title;
         if let Some(found) = listed.iter().find(ours) {
             fixture.window = found.window;
             return fixture;
