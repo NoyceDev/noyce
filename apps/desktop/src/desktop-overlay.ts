@@ -312,7 +312,7 @@ export function askPage(): string {
   return page(
     '<main><div id="all"></div><p id="note" role="status"></p></main>',
     `
-main{box-sizing:border-box;width:100%;padding:12px 14px 14px;border-radius:14px;background:rgba(14,18,14,.96);color:#eef5ea;border:1px solid rgba(134,239,172,.32);opacity:0;transition:opacity 220ms ease-out}
+main{box-sizing:border-box;width:100%;padding:12px 14px 14px;border-radius:14px;background:#0e120e;color:#eef5ea;border:1px solid rgba(134,239,172,.32);opacity:0;transition:opacity 220ms ease-out}
 main.shown{opacity:1}
 section+section{margin-top:12px;padding-top:12px;border-top:1px solid rgba(134,239,172,.18)}
 h2{margin:0 0 4px;font-size:11px;font-weight:600;letter-spacing:.02em;color:#86efac}
