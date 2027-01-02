@@ -68,7 +68,8 @@ const day = (iso: string): string => new Date(iso).toLocaleString([], { dateStyl
  */
 export async function connectBehindStartPage(window: BrowserWindow, dark: boolean, connect: () => Promise<string>, quit: () => void, chats?: { updating: () => boolean; goBack: (copy: string) => Promise<void> }): Promise<string> {
   // The console may be ready first and take the page's place, which ends this load.
-  const show = (now: Start): Promise<void> => window.loadURL(startPage(dark, now)).catch(() => {});
+  let shown: Promise<void> = Promise.resolve();
+  const show = (now: Start): Promise<void> => (shown = window.loadURL(startPage(dark, now)).catch(() => {}));
   let answer: (goBack: boolean) => void = () => {};
   let quitting = false;
   window.webContents.on('will-navigate', (_event, target) => {
@@ -84,7 +85,9 @@ export async function connectBehindStartPage(window: BrowserWindow, dark: boolea
       clearInterval(watch);
       void show({ is: 'updating' });
     }, 500);
-    try { return await work(); } finally { clearInterval(watch); }
+    // The page is let finish loading before the console takes its place: Electron reports a load
+    // that was cut off to the load that follows, and the console's own load then counts as failed.
+    try { return await work(); } finally { clearInterval(watch); await shown; }
   };
   let copy: string | null = null;
   for (;;) {
