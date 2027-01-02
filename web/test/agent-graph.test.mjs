@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  CARD_H, CARD_W, COL_GAP, edgePath, expandAfter, fitTransform, focusNode, formatDuration, formatStatsLine, handoffLabel, initialView, layoutGraph, moreLabel, navigate,
+  CALL_OUTCOME, CARD_H, CARD_W, COL_GAP, KIND_ICON, KIND_LABEL, computerUseText, edgePath, expandAfter, fitTransform, focusNode, formatDuration, formatStatsLine, handoffLabel, initialView, layoutGraph, moreLabel, navigate,
   parseGraph, parseSessionDetail, revealTransform, summaryLine, treeRows, treeTrunk, viewRect, visibleEdges, visibleIds, zoomAt,
 } from '../app-ui/ui/agent-graph.ts';
 
@@ -172,6 +172,46 @@ test('stats and session detail parse and format cleanly', () => {
   });
   assert.equal(detail.turns.length, 1);
   assert.equal(detail.turns[0].steps[0].title, 'Read');
+});
+
+test('computer use is a card under its session with its counts, and unknown counts are not zero', () => {
+  const list = [{ at: '2026-12-04T14:00:00Z', title: 'Open Photoshop' }, { at: '2026-12-04T14:01:00Z', title: 'Run 2 steps', detail: 'Clicking Crop, Typing into Search', outcome: 'failed' },
+    { at: '2026-12-04T14:02:00Z', title: 'Use the computer', outcome: 'made up' }, { title: 'No time' },
+    { at: '2026-12-04T14:03:00Z', title: 'Run 1 step', outcome: 'refused' }, { at: '2026-12-04T14:04:00Z', title: 'Read the window', outcome: 'not_answered' },
+    { at: '2026-12-04T14:05:00Z', title: 'Run 4 steps', outcome: 'partial' }, { at: '2026-12-04T14:06:00Z', title: 'Run 1 step', outcome: 'stopped' },
+    { at: '2026-12-04T14:07:00Z', title: 'Read the window', outcome: 'toString' }];
+  const g = parseGraph({
+    nodes: [
+      n('chat', 'chat', 1),
+      n('s1', 'session', 2, 'chat'),
+      n('use', 'computer_use', 3, 's1', { title: 'Computer use: Photoshop', status: 'working', agent: 'claude-code',
+        computer_use: { calls: 12, duration_ms: 240000, actions: { looked: 3, acted: 4, pictures: 1, opened: 1, steps: 9 }, stopped: false, hidden_calls: 0, list } }),
+      n('old', 'computer_use', 3, 's1', { computer_use: { calls: 1, duration_ms: 0, stopped: true, hidden_calls: 0, list: [] } }),
+      n('worker', 'worker', 2, 'chat', { computer_use: { calls: 3 } }),
+    ],
+    edges: [{ from: 's1', to: 'use', kind: 'spawned' }, { from: 's1', to: 'old', kind: 'spawned' }],
+  });
+  const use = g.nodes.find((node) => node.id === 'use');
+  assert.equal(use.kind, 'computer_use');
+  assert.equal(KIND_LABEL.computer_use, 'Computer use');
+  assert.equal(KIND_ICON.computer_use, 'pointer');
+  assert.equal(g.edges.length, 2);
+  assert.equal(computerUseText(use.computer_use), '12 calls · 1 app opened · looked 3 times · acted 4 times (9 steps) · 1 picture');
+  assert.deepEqual(use.computer_use.list.map((call) => [call.title, call.detail, call.outcome]),
+    [['Open Photoshop', '', undefined], ['Run 2 steps', 'Clicking Crop, Typing into Search', 'failed'], ['Use the computer', '', undefined],
+      ['Run 1 step', '', 'refused'], ['Read the window', '', 'not_answered'], ['Run 4 steps', '', 'partial'], ['Run 1 step', '', 'stopped'], ['Read the window', '', undefined]]);
+  assert.deepEqual(use.computer_use.list.map((call) => CALL_OUTCOME[call.outcome]),
+    [undefined, 'Failed', undefined, 'Not allowed', 'No answer', 'Not all steps ran', 'Stopped by you', undefined]);
+  const old = g.nodes.find((node) => node.id === 'old').computer_use;
+  assert.equal(old.actions, undefined);
+  assert.equal(old.stopped, true);
+  assert.equal(computerUseText(old), '1 call', 'counts the history does not hold are left out');
+  assert.equal(g.nodes.find((node) => node.id === 'worker').computer_use, undefined, 'only a computer use card carries it');
+  const layout = layoutGraph(g);
+  assert.equal(layout.rects.get('use').x - layout.rects.get('s1').x, CARD_W + COL_GAP, 'in the column right of its session');
+  assert.equal(navigate(layout, g.nodes, 'use', 'ArrowLeft'), 's1');
+  assert.equal(focusNode(g.nodes), 'use', 'the graph opens at a computer use that is still going');
+  assert.deepEqual(treeRows(g.nodes).map((row) => [row.node.id, row.depth]), [['chat', 0], ['s1', 1], ['use', 2], ['old', 2], ['worker', 1]]);
 });
 
 test('the narrow list shows the same nodes indented, and folds', () => {

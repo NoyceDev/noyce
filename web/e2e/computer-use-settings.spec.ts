@@ -77,3 +77,67 @@ test('an app can be marked look-only and unmarked', async ({ page }) => {
   await expect(remove).toBeHidden();
   await expect(page.getByRole('heading', { name: 'Apps to look at only' })).toBeFocused();
 });
+
+// At phone width Settings is a list of pages: this one opens from it, fits the screen, and an app
+// with a long name is removed with a button large enough for a finger. What a phone connected to
+// the computer is shown is in computer-use-phone.spec.ts.
+test('on a narrow screen the page opens from the settings list, and an app is removed', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.goto(`${daemon.consoleUrl}#/settings`);
+  await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('group', { name: 'Agents', exact: true }).getByRole('button', { name: 'Computer use', exact: true }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Computer use' })).toBeVisible();
+  for (const list of ['Apps you allowed', 'Apps to look at only', 'Routines']) await expect(page.getByRole('heading', { name: list, exact: true })).toBeVisible();
+  const name = 'com.example.averylongprogramnamewithnospacesorhyphensinit.helperservice';
+  await page.getByRole('textbox', { name: 'Program name' }).fill(name);
+  await page.getByRole('button', { name: 'Add', exact: true }).click();
+  const remove = page.getByRole('button', { name: `Remove ${name} from apps to look at only` });
+  await expect(remove).toBeVisible();
+  expect(await page.evaluate(() => {
+    const body = document.querySelector('.set-body')!;
+    return document.documentElement.scrollWidth <= innerWidth && body.scrollWidth <= body.clientWidth;
+  })).toBe(true);
+  expect((await remove.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await remove.click();
+  await page.getByRole('alertdialog', { name: `Allow actions in ${name}?` }).getByRole('button', { name: 'Remove', exact: true }).click();
+  await expect(remove).toBeHidden();
+  await expect(page.getByRole('heading', { name: 'Apps to look at only' })).toBeFocused();
+});
+
+// The two settings that ask less: on only after a warning the person agrees to, off at once.
+for (const it of [
+  { name: 'Use every app without asking', ask: 'Use every app without asking?', warns: 'This includes terminals, where an agent can run any command', action: 'Use every app without asking', set: 'desktop_allow_all_set' },
+  { name: 'Do not ask before steps that cannot be undone', ask: 'Stop asking before steps that cannot be undone?', warns: 'Nothing can take these steps back.', action: 'Stop asking', set: 'desktop_step_questions_set' },
+]) test(`"${it.name}" is turned on only after its warning, and off at once`, async ({ page }) => {
+  await open(page);
+  const one = page.getByRole('switch', { name: it.name, exact: true });
+  const note = page.getByRole('note').filter({ hasText: 'Agents in your chats can use every app now.' });
+  await expect(one).toHaveAttribute('aria-checked', 'false');
+  await expect(note).toHaveCount(0);
+
+  await one.click();
+  const ask = page.getByRole('alertdialog', { name: it.ask });
+  await expect(ask).toContainText(it.warns);
+  await expect(ask.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
+  await ask.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(ask).toBeHidden();
+  await expect(one).toHaveAttribute('aria-checked', 'false');
+  await reopen(page);
+  await expect(one).toHaveAttribute('aria-checked', 'false');
+
+  await one.click();
+  const saved = page.waitForResponse((r) => r.url().includes('/api/v1/command') && r.request().postData()?.includes(it.set) === true);
+  await ask.getByRole('button', { name: it.action, exact: true }).click();
+  expect((await saved).ok()).toBe(true);
+  await expect(ask).toBeHidden();
+  await expect(one).toHaveAttribute('aria-checked', 'true');
+  await reopen(page);
+  await expect(one).toHaveAttribute('aria-checked', 'true');
+  // With every app allowed, the list of allowed apps says it only matters when this is off.
+  await expect(note).toHaveCount(it.set === 'desktop_allow_all_set' ? 1 : 0);
+
+  await one.click();
+  await expect(page.getByRole('alertdialog')).toHaveCount(0);
+  await expect(one).toHaveAttribute('aria-checked', 'false');
+  await reopen(page);
+  await expect(one).toHaveAttribute('aria-checked', 'false');
+});

@@ -14,6 +14,10 @@ export type DesktopAccess = {
   grants: DesktopGrant[];
   sensitive: string[];
   show_pointer: boolean;
+  /** Agents use every app without asking for each. A computer from before this setting leaves it out. */
+  allow_all?: boolean;
+  /** No question before a step that cannot be undone. */
+  skip_step_questions?: boolean;
   routines: DesktopRoutine[];
   /** False: this computer has no screen Noyce can use. */
   available: boolean;
@@ -22,6 +26,31 @@ export type DesktopAccess = {
 };
 
 export type DesktopStatus = { active: boolean; locked: boolean; chat: string; agent: string; app: string; step: string };
+
+/**
+ * The two settings that ask less. Each is off until the person reads what it gives up and agrees;
+ * turning one off needs no question. `stays` is what the setting does not change.
+ */
+export const ASK_LESS = [
+  {
+    key: 'allow_all', set: 'desktop_allow_all_set',
+    title: 'Use every app without asking',
+    desc: 'Agents in your chats use any app, and open apps, without asking for each one. Terminals too, where an agent can run any command.',
+    ask: 'Use every app without asking?',
+    gives: 'Agents in your chats will look at, click and type in any app, and open apps, without asking for each one. This includes terminals, where an agent can run any command, outside the limits its own permissions set.',
+    stays: 'Password managers, banking apps and apps you marked look-only stay look-only. Noyce itself and windows that run as administrator are never used. Steps that cannot be undone are still asked about, unless you turn that off too. Jake is not covered: he keeps to the apps you gave him.',
+    action: 'Use every app without asking',
+  },
+  {
+    key: 'skip_step_questions', set: 'desktop_step_questions_set',
+    title: 'Do not ask before steps that cannot be undone',
+    desc: 'Steps such as Send, Delete and Pay run without a question.',
+    ask: 'Stop asking before steps that cannot be undone?',
+    gives: 'Agents in your chats will send, delete and pay without a question, and delete past the bin. Nothing can take these steps back.',
+    stays: 'Jake is not covered: he still asks.',
+    action: 'Stop asking',
+  },
+] as const;
 
 const LEVELS = { view: 'Look', click: 'Look and click', full: 'Look, click and type' };
 

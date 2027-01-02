@@ -8,7 +8,8 @@ const require=createRequire(import.meta.url), ts=require('typescript');
 const code=ts.transpileModule(readFileSync(new URL('../app-ui/ui/computer-use.ts',import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
 const module={exports:{}};
 vm.runInNewContext(code,{module,exports:module.exports,Date,Map});
-const {grantText,grantsByApp,appNameHint,unavailableText}=module.exports;
+const {grantText,grantsByApp,appNameHint,unavailableText,ASK_LESS}=module.exports;
+const page=readFileSync(new URL('../app-ui/screens/ComputerUseSettings.tsx',import.meta.url),'utf8');
 const grant=(over)=>({app:'notepad.exe',grantee:'agents',level:'view',scope:{kind:'always'},granted_at:'2027-01-01T10:00:00Z',...over});
 
 test('a permission says what, who and how long',()=>{
@@ -36,4 +37,36 @@ test('an unavailable computer says why when it can',()=>{
 test('an app with two permissions has one row',()=>{
   const rows=grantsByApp([grant({}),grant({app:'calc.exe'}),grant({grantee:'jake'})]);
   assert.equal(rows.map(([app,list])=>`${app} ${list.length}`).join(),'notepad.exe 2,calc.exe 1');
+});
+
+test('the two settings that ask less say what is given up, and the button names the action',()=>{
+  const [every,steps]=ASK_LESS;
+  assert.equal(ASK_LESS.length,2);
+  assert.deepEqual([every.key,every.set,every.title,every.action],['allow_all','desktop_allow_all_set','Use every app without asking','Use every app without asking']);
+  assert.match(every.gives,/any app/);
+  assert.match(every.gives,/terminals, where an agent can run any command/);
+  assert.match(every.stays,/Password managers, banking apps and apps you marked look-only stay look-only/);
+  assert.match(every.stays,/Jake is not covered/);
+  assert.deepEqual([steps.key,steps.set,steps.title,steps.action],['skip_step_questions','desktop_step_questions_set','Do not ask before steps that cannot be undone','Stop asking']);
+  assert.match(steps.gives,/send, delete and pay without a question/);
+  assert.match(steps.gives,/Nothing can take these steps back/);
+  for(const it of ASK_LESS){
+    assert.ok(it.ask.endsWith('?'),it.ask);
+    // Plain words, and never a picture character.
+    assert.doesNotMatch(`${it.title}${it.desc}${it.ask}${it.gives}${it.stays}${it.action}`,/[^\x20-\x7e]/);
+  }
+});
+
+test('asking less is turned on through the warning only, and off at once',()=>{
+  // On opens the warning; only its button sends "on".
+  assert.match(page,/onChange=\{\(next\) => \(next \? setAsking\(it\) : turnOff\(\)\)\}/);
+  assert.equal(page.match(/on: true \}, 'turn it on'/g)?.length,1);
+  assert.match(page,/<Confirm title=\{asking\.ask\} body=\{asking\.gives\} action=\{asking\.action\} /);
+  assert.match(page,/onConfirm=\{\(\) => send\(\{ type: asking\.set, on: true \}/);
+  assert.match(page,/const turnOff = \(\) => send\(\{ type: it\.set, on: false \}/);
+  // A phone shows words and Turn off, never a switch that could ask for "on".
+  assert.match(page,/\{phone \? <>\s*<span className="status">\{isOn \? 'On' : 'Off'\}<\/span>\s*\{isOn && <button[^>]*onClick=\{\(\) => \{ void turnOff\(\); \}\}>Turn off<\/button>\}/);
+  assert.match(page,/\{phone && !isOn && <span className="desc-line">Turn it on in Noyce on the computer\.<\/span>\}/);
+  assert.match(page,/access\.allow_all && <p className="set-card-note desktop-all-note" role="note">/);
+  assert.match(page,/While the agent is thinking between steps, press Ctrl\+Alt\+Esc \(Control\+Option\+Esc on a Mac\) or Stop\./);
 });

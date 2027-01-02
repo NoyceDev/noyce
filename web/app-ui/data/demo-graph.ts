@@ -1,7 +1,8 @@
 // Demo agent graphs for the website demo, in the shape the daemon's `agent_graph` command answers.
 // The story matches the rest of the demo: the checkout chat ran on Claude Code, which started two
-// subagents, hit its limit and handed off to Codex; Codex is now waiting for a permission, one
-// earlier test run failed, and a Codex worker fixed the flaky cart test.
+// subagents, looked at the checkout page in the browser app, hit its limit and handed off to Codex;
+// Codex is now waiting for a permission, one earlier test run failed, and a Codex worker fixed the
+// flaky cart test.
 
 type Node = Record<string, unknown> & { id: string; kind: string; parent?: string };
 type Edge = { from: string; to: string; kind: string; at?: string; reason?: string };
@@ -50,6 +51,17 @@ function chatGraph(): { nodes: Node[]; edges: Edge[] } {
     input: 'Read the address API and list inputs that could break the picker (empty lines, very long names, missing postcode).',
     output: 'Found 3 edge cases: empty second line, names over 80 characters, and addresses without a postcode.',
     links: [{ kind: 'open_chat', label: 'Open subagent', target: 'checkout-sub-2' }] }, 'spawned');
+  add({ id: 'computer_use:demo-1', kind: 'computer_use', rank: 3, parent: 'session:claude-code:demo', title: 'Computer use: Firefox', subtitle: '6 calls', status: 'done',
+    agent: 'claude-code', model: 'claude-opus-4-5', chat_id: 'checkout', started_at: at(70), updated_at: at(67),
+    computer_use: { calls: 6, duration_ms: 3 * 60000, actions: { looked: 2, acted: 1, pictures: 1, opened: 1, steps: 3 }, stopped: false, hidden_calls: 0, list: [
+      { at: at(70), title: 'Open Firefox' },
+      { at: at(69.5), title: 'Read the window' },
+      { at: at(69), title: 'Run 3 steps', detail: 'Clicking Checkout, Typing into Address, Pressing a key' },
+      { at: at(68.5), title: 'Run 1 step', outcome: 'refused' },
+      { at: at(68), title: 'Read the window' },
+      { at: at(67), title: 'Take a picture' },
+    ] },
+    links: [{ kind: 'open_chat', label: 'Open chat', target: 'checkout' }] }, 'spawned');
 
   add({ id: 'session:codex:demo', kind: 'session', rank: 2, parent: 'chat:checkout', title: 'Codex · gpt-5-codex', subtitle: `${CODEX_TURNS.length} turns`, status: 'needs_you',
     agent: 'codex', model: 'gpt-5-codex', chat_id: 'checkout', session_id: 'codex:demo', started_at: at(43), updated_at: at(1),
@@ -102,7 +114,7 @@ export function demoAgentGraph(request: Record<string, unknown>): Record<string,
     edges: [{ from: `chat:${id}`, to: `session:${id}`, kind: 'flow' }],
   };
   if (compact && !all && id === 'checkout') {
-    const gone = new Set<string>(['task:prompt:checkout', 'subagent:checkout-sub-1', 'subagent:checkout-sub-2']);
+    const gone = new Set<string>(['task:prompt:checkout', 'subagent:checkout-sub-1', 'subagent:checkout-sub-2', 'computer_use:demo-1']);
     const chat = nodes.find((n) => n.id === 'chat:checkout');
     if (chat) delete chat.parent;
     for (let i = nodes.length - 1; i >= 0; i--) if (gone.has(nodes[i].id)) nodes.splice(i, 1);

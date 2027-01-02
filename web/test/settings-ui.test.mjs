@@ -46,3 +46,17 @@ test('the phone lists every connected integration, read from the desktop', () =>
   for (const name of ['GitHub', 'GitLab', 'Bitbucket', 'Jira', 'Linear', 'Slack', 'Discord']) assert.match(phone, new RegExp(`'${name}'`), name);
   assert.match(settings, /source\.command\(\{ type: 'integrations' \}, 'integrations'\)/);
 });
+
+test('the phone lists Computer use, and the page asks the computer, not the settings API a phone lacks', () => {
+  const settings = readUi('app-ui/screens/Settings.tsx');
+  const phone = settings.match(/const ACCOUNT_SECTIONS: Section\[\] = \[([^\]]*)\]/)?.[1] ?? '';
+  assert.match(phone, /'Computer use'/);
+  assert.match(settings, /\{section === 'Computer use' && <ComputerUseSettings source=\{source\} \/>\}/, 'shown without the desktop settings API');
+  assert.match(settings, /\[[^\]]*'Computer use'[^\]]*\]\.includes\(section\)/, 'no "open Noyce on your desktop" line in its place');
+  const page = readUi('app-ui/screens/ComputerUseSettings.tsx');
+  assert.match(page, /source\.kind === 'account'/);
+  assert.match(page, /source\.command\(\{ type: 'features\.get' \}, 'features'\)/, 'the switch is read over the command channel');
+  const css = readUi('app-ui/app.css');
+  assert.match(css, /\.desktop-access \.set-row > \.grow\s*\{[^}]*overflow-wrap:\s*anywhere/, 'a long program name wraps');
+  assert.match(css, /@media \(max-width: 760px\), \(pointer: coarse\)\s*\{\s*:root\s*\{[^}]*--h-sm:\s*44px/, 'Remove is 44px tall on a phone');
+});

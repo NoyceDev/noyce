@@ -1,11 +1,11 @@
 // The agent graph's data, layout and keyboard moves, kept free of React so tests can drive them.
 // The daemon's `agent_graph` command builds the big-picture graph from stored history
 // (crates/daemon/src/agent_graph.rs); this file lays it out left to right in columns (task, chat,
-// sessions/workers, subagents/permissions/results), decides which cards and edges are on screen,
+// sessions/workers, subagents/permissions/results/computer use), decides which cards and edges are on screen,
 // and moves the keyboard focus.
 
 export type GraphStatus = 'working' | 'needs_you' | 'error' | 'done';
-export type GraphKind = 'task' | 'chat' | 'session' | 'permission' | 'subagent' | 'worker' | 'result' | 'more';
+export type GraphKind = 'task' | 'chat' | 'session' | 'permission' | 'subagent' | 'worker' | 'computer_use' | 'result' | 'more';
 export type GraphEdgeKind = 'flow' | 'handoff' | 'spawned' | 'waiting';
 export type GraphLink = { kind: 'open_chat' | 'open_graph' | 'approve' | 'open_diff' | 'open_url'; label: string; target: string };
 export type CostTrust = 'exact' | 'estimated' | 'api' | 'unknown';
@@ -22,6 +22,26 @@ export type SessionStats = {
   cost_usd?: number;
   cost_trust: CostTrust;
   error_count: number;
+};
+
+/** How a call ended when it did not simply work, in the words shown next to it. */
+export const CALL_OUTCOME = {
+  stopped: 'Stopped by you', failed: 'Failed', refused: 'Not allowed', not_answered: 'No answer', partial: 'Not all steps ran',
+} as const;
+export type CallOutcome = keyof typeof CALL_OUTCOME;
+
+/** One `noyce_desktop` call. The daemon never sends text the agent typed. */
+export type DesktopCall = { at: string; title: string; detail: string; outcome?: CallOutcome };
+
+/** What one use of the computer did, counted by the daemon as the calls came in. */
+export type ComputerUse = {
+  calls: number;
+  duration_ms: number;
+  /** Absent for a chat from before Noyce kept count, whose history does not say what the calls did: an unknown count is not 0. */
+  actions?: { looked: number; acted: number; pictures: number; opened: number; steps: number };
+  stopped: boolean;
+  list: DesktopCall[];
+  hidden_calls: number;
 };
 
 export type SessionStep = {
@@ -79,6 +99,7 @@ export type GraphNode = {
   note?: string;
   approval_id?: string;
   stats?: SessionStats;
+  computer_use?: ComputerUse;
   expand?: { key: string; hidden: number; shown: number };
   links?: GraphLink[];
 };
@@ -97,7 +118,7 @@ export type AgentGraph = {
   expand_step: number;
 };
 
-const KINDS: GraphKind[] = ['task', 'chat', 'session', 'permission', 'subagent', 'worker', 'result', 'more'];
+const KINDS: GraphKind[] = ['task', 'chat', 'session', 'permission', 'subagent', 'worker', 'computer_use', 'result', 'more'];
 const STATUSES: GraphStatus[] = ['working', 'needs_you', 'error', 'done'];
 const EDGE_KINDS: GraphEdgeKind[] = ['flow', 'handoff', 'spawned', 'waiting'];
 const LINK_KINDS: GraphLink['kind'][] = ['open_chat', 'open_graph', 'approve', 'open_diff', 'open_url'];
@@ -124,6 +145,21 @@ function parseStats(raw: unknown): SessionStats | undefined {
   };
 }
 
+function parseComputerUse(raw: unknown): ComputerUse | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const u = raw as Record<string, unknown>;
+  const a = u.actions && typeof u.actions === 'object' ? u.actions as Record<string, unknown> : undefined;
+  return {
+    calls: num(u.calls),
+    duration_ms: num(u.duration_ms),
+    actions: a && { looked: num(a.looked), acted: num(a.acted), pictures: num(a.pictures), opened: num(a.opened), steps: num(a.steps) },
+    stopped: u.stopped === true,
+    list: (Array.isArray(u.list) ? u.list : []).flatMap((c: Record<string, unknown>) => str(c?.at) && str(c.title)
+      ? [{ at: String(c.at), title: String(c.title), detail: str(c.detail) ?? '', outcome: typeof c.outcome === 'string' && Object.hasOwn(CALL_OUTCOME, c.outcome) ? c.outcome as CallOutcome : undefined }] : []),
+    hidden_calls: num(u.hidden_calls),
+  };
+}
+
 /** Reads the daemon's answer, dropping anything malformed rather than trusting it. */
 export function parseGraph(reply: Record<string, unknown>): AgentGraph {
   const nodes: GraphNode[] = [];
@@ -147,6 +183,7 @@ export function parseGraph(reply: Record<string, unknown>): AgentGraph {
       started_at: str(n.started_at), updated_at: str(n.updated_at),
       input: str(n.input), output: str(n.output), note: str(n.note), approval_id: str(n.approval_id),
       stats: parseStats(n.stats),
+      computer_use: kind === 'computer_use' ? parseComputerUse(n.computer_use) : undefined,
       expand: expand && str(expand.key) ? { key: String(expand.key), hidden: Number(expand.hidden) || 0, shown: Number(expand.shown) || 0 } : undefined,
       links: (Array.isArray(n.links) ? n.links : []).flatMap((l: Record<string, unknown>) => LINK_KINDS.includes(l?.kind as GraphLink['kind']) && str(l.target) !== undefined
         ? [{ kind: l.kind as GraphLink['kind'], label: str(l.label) ?? '', target: String(l.target) }] : []),
@@ -348,7 +385,7 @@ export function fitTransform(layout: Pick<Layout, 'width' | 'height'>, w: number
 
 /** The card to open the graph at: what needs the person, else an error, else the newest work. */
 export function focusNode(nodes: GraphNode[]): string | null {
-  const leafKinds: GraphKind[] = ['permission', 'subagent', 'worker', 'result', 'session'];
+  const leafKinds: GraphKind[] = ['permission', 'subagent', 'worker', 'computer_use', 'result', 'session'];
   const pick = (test: (n: GraphNode) => boolean) => nodes.find(test)?.id ?? null;
   const last = (test: (n: GraphNode) => boolean) => [...nodes].reverse().find(test)?.id ?? null;
   return pick((n) => n.kind === 'permission')
@@ -438,12 +475,12 @@ export const STATUS_LABEL: Record<GraphStatus, string> = { working: 'Working', n
 
 export const KIND_LABEL: Record<GraphKind, string> = {
   task: 'Task', chat: 'Chat', session: 'Agent session',
-  permission: 'Permission request', subagent: 'Subagent', worker: 'Worker', result: 'Result', more: 'Folded',
+  permission: 'Permission request', subagent: 'Subagent', worker: 'Worker', computer_use: 'Computer use', result: 'Result', more: 'Folded',
 };
 
 export const KIND_ICON: Record<GraphKind, string> = {
   task: 'issue', chat: 'chats', session: 'computer',
-  permission: 'shield', subagent: 'branch', worker: 'tools', result: 'check', more: 'more',
+  permission: 'shield', subagent: 'branch', worker: 'tools', computer_use: 'pointer', result: 'check', more: 'more',
 };
 
 /** "Switched at 14:02, limit reached". */
@@ -498,6 +535,18 @@ export function formatStatsLine(stats: SessionStats): string {
     const prefix = stats.cost_trust === 'exact' ? '' : '~';
     parts.push(`${prefix}$${stats.cost_usd.toFixed(2)}`);
   }
+  return parts.join(' · ');
+}
+
+/** "12 calls · 1 app opened · looked 3 times · acted 4 times (9 steps) · 2 pictures", leaving out what the history does not hold. */
+export function computerUseText(use: ComputerUse): string {
+  const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  const parts = [count(use.calls, 'call', 'calls')];
+  const a = use.actions;
+  if (a?.opened) parts.push(`${count(a.opened, 'app', 'apps')} opened`);
+  if (a?.looked) parts.push(`looked ${count(a.looked, 'time', 'times')}`);
+  if (a?.acted) parts.push(`acted ${count(a.acted, 'time', 'times')}${a.steps ? ` (${count(a.steps, 'step', 'steps')})` : ''}`);
+  if (a?.pictures) parts.push(count(a.pictures, 'picture', 'pictures'));
   return parts.join(' · ');
 }
 

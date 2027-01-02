@@ -1996,6 +1996,10 @@ button.tool-line:hover { color: var(--text-2); }
 @media (max-width: 760px), (pointer: coarse) { .desktop-strip .btn { min-height: 44px; } }
 .desktop-add { display: flex; gap: var(--s2); width: 340px; max-width: 100%; min-width: 0; }
 .desktop-add input { flex: 1; min-width: 0; }
+/* The page's groups, spaced as the settings page spaces them; a long program name wraps. */
+.desktop-access { display: flex; flex-direction: column; gap: var(--s5); }
+.desktop-access .set-row > .grow { overflow-wrap: anywhere; }
+.desktop-all-note { padding-top: 14px; border-bottom: 1px solid var(--hairline); color: var(--text-2); font-size: var(--t-small); }
 .approval-bar { display: flex; flex-direction: column; gap: var(--s2); margin: 0 var(--s3) var(--s2); }
 .approval-row { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; padding: 10px 14px; border-radius: var(--r-sm); background: var(--raised); border: 1px solid var(--line-strong); }
 .approval-row .grow { min-width: 160px; }
@@ -4052,6 +4056,12 @@ html[data-resizing='true'] body { user-select: none; }
 .ag-tree-text { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.3; }
 .ag-tree-text b { font-size: calc(13.5px * var(--text-scale, 1)); font-weight: 600; }
 .ag-tree-text span { font-size: calc(12px * var(--text-scale, 1)); color: var(--muted); }
+/* Computer use cards (an agent's noyce_desktop calls close together in time) and the calls in their details. */
+.ag-node[data-kind='computer_use'] .ag-node-icon { color: var(--attention); background: color-mix(in srgb, var(--attention) 16%, transparent); }
+.ag-call { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; padding: 6px 8px; font-size: calc(12px * var(--text-scale, 1)); }
+.ag-call .ag-step-sub { flex-basis: 100%; overflow-wrap: anywhere; }
+.ag-call-outcome { color: var(--muted); }
+.ag-call[data-status='error'] .ag-call-outcome { color: var(--danger); }
 
 /* Agent rows stay one line: a long note (no limits yet, not installed) is shortened, the full text is on hover. */
 .agent-menu [role='menu'] > .menu-item .sub.left { flex: 0 1 auto; min-width: 0; max-width: 60%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

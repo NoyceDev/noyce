@@ -1,5 +1,5 @@
 // The Agent graph pane (`graph:<chatId>`, or `graph:all` for every active chat): big-picture
-// cards left to right (task, chat, agent sessions/workers, subagents/permissions/results), built
+// cards left to right (task, chat, agent sessions/workers, subagents/permissions/results/computer use), built
 // by the daemon's `agent_graph` command from stored history. Pan by dragging, zoom with the wheel
 // or the buttons, move between cards with the arrow keys and press Enter for details. Clicking a
 // session or subagent opens a side panel listing its turns and steps. Narrow panes show the same
@@ -13,7 +13,7 @@ import { EmptyState } from './Primitives';
 import { LoadError } from './Skeleton';
 import { agentName, ago, money } from './format';
 import {
-  graphBranches, type GraphFilters, type BranchMode, CARD_H, KIND_ICON, KIND_LABEL, STATUS_LABEL, edgePath, expandAfter, filesText, fitTransform, formatDuration, formatStatsLine, handoffLabel,
+  graphBranches, type GraphFilters, type BranchMode, CALL_OUTCOME, CARD_H, KIND_ICON, KIND_LABEL, STATUS_LABEL, computerUseText, edgePath, expandAfter, filesText, fitTransform, formatDuration, formatStatsLine, handoffLabel,
   inputLabel, layoutGraph, moreLabel, parseGraph, parseSessionDetail, revealTransform, summaryLine, treeRows, treeTrunk,
   initialView, navigate, viewRect, visibleEdges, visibleIds, zoomAt,
   type AgentGraph, type GraphLink, type GraphNode, type GraphStatus, type SessionDetail, type SessionTurn, type Transform,
@@ -97,6 +97,8 @@ function useAgentGraph(source: Source, target: string, expand: Record<string, nu
   useDataChanged(source, ['graph', 'chats', 'approvals', 'workers'], () => void load(true), 300);
   // New agent messages: a cheap stamp check, which redraws only when the graph changed.
   useDataChanged(source, ['messages'], () => void load(false), 1000);
+  // Computer use: each call an agent makes, and a stop, shows on its card.
+  useDataChanged(source, ['desktop'], () => void load(false), 500);
   return { graph, error, loading, reload: () => load(true) };
 }
 
@@ -574,6 +576,7 @@ function Detail({ graphClock, source, node, graph, busy, narrow, onClose, onDeci
   const permission = node.kind === 'permission' && node.approval_id;
   const handoffIn = graph?.edges.find((edge) => edge.kind === 'handoff' && edge.to === node.id);
   const stats = node.stats;
+  const use = node.computer_use;
   return (
     <aside className={`ag-detail${narrow ? ' sheet' : ''}`} ref={ref} tabIndex={-1} aria-label={`Details: ${node.title}`}
       onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); onClose(); } }}>
@@ -592,18 +595,20 @@ function Detail({ graphClock, source, node, graph, busy, narrow, onClose, onDeci
         </section>}
         <p className="ag-status-line" data-status={node.status}>
           <StatusMark status={node.status} errorCount={stats?.error_count} />
-          {node.status === 'done' && !stats?.error_count && <span>Done</span>}
+          {node.status === 'done' && !stats?.error_count && <span>{use?.stopped ? 'Stopped by you' : 'Done'}</span>}
           {node.status === 'needs_you' && <span>{permission ? 'The agent is waiting for your answer.' : 'Waiting for you.'}</span>}
         </p>
         {(node.agent || node.model) && node.kind !== 'session' && <p className="set-desc">{[node.agent ? agentName(node.agent.split(':')[0]) : '', node.model].filter(Boolean).join(' · ')}</p>}
         {handoffIn && <p className="set-desc">{handoffLabel(handoffIn, graphClock)}.</p>}
         <dl className="ag-times">
           {node.started_at && <><dt>Started</dt><dd>{fullTime(node.started_at)}</dd></>}
-          {node.updated_at && node.updated_at !== node.started_at && <><dt>{node.kind === 'permission' ? 'Expires' : 'Last update'}</dt><dd>{fullTime(node.updated_at)}</dd></>}
+          {node.updated_at && node.updated_at !== node.started_at && <><dt>{node.kind === 'permission' ? 'Expires' : use ? 'Last call' : 'Last update'}</dt><dd>{fullTime(node.updated_at)}</dd></>}
           {stats && stats.duration_ms != null && <><dt>Duration</dt><dd>{formatDuration(stats.duration_ms)}</dd></>}
           {stats && stats.cost_usd != null && stats.cost_trust !== 'unknown' && (
             <><dt>Cost</dt><dd>{money(stats.cost_usd, stats.cost_trust)}</dd></>
           )}
+          {use && use.calls > 1 && <><dt>Duration</dt><dd>{formatDuration(use.duration_ms)}</dd></>}
+          {use && <><dt>Activity</dt><dd>{computerUseText(use)}</dd></>}
           {stats && <><dt>Activity</dt><dd>{[
             `${stats.turns} ${stats.turns === 1 ? 'turn' : 'turns'}`,
             stats.tools ? `${stats.tools} ${stats.tools === 1 ? 'tool' : 'tools'}` : '',
@@ -621,6 +626,17 @@ function Detail({ graphClock, source, node, graph, busy, narrow, onClose, onDeci
           <pre className={permission ? undefined : 'prose'}>{node.output}</pre>
         </section>}
         {(node.note || sessionDetail?.note) && <p className="ag-note-inline">{sessionDetail?.note || node.note}</p>}
+        {use && use.list.length > 0 && <section className="ag-block" aria-label="Calls">
+          <h4>Calls ({use.calls}{use.hidden_calls > 0 ? `, ${use.hidden_calls} earlier omitted` : ''})</h4>
+          <ul className="ag-step-list">
+            {use.list.map((call, index) => <li key={index} className="ag-step-item ag-call" data-status={call.outcome === 'failed' ? 'error' : 'done'}>
+              <span className="ag-turn-time">{graphClock(call.at)}</span>
+              <span className="ag-step-title">{call.title}</span>
+              {call.outcome && <span className="ag-call-outcome">{CALL_OUTCOME[call.outcome]}</span>}
+              {call.detail && <span className="ag-step-sub">{call.detail}</span>}
+            </li>)}
+          </ul>
+        </section>}
         {isSession && sessionLoading && !sessionDetail && <p className="ag-note-inline" role="status"><span className="spinner" aria-hidden="true" /> Loading turns and steps…</p>}
         {isSession && sessionError && (
           <div className="ag-note-inline" role="alert">
