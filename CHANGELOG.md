@@ -14,6 +14,7 @@
 ### Fixes
 
 - The desktop app no longer says "Noyce could not start" when Noyce was already running in the background.
+- In a diff pane of middling width, Close no longer drops to a second row of the header: the file name shortens instead. In the header of any pane whose buttons wrap, such as a file's in a narrow pane or on a phone, Close stays at the end of the first row.
 
 ## 2.7.1 - 2027-01-01
 

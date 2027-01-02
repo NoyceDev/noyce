@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { type Daemon, startDaemon } from './daemon';
 import { AxeBuilder, setTheme, test as base, expect } from './fixtures';
 
@@ -78,6 +78,20 @@ async function open(page: Page, name: string) {
   return file;
 }
 const close = (page: Page) => page.getByRole('button', { name: 'Close file' }).click();
+
+/** Close ends the first row of the file's header, the row of the file's name, however many buttons wrap under it. */
+async function expectCloseOnFirstRow(file: Locator, label: string) {
+  const row = await file.locator(':scope > .diff-head').evaluate((head) => {
+    const box = (el: Element) => el.getBoundingClientRect();
+    const name = box(head.querySelector(':scope > .grow')!);
+    const shut = box(head.querySelector('[aria-label="Close file"]')!);
+    return { first: shut.top < name.bottom - 1 && shut.bottom > name.top + 1, fromEnd: Math.round(box(head).right - shut.right), sideways: head.scrollWidth - head.clientWidth };
+  });
+  expect(row.first, `${label}: Close file is on the first row`).toBe(true);
+  expect(row.fromEnd, `${label}: Close file is at the end of the row`).toBeGreaterThanOrEqual(0);
+  expect(row.fromEnd, `${label}: Close file is at the end of the row`).toBeLessThanOrEqual(20);
+  expect(row.sideways, `${label}: the header does not scroll sideways`).toBeLessThanOrEqual(1);
+}
 
 /** Selects from the start of one element to the end of another and quotes it. */
 async function quote(page: Page, from: string, to = from) {
@@ -241,6 +255,7 @@ test('the viewers fit a phone and pass WCAG AA in both themes', async ({ page, o
       await expect(file.locator('.doc-block, .doc-table, .img-stage img, img').first()).toBeVisible();
       const over = await file.evaluate((el) => { const it = el.querySelector('.doc-page') ?? el; return it.scrollWidth - it.clientWidth; });
       expect(over, `${name} scrolls sideways only in its tables`).toBeLessThanOrEqual(0);
+      await expectCloseOnFirstRow(file, `${name} ${size.width}`);
       await check(name, size.width);
       await close(page);
     }
