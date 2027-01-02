@@ -608,7 +608,7 @@ fn reset_schedule_step(
         Some((last, _)) if last == wanted => failures,
         _ => 0,
     };
-    if since.is_some_and(|since| since < reset_schedule_wait(failures)) {
+    if since.is_some_and(|since| since < retry_wait(failures)) {
         return ScheduleStep::Wait;
     }
     let refresh = failures > 0 || since.is_none_or(|since| since >= RESET_SCHEDULE_REFRESH);
@@ -620,8 +620,9 @@ fn reset_schedule_step(
 }
 
 /// The wait after a request before the next one: a minute, doubled by each refusal after the
-/// first, an hour at the most.
-fn reset_schedule_wait(failures: u32) -> Duration {
+/// first, an hour at the most. A sign-in renewal that fails waits the same way
+/// (`connections::renew_post`).
+pub(crate) fn retry_wait(failures: u32) -> Duration {
     RESET_SCHEDULE_GAP
         .saturating_mul(1 << failures.saturating_sub(1).min(6))
         .min(RESET_SCHEDULE_MAX_WAIT)
@@ -772,7 +773,7 @@ async fn push_notifications_to_url(
         if let Err(error) = taken {
             tracing::warn!(
                 "Expected limit resets not saved to the account (retry in {}s): {}",
-                reset_schedule_wait(resets.failures).as_secs(),
+                retry_wait(resets.failures).as_secs(),
                 loggable(&error)
             );
         }
@@ -2791,7 +2792,7 @@ mod tests {
         for _ in 0..9 {
             assert_eq!(schedule.step(at, &resets), ScheduleStep::Post);
             schedule.sent(resets.clone(), at, false);
-            let wait = reset_schedule_wait(schedule.failures);
+            let wait = retry_wait(schedule.failures);
             assert_eq!(
                 schedule.step(at + wait - Duration::from_secs(1), &resets),
                 ScheduleStep::Wait
@@ -2820,7 +2821,7 @@ mod tests {
         assert_eq!(schedule.failures, 0);
         assert_eq!(schedule.accepted, Some(other.clone()));
         schedule.sent(resets.clone(), at + HOUR, false);
-        assert_eq!(reset_schedule_wait(schedule.failures), MINUTE);
+        assert_eq!(retry_wait(schedule.failures), MINUTE);
         // What the account has is still the set it took.
         assert_eq!(schedule.accepted, Some(other));
     }

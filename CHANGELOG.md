@@ -5,6 +5,7 @@
 ### Fixes
 
 - A signed-in computer with Remote on sent the times its limits are expected to reset to noyce.dev every 5 seconds, also when nothing had changed. It now sends them when they change, and again every 6 hours.
+- A GitHub, GitLab, Linear, Jira or Bitbucket sign-in whose renewal the sign-in service refused was asked for again every minute, for as long as it was refused. Noyce now waits longer after each refusal, from a minute up to an hour, and says so when the sign-in is used meanwhile.
 
 ## 2.7.1 - 2027-01-01
 

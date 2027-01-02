@@ -446,6 +446,136 @@ pub(crate) fn refresh_lock(profile: &str, provider: Provider) -> Arc<Mutex<()>> 
         .unwrap_or_default()
 }
 
+/// A renewal that failed, and when: it is not asked for again until [`crate::sync::retry_wait`]
+/// has passed.
+struct FailedRenewal {
+    /// How often in a row the sign-in service answered and refused. A request that did not reach
+    /// it counts once and no more, so a computer that was offline is not kept waiting for an hour
+    /// after it is back.
+    failures: u32,
+    at: Instant,
+    /// What the service said, for the person.
+    said: String,
+}
+
+/// The failed renewals by sign-in (see [`renewal_key`]). They are kept in memory only: after a
+/// restart each is asked for once more.
+#[derive(Default)]
+struct FailedRenewals(HashMap<u64, FailedRenewal>);
+
+static FAILED_RENEWALS: LazyLock<std::sync::Mutex<FailedRenewals>> =
+    LazyLock::new(Default::default);
+
+/// One sign-in: a new one, or the same one renewed by another computer, has another renewal
+/// token and starts from nothing. The token itself is not kept.
+fn renewal_key(profile: &str, provider: Provider, refresh: &str) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (profile, provider.id(), refresh).hash(&mut hasher);
+    hasher.finish()
+}
+
+/// A renewal that is not asked for yet, because it failed a short while ago.
+pub(crate) struct RenewalWaits {
+    /// What the sign-in service said when it failed.
+    pub said: String,
+    left: Duration,
+}
+
+impl RenewalWaits {
+    /// What the person is told meanwhile.
+    pub(crate) fn message(&self, provider: Provider) -> String {
+        let minutes = self.left.as_secs().div_ceil(60).max(1);
+        format!(
+            "Renewing the {} sign-in failed, so Noyce waits {minutes} {} before it asks again. The answer was: {}",
+            provider.name(),
+            if minutes == 1 { "minute" } else { "minutes" },
+            self.said
+        )
+    }
+}
+
+impl FailedRenewals {
+    /// Whether the renewal of this sign-in failed a short while ago and is not asked for yet.
+    fn waits(&self, key: u64, now: Instant) -> Option<RenewalWaits> {
+        let it = self.0.get(&key)?;
+        let left = crate::sync::retry_wait(it.failures)
+            .checked_sub(now.saturating_duration_since(it.at))
+            .filter(|left| !left.is_zero())?;
+        Some(RenewalWaits {
+            said: it.said.clone(),
+            left,
+        })
+    }
+
+    /// Notes what came of a renewal asked for at `at`. Each refusal doubles the wait before the
+    /// next one, from a minute to an hour. A renewal that worked ends it, and so does a sign-in
+    /// the provider no longer accepts, which is not renewed again at all.
+    fn ended(
+        &mut self,
+        key: u64,
+        provider: Provider,
+        outcome: &Result<Value, BrokerError>,
+        at: Instant,
+    ) {
+        // A sign-in that was replaced is never asked for again: what is long past its wait goes.
+        let old = crate::sync::retry_wait(u32::MAX).saturating_mul(2);
+        self.0
+            .retain(|_, it| at.saturating_duration_since(it.at) < old);
+        let error = match outcome {
+            Err(BrokerError::Rejected { code, .. }) if code == "invalid_grant" => None,
+            Err(error) => Some(error),
+            Ok(_) => None,
+        };
+        let Some(error) = error else {
+            self.0.remove(&key);
+            return;
+        };
+        let before = self.0.get(&key).map_or(0, |it| it.failures);
+        let failures = match error {
+            BrokerError::Rejected { .. } => before.saturating_add(1),
+            BrokerError::Unreachable(_) => before.max(1),
+        };
+        let said = error.message(provider);
+        self.0.insert(key, FailedRenewal { failures, at, said });
+    }
+}
+
+/// Whether the renewal of this sign-in failed a short while ago and is not asked for again yet.
+pub(crate) fn renewal_waits(
+    profile: &str,
+    provider: Provider,
+    refresh: &str,
+) -> Option<RenewalWaits> {
+    let key = renewal_key(profile, provider, refresh);
+    FAILED_RENEWALS.lock().ok()?.waits(key, Instant::now())
+}
+
+/// Asks the sign-in service to renew the sign-in with the renewal token `refresh`. A renewal
+/// that failed is not asked for again before its wait is over (see [`renewal_waits`]): the
+/// background renewal looks every minute, and every use of an expired sign-in comes here too.
+pub(crate) async fn renew_post(
+    endpoints: &Endpoints,
+    profile: &str,
+    provider: Provider,
+    refresh: &str,
+) -> Result<Value, BrokerError> {
+    if let Some(waits) = renewal_waits(profile, provider, refresh) {
+        return Err(BrokerError::Rejected {
+            code: "waits".to_owned(),
+            message: waits.message(provider),
+        });
+    }
+    let at = Instant::now();
+    let body = json!({"refresh_token": refresh});
+    let reply = broker_post(endpoints, provider, "refresh", &body).await;
+    if let Ok(mut failed) = FAILED_RENEWALS.lock() {
+        let key = renewal_key(profile, provider, refresh);
+        failed.ended(key, provider, &reply, at);
+    }
+    reply
+}
+
 /// A valid token for `provider` in `profile`, or `Ok(None)` when the person has not signed in
 /// (callers then use a pasted token, as before).
 pub(crate) async fn access_token(
@@ -527,14 +657,19 @@ async fn token_within(
         mark(db, profile, provider, "needs_sign_in", Some(&reason)).await;
         return Err(needs_sign_in(provider, Some(&reason)));
     };
-    match broker_post(
-        endpoints,
-        provider,
-        "refresh",
-        &json!({"refresh_token": refresh}),
-    )
-    .await
-    {
+    if let Some(waits) = renewal_waits(profile, provider, &refresh) {
+        // As after the renewal that failed, without asking the service again.
+        if tokens.expires_at.is_some_and(|at| at > now) {
+            return Ok(Some(Bearer {
+                token: tokens.access,
+            }));
+        }
+        if record.status == "ok" {
+            mark(db, profile, provider, "error", Some(&waits.said)).await;
+        }
+        return Err(ConnError::Unavailable(waits.message(provider)));
+    }
+    match renew_post(endpoints, profile, provider, &refresh).await {
         Ok(reply) => {
             let fresh = tokens_from(&reply, now, Some(&tokens))?;
             save_tokens(profile, provider, &fresh)?;
