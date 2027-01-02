@@ -64,8 +64,10 @@ app.whenReady().then(async () => {
     if (layer.isFocusable() || layer.isFocused()) throw new Error('A layer can take the focus');
   }
   const covers = glow.getBounds();
-  // A display scaled by a fraction rounds to a pixel more.
-  if (covers.width < display.bounds.width || covers.height < display.bounds.height || covers.width > display.bounds.width + 2 || covers.height > display.bounds.height + 2) throw new Error(`The glow does not cover the display: ${JSON.stringify(covers)} of ${JSON.stringify(display.bounds)}`);
+  // A display scaled by a fraction rounds to a pixel more. On X11 a window asked to cover the whole
+  // display comes out one pixel short each way (seen under Xvfb): the glow's edge is wider than that.
+  const short = process.platform === 'linux' ? 1 : 0;
+  if (covers.width < display.bounds.width - short || covers.height < display.bounds.height - short || covers.width > display.bounds.width + 2 || covers.height > display.bounds.height + 2) throw new Error(`The glow does not cover the display: ${JSON.stringify(covers)} of ${JSON.stringify(display.bounds)}`);
   await until(() => glow.webContents.executeJavaScript(`document.getElementById('glow').classList.contains('on') && document.getElementById('pointer').classList.contains('on')`), 'the glow and the pointer');
   const drawn = await glow.webContents.executeJavaScript(`({ frame: document.getElementById('frame').style.left, pointer: document.getElementById('pointer').style.transform })`);
   if (drawn.frame !== '160px' || drawn.pointer !== 'translate(445px, 315px)') throw new Error(`Drawn in the wrong place: ${JSON.stringify(drawn)}`);
