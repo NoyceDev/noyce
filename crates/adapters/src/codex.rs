@@ -537,6 +537,44 @@ impl SourceAdapter for CodexAdapter {
                 {
                     sess.state = SessionState::Idle;
                 }
+                // A turn Codex could not run (a model the account may not use, say) ends with
+                // its reason and no message. The reason is what the chat shows, in Codex's own
+                // words, as with an API error of Claude Code. A reached limit is shown as that.
+                if line_type == "event_msg"
+                    && payload.get("type").and_then(Value::as_str) == Some("task_complete")
+                    && payload.get("last_agent_message").is_none_or(Value::is_null)
+                    && !crate::json_map_mentions_rate_limit(payload)
+                    && let Some(error) = payload.get("error")
+                    && let Some(said) = error
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|said| !said.is_empty())
+                {
+                    sess.state = SessionState::Error;
+                    batch.chat_events.push(noyce_core::ChatEvent {
+                        event_id: format!("{session_id}:{current_offset}:error"),
+                        session_id: session_id.clone(),
+                        turn_index: i64::try_from(current_offset).unwrap_or(i64::MAX),
+                        role: noyce_core::ChatRole::Assistant,
+                        content: said.to_owned(),
+                        tool_name: None,
+                        status: Some("error".to_owned()),
+                        created_at: ts,
+                    });
+                    let what = match error.get("codex_error_info").and_then(Value::as_str) {
+                        Some("model_not_found") => "Requested model unavailable",
+                        _ => "Codex could not run the turn",
+                    };
+                    batch.activity_events.push(ActivityEvent {
+                        session_id: session_id.clone(),
+                        timestamp: ts,
+                        kind: ActivityKind::Error,
+                        tool_name: self.active_model.clone(),
+                        summary_redacted: Some(what.to_owned()),
+                        duration_ms: None,
+                    });
+                }
                 if line_type == "event_msg"
                     && matches!(
                         payload.get("type").and_then(Value::as_str),

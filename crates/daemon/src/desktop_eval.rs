@@ -830,6 +830,16 @@ impl NoyceChat {
         ask(&self.endpoint, "GET", path, None).await
     }
 
+    /// The agent's own words when the last thing in the chat is its error.
+    async fn could_not_run(&self) -> Option<String> {
+        let path = format!("/api/v1/sessions/{}/chat", self.id);
+        let chat = ask(&self.endpoint, "GET", path, None).await?;
+        let last = chat.as_array()?.last()?;
+        (last["status"] == "error")
+            .then(|| last["content"].as_str().map(str::to_owned))
+            .flatten()
+    }
+
     /// The model calls of the chat. The last ones are read from the agent's log a moment later,
     /// so this waits until two readings a second apart agree.
     async fn tokens(&self) -> Option<SessionTokens> {
@@ -969,6 +979,11 @@ impl Chat for NoyceChat {
         working |= setup["busy"] == true;
         if !working && let Some(limit) = setup["limit_message"].as_str() {
             return Err(Error::Agent(format!("The agent is out of usage: {limit}")));
+        }
+        // A turn the agent could not run at all (a model its account may not use, say) is not a
+        // task it failed: the report says why instead of counting a run of three seconds.
+        if !working && let Some(why) = self.could_not_run().await {
+            return Err(Error::Agent(format!("The agent could not run: {why}")));
         }
         Ok(Look { working, answered })
     }
