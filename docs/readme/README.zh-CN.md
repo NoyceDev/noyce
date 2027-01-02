@@ -1,8 +1,8 @@
-<!-- 翻译自 2026-12-31 的 README.md(v2.7.0)。英文 README 是准确来源。 -->
+<!-- 翻译自 2027-01-01 的 README.md(v2.7.0)。英文 README 是准确来源。 -->
 
 <h1 align="center"><img src="media/logo.svg" alt="Noyce logo" width="56" align="absmiddle"> Noyce</h1>
 
-<p align="center"><a href="https://noyce.dev/jake"><picture><source srcset="media/hero.webp" type="image/webp"><img src="media/hero.poster.jpg" alt="出去走走吧,代码交给 Jake。有人在手机上发消息让 Jake 修复结账的错误;他让 Codex 去做,说已经准备好,然后本人按下 Send" width="960"></picture></a></p>
+<p align="center"><a href="https://noyce.dev"><picture><source srcset="media/hero.webp" type="image/webp"><img src="media/hero.poster.jpg" alt="一个智能体到了额度上限,下一个接着干。在 Noyce 里,通知提示 Claude Code 快用完了,并提供 Switch to Codex;按一下,同一个对话就由 Codex 继续" width="960"></picture></a></p>
 
 <p align="center"><b><a href="https://github.com/NoyceDev/noyce/releases/latest">下载</a></b> &middot; <b><a href="https://noyce.dev/demo">试用演示</a></b> &middot; <a href="https://noyce.dev">网站</a> &middot; <a href="https://noyce.dev/docs">文档</a> &middot; <a href="https://noyce.dev/changelog">更新日志</a> &middot; <a href="https://discord.gg/PbGx9hz766">Discord</a></p>
 
@@ -17,7 +17,25 @@
 
 <p align="center"><sub><a href="https://github.com/NoyceDev/noyce/blob/main/README.md">English</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.zh-CN.md">简体中文</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.ja.md">日本語</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.es.md">Español</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.pt-BR.md">Português (Brasil)</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.ko.md">한국어</a></sub></p>
 
-Noyce, the open-source Agentic Development Environment(开源智能体开发环境)是一款免费的桌面应用,用来运行你已经在用的编程智能体:Claude Code、Codex、Antigravity、OpenCode 以及任何其他命令行智能体。它还带有 Jake,一个你可以发消息的搭档,由他替你调度这些智能体。
+Noyce, the open-source Agentic Development Environment(开源智能体开发环境)是一款免费的桌面应用,用来运行你已经在用的编程智能体:Claude Code、Codex、Antigravity、OpenCode 以及任何其他命令行智能体。
+
+## 一个智能体用完了,另一个接着干
+
+Noyce 会留意各个智能体的额度。Claude Code 快用完时,按一下就能把对话转给 Codex,连同未完成的事项、已做的决定和改动过的文件。不用复制,也不用重新解释。
+
+<p align="center"><img src="media/handoff.png" alt="同一个对话,现在由 Codex 继续:它接手了任务、两个改动过的文件和剩下的工作,正在写缺少的测试" width="960"></p>
+
+## 智能体并排运行
+
+给每个智能体一个自己的 Git worktree,也就是位于独立分支上的一份代码副本,这样它们就不会编辑同一批文件。
+
+<p align="center"><img src="media/side-by-side.png" alt="Noyce 里并排的三个对话:Claude Code 在做结账流程,Codex 在查一个不稳定的测试,Antigravity 在整理部署流水线" width="960"></p>
+
+## 在对话旁边审阅差异
+
+可以评论的差异、Git 和拉取请求就在对话旁边。在某一行上写评论,然后发给智能体。
+
+<p align="center"><picture><source srcset="media/diff.webp" type="image/webp"><img src="media/diff.poster.jpg" alt="Noyce 里一个改动过的文件:在第 16 行添加评论,然后发给智能体" width="960"></picture></p>
 
 ## 认识 Jake
 
@@ -36,15 +54,9 @@ Noyce, the open-source Agentic Development Environment(开源智能体开发环�
 
 Jake 在推送、合并、删除、评论或发送之前都会先问你,你能看到将要发出的全部内容。你可以逐项放心地把某一类操作交给他。邮件每次都会问。
 
-## 一个智能体用完了,另一个接着干
-
-Noyce 会留意各个智能体的额度。Claude Code 快用完时,按一下就能把对话转给 Codex,连同未完成的事项、已做的决定和改动过的文件。不用复制,也不用重新解释。
-
 ## 所有智能体,所有电脑
 
-- **并排运行。** 每个智能体都在自己的一份代码副本里工作,互不干扰。
 - **有电脑的地方都行。** 这台电脑、WSL,或任何你能通过 SSH 连接的机器。
-- **在一处审阅。** 可以评论的差异、Git 和拉取请求就在对话旁边。
 - **用手机也行。** 通过端到端加密的连接查看进展、回答问题和审批。
 
 [Noyce 的全部功能](../FEATURES.md)(英文),每一部分都有短片。
