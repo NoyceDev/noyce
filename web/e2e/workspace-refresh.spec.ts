@@ -2,6 +2,7 @@ import path from 'node:path';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { startDaemon } from './daemon';
 import { AxeBuilder, test, expect, setTheme } from './fixtures';
+import { expectCloseEndsFirstRow, setWidth } from './pane-head';
 
 for (const pane of ['spotify', 'pr:123']) {
   for (const action of ['detach', 'drag', 'menu']) {
@@ -263,6 +264,39 @@ test('workspace shells group as tabs, End shell stops one after asking, and Over
   const closeTab = tabs.getByRole('button', { name: /^Close Workspace terminal/ });
   if (await closeTab.count()) await closeTab.first().click();
   expect(ended).toEqual(['shell-1']);
+});
+
+// Issue 1065: the header was one row at any width. In a narrow pane the name was gone, and then the last
+// buttons, Close first, were past the pane's edge.
+test('a narrow terminal pane keeps its name and Close on the first row of its header, and End shell under them', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === 'workspace_terminal') return route.fulfill({ json: { type: 'workspace_terminal', terminal_id: 'shell-1' } });
+    if (body.type === 'terminal_screen') return route.fulfill({ json: { type: 'terminal_screen', terminal_data: [], cursor: 0, cols: 60, rows: 20 } });
+    return route.continue();
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  await page.getByRole('button', { name: 'Add pane', exact: true }).click();
+  await page.getByRole('button', { name: 'New workspace terminal' }).click();
+  const pane = page.locator('[data-pane="terminal:shell-1"]');
+  const shell = pane.getByRole('region', { name: /^Workspace terminal/ });
+  const head = shell.locator(':scope > .diff-head');
+  await expect(head.getByRole('button', { name: 'End shell' })).toBeVisible();
+  await expect(head.getByRole('button', { name: 'New terminal' })).toBeVisible();
+
+  const opened = await expectCloseEndsFirstRow(head, 'as opened');
+  if (opened.width >= 600) expect(opened.wrapped, 'nothing wraps in a wide pane').toEqual([]);
+  for (const width of [600, 480, 400, 360, 340, 320, 300]) {
+    await setWidth(pane, width);
+    const row = await expectCloseEndsFirstRow(head, `${width} px`);
+    if (width >= 600) expect(row.wrapped, `${width} px: nothing wraps in a wide pane`).toEqual([]);
+  }
+  // In the narrowest pane End shell is under the name, not past the edge: it can be pressed, and so can Close.
+  await head.getByRole('button', { name: 'Hide terminal' }).click({ trial: true });
+  await head.getByRole('button', { name: 'End shell' }).click();
+  await expect(page.getByRole('alertdialog', { name: /^End Workspace terminal/ })).toBeVisible();
 });
 
 test('new terminal menu lists installed shells, starts the chosen one and saves the project default', async ({ page, openApp }) => {

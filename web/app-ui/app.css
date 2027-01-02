@@ -1395,12 +1395,18 @@ span.diff-ln { cursor: default; }
 .diff-comment-form { display: flex; flex-direction: column; gap: 6px; }
 .diff-comment-form textarea { width: 100%; padding: 6px 8px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--panel); color: var(--text); font: inherit; }
 /* Diff header: file name, File n of N, Change n of N, counts, View menu and close in one row, so a short docked pane keeps its room for code. */
-.diff-pane > .diff-head { --head-end: var(--s2); gap: var(--s2); padding: 4px var(--s2) 4px var(--s3); min-height: 40px; flex-wrap: wrap; row-gap: 2px; }
+.diff-pane > .diff-head { --head-end: var(--s2); gap: var(--s2); padding: 4px var(--s2) 4px var(--s3); min-height: 40px; row-gap: 2px; }
+/* The headers of the diff, file, terminal and Workers panes hold buttons with words, which do not get
+   narrower. In a narrow pane those buttons wrap under the name, and they start to while the name can
+   still be read: a header of one row would push its last buttons past the pane's edge instead. */
+:is(.diff-pane, .term-pane, .wk-pane) > .diff-head { flex-wrap: wrap; }
+:is(.term-pane, .wk-pane) > .diff-head { row-gap: var(--s1); }
+:is(.diff-pane, .term-pane, .wk-pane) > .diff-head > .grow { min-width: 3rem; }
 /* A header that wraps keeps Close, its last control, at the end of the first row. The button takes no
    room in the rows: it sits in room the header keeps free for it (--head-end is the header's own padding
    on that side). So whatever wraps when a pane is narrow, it is never Close. */
-.diff-pane > .diff-head:has(> .icon-btn:last-child) { padding-inline-end: calc(var(--head-end) + var(--control-height) + var(--s2)); }
-.diff-pane > .diff-head > .icon-btn:last-child { order: -1; margin-inline: calc(100% + var(--s2)) calc(-100% - var(--control-height) - 2 * var(--s2)); }
+:is(.diff-pane, .term-pane, .wk-pane) > .diff-head:has(> .icon-btn:last-child) { padding-inline-end: calc(var(--head-end, var(--s3)) + var(--control-height) + var(--s2)); }
+:is(.diff-pane, .term-pane, .wk-pane) > .diff-head > .icon-btn:last-child { order: -1; margin-inline: calc(100% + var(--s2)) calc(-100% - var(--control-height) - 2 * var(--s2)); }
 /* The diff's own header is one row. The name takes the room that is left, so it shortens first; the
    counts go next and then the navigations get their own row (both below). Past that, the navigations
    wrap inside their group: the View menu and Close stay on the first row at any width. */
