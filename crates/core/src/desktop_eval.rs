@@ -266,6 +266,10 @@ pub struct RunMetrics {
     pub daemon_cpu_pct_p95: Option<f32>,
     /// Largest memory use of the daemon.
     pub daemon_rss_mb_max: Option<u32>,
+    /// Why the run was ended before the agent finished, in plain words: it asked something
+    /// nobody was there to answer, or it took too long. Such a run is never a success.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_early: Option<String>,
 }
 
 /// One case run by one agent in one arm.
@@ -478,6 +482,23 @@ pub fn render_markdown(report: &DesktopEvalReport) -> String {
                 .map_or_else(missing, |n| format!("{n:.2}x")),
         );
     }
+    let ended: Vec<(&DesktopRun, &str)> = report
+        .runs
+        .iter()
+        .filter_map(|run| Some((run, run.metrics.ended_early.as_deref()?)))
+        .collect();
+    if !ended.is_empty() {
+        out.push_str("\n## Ended early\n\nThese runs count as not done.\n\n");
+    }
+    for (run, why) in ended {
+        let _ = writeln!(
+            out,
+            "- {}, {}, {}: {why}",
+            run.case,
+            run.arm.as_str(),
+            run.agent
+        );
+    }
     if !report.skipped.is_empty() {
         out.push_str("\n## Not run\n\n");
     }
@@ -610,6 +631,7 @@ mod tests {
                 approvals: 0,
                 daemon_cpu_pct_p95: None,
                 daemon_rss_mb_max: None,
+                ended_early: None,
             },
         }
     }
@@ -778,6 +800,31 @@ mod tests {
              | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n\
              | replay | claude-code | 1 | 0% | 2 | 50 | 2.0 s | 0.2 s | not reported |\n"
         );
+    }
+
+    #[test]
+    fn a_run_ended_early_says_why_and_is_kept_out_of_older_reports() {
+        let mut asked = run("a", Arm::TreeBatch, false, Some(100), 2);
+        asked.metrics.ended_early = Some("It asked in its own terminal.".into());
+        let done = run("a", Arm::TreeBatch, true, Some(100), 2);
+        let cases = [case("a", Suite::Waa40, None)];
+        let report = build_desktop_report(at(), "pc", &cases, vec![asked, done.clone()]);
+        let text = render_markdown(&report);
+        assert!(
+            text.ends_with(
+                "\n## Ended early\n\nThese runs count as not done.\n\n\
+                 - a, tree-batch, claude-code: It asked in its own terminal.\n"
+            ),
+            "{text}"
+        );
+        assert!((report.summary[0].success_rate - 0.5).abs() < f32::EPSILON);
+        // A run that went to its end is written as before, and a report saved before is read.
+        let saved = serde_json::to_value(&done).unwrap();
+        assert!(saved["metrics"].get("ended_early").is_none(), "{saved}");
+        let read: DesktopRun = serde_json::from_value(saved).unwrap();
+        assert_eq!(read, done);
+        let only = build_desktop_report(at(), "pc", &cases, vec![done]);
+        assert!(!render_markdown(&only).contains("Ended early"));
     }
 
     #[test]

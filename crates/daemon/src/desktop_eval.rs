@@ -100,12 +100,16 @@ pub struct Start<'a> {
 }
 
 /// One look at a running chat.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Look {
-    /// The agent is working, or waits for an answer.
+    /// The agent is working, or a card of it was answered just now.
     pub working: bool,
-    /// Approval cards answered now.
+    /// Approval cards answered now: the desktop tool's allowed, every other one refused.
     pub answered: u32,
+    /// Why the run cannot go on, in plain words: the agent waits at a question that nobody
+    /// can answer from here (one only its own terminal shows). The run ends at once and
+    /// counts as not done.
+    pub asks: Option<String>,
 }
 
 /// What a finished chat used and did.
@@ -129,7 +133,8 @@ pub struct Used {
 
 /// A chat with an agent at work. Dropping it stops the agent and its daemon.
 pub trait Chat: Send {
-    /// Looks at the chat once and answers the desktop tool's approval cards.
+    /// Looks at the chat once and answers its approval cards: the desktop tool's are allowed,
+    /// every other one is refused.
     fn look(&mut self) -> impl Future<Output = Result<Look, Error>> + Send;
     /// What the chat used. With `save_as`, first saves its steps as a routine of that name when
     /// the agent saved none.
@@ -443,15 +448,23 @@ async fn measure<L: Launcher>(
     let began = Instant::now();
     let mut last_work = began;
     let mut approvals = 0;
+    let mut ended_early = None;
     let ended = loop {
         let look = chat.look().await?;
         approvals += look.answered;
+        if look.asks.is_some() {
+            ended_early = look.asks;
+            break false;
+        }
         if look.working {
             last_work = Instant::now();
         } else if last_work.elapsed() >= limits.quiet {
             break true;
         }
         if began.elapsed() >= limits.longest {
+            ended_early = Some(
+                "The agent was still working when the longest time for a run was over.".to_owned(),
+            );
             break false;
         }
         tokio::time::sleep(limits.tick).await;
@@ -486,6 +499,7 @@ async fn measure<L: Launcher>(
         approvals,
         daemon_cpu_pct_p95: used.cpu_pct_p95,
         daemon_rss_mb_max: used.rss_mb_max,
+        ended_early,
     })
 }
 
@@ -537,12 +551,17 @@ pub async fn run_suite<L: Launcher>(
     for (case, agent, arm) in all {
         progress(&format!("{}, {}, {agent}", case.id, arm.as_str()));
         match run_case(case, arm, agent, &home, launcher).await {
-            Ok(metrics) => runs.push(DesktopRun {
-                case: case.id.clone(),
-                arm,
-                agent: agent.clone(),
-                metrics,
-            }),
+            Ok(metrics) => {
+                if let Some(why) = &metrics.ended_early {
+                    progress(&format!("This run was ended early. {why}"));
+                }
+                runs.push(DesktopRun {
+                    case: case.id.clone(),
+                    arm,
+                    agent: agent.clone(),
+                    metrics,
+                });
+            }
             Err(error) => {
                 skipped.push(SkippedRun {
                     case: case.id.clone(),
@@ -559,7 +578,7 @@ pub async fn run_suite<L: Launcher>(
     }
     if let Err(error) = remove_folder(&home) {
         progress(&format!(
-            "Could not remove {} ({error}). Delete it yourself: it holds a copy of your agents' history.",
+            "Could not remove {} ({error}). Delete it yourself: it holds a copy of what your agents wrote during the benchmark.",
             home.display()
         ));
     }
@@ -653,9 +672,18 @@ impl Default for NoyceLauncher {
 const REPLY: Duration = Duration::from_secs(40);
 /// How long the daemon and then the agent may take to get ready.
 const READY: Duration = Duration::from_secs(90);
-/// How long the daemon may read the agents' history before the first run, and before a later one,
-/// which starts with what the first has read.
-const SETTLE: [Duration; 2] = [Duration::from_secs(5 * 60), Duration::from_secs(30)];
+/// How long the daemon may take over its own start before a run. It reads no agent log from
+/// before its start (`NOYCE_INGEST_SINCE`), so this is a matter of seconds, for the first run too.
+const SETTLE: Duration = Duration::from_secs(30);
+/// How long the daemon gets to read the last of the agent's log after a run, how often the
+/// chat's totals are read meanwhile, and how many readings in a row must agree.
+const TOTALS: Duration = Duration::from_secs(30);
+const TOTALS_EVERY: Duration = Duration::from_secs(1);
+const TOTALS_AGREE: u32 = 3;
+/// How many looks in a row must find the agent at a question in its own terminal, with no card
+/// waiting, before the run is ended. A question the daemon holds as a card shows in the terminal
+/// too until the card is answered, and the screen is read a moment after the answer.
+const TERMINAL_LOOKS: u32 = 3;
 
 /// Calls the daemon without holding up the other tasks.
 async fn ask(
@@ -690,11 +718,10 @@ pub struct NoyceChat {
     home: PathBuf,
     /// Empty until the chat is started.
     id: String,
-    /// The first daemon in this folder, which has the agents' history to read.
-    first: bool,
     meter: ProcessMeter,
     cpu: Vec<f32>,
     rss: u64,
+    terminal: TerminalQuestion,
 }
 
 impl Drop for NoyceChat {
@@ -730,7 +757,6 @@ impl NoyceChat {
     async fn daemon(start: &Start<'_>) -> Result<Self, Error> {
         let home = start.home.join("noyce");
         std::fs::create_dir_all(&home)?;
-        let first = !home.join("state.db").exists();
         {
             // What an earlier run was allowed or saved must not help this one.
             let db = Database::open(&home.join("state.db"))?;
@@ -767,6 +793,12 @@ impl NoyceChat {
             .env("NOYCE_AUTO_UPDATE", "0")
             .env("NOYCE_DISABLE_WSL", "1")
             .env("NOYCE_DESKTOP_BENCH_ARM", start.arm.as_str())
+            // Only what the agents write from now on is read: the chat of this run, not the
+            // years of history before it, which took the first run minutes to get through.
+            .env(
+                "NOYCE_INGEST_SINCE",
+                chrono::Utc::now().timestamp().to_string(),
+            )
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -782,10 +814,10 @@ impl NoyceChat {
             },
             home,
             id: String::new(),
-            first,
             meter: ProcessMeter::new(pid),
             cpu: Vec::new(),
             rss: 0,
+            terminal: TerminalQuestion::default(),
         };
         let until = Instant::now() + READY;
         loop {
@@ -812,9 +844,9 @@ impl NoyceChat {
         }
     }
 
-    /// Waits until the daemon has read the agents' history, which would count as its own work.
+    /// Waits until the daemon is done with its own start, which would count as the run's work.
     async fn settle(&mut self) {
-        let until = Instant::now() + SETTLE[usize::from(!self.first)];
+        let until = Instant::now() + SETTLE;
         let mut calm = 0;
         while calm < 5 && Instant::now() < until {
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -840,38 +872,33 @@ impl NoyceChat {
             .flatten()
     }
 
-    /// The model calls of the chat. The last ones are read from the agent's log a moment later,
-    /// so this waits until two readings a second apart agree.
+    /// The model calls of the chat as the daemon has them now.
+    async fn totals(&self) -> Option<SessionTokens> {
+        let hosted = ask(
+            &self.endpoint,
+            "GET",
+            "/api/v1/sessions/hosted".to_owned(),
+            None,
+        )
+        .await?;
+        let native = hosted["sessions"]
+            .as_array()?
+            .iter()
+            .find(|row| row["session_id"] == self.id.as_str())?["native_id"]
+            .as_str()?;
+        Database::open_read_only(&self.home.join("state.db"))
+            .and_then(|db| db.session_token_totals(native))
+            .ok()
+    }
+
+    /// The model calls of the chat, once the daemon has read all the agent wrote about them.
     async fn tokens(&self) -> Option<SessionTokens> {
-        let mut last: Option<SessionTokens> = None;
-        for _ in 0..30 {
-            let hosted = ask(
-                &self.endpoint,
-                "GET",
-                "/api/v1/sessions/hosted".to_owned(),
-                None,
-            )
-            .await
-            .unwrap_or_default();
-            let native = hosted["sessions"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|row| row["session_id"] == self.id.as_str())
-                .and_then(|row| row["native_id"].as_str());
-            let totals = native.and_then(|id| {
-                Database::open_read_only(&self.home.join("state.db"))
-                    .and_then(|db| db.session_token_totals(id))
-                    .ok()
-            });
-            let totals = totals.filter(|totals| totals.calls > 0);
-            if totals.is_some() && totals == last {
-                return totals;
-            }
-            last = totals.or(last);
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-        last
+        // One pass over the agents' logs, which this waits for: what is on disk by now is read
+        // before the totals are, also what only a pass reads (Antigravity's model calls). Its
+        // answer says nothing but that the pass is over.
+        let pass = Some(json!({}));
+        let _ = ask(&self.endpoint, "POST", "/api/v1/reconcile".to_owned(), pass).await;
+        settled_totals(|| self.totals(), TOTALS_EVERY, TOTALS).await
     }
 
     fn routines(&self) -> Result<Option<String>, Error> {
@@ -914,10 +941,134 @@ fn answers(card: &Value) -> Value {
 /// Whether a waiting approval is an agent asking to call the desktop tool, and nothing else.
 fn own_tool_call(card: &Value) -> bool {
     card["questions"].is_null()
-        && card["summary"]
-            .as_str()
-            // The whole line, not its last word: a shell command may end in any word.
-            .is_some_and(|summary| summary.trim() == format!("execute: MCP Tool {TOOL}"))
+        // Claude Code names the tool it asks for, with the server it comes from.
+        && (card["tool"] == format!("mcp__noyce__{TOOL}")
+            || card["summary"]
+                .as_str()
+                // The whole line, not its last word: a shell command may end in any word.
+                .is_some_and(|summary| summary.trim() == format!("execute: MCP Tool {TOOL}")))
+}
+
+/// What the runner does with a waiting card.
+#[derive(Debug, PartialEq)]
+enum Reply {
+    /// The agent asks to call the desktop tool, which is the run itself: allowed.
+    Allow,
+    /// A card of the desktop tool: answered with these choices.
+    Answer(Value),
+    /// Anything else (a command, another tool, a question for the person): refused. It is not
+    /// the runner's to allow, and nobody else is there. A refused agent goes on with the task;
+    /// one left waiting held the run until its longest time was over.
+    Refuse,
+}
+
+impl Reply {
+    fn to(card: &Value) -> Self {
+        if own_tool_call(card) {
+            Self::Allow
+        } else if card["tool"] == TOOL && card["questions"].is_array() {
+            Self::Answer(answers(card))
+        } else {
+            Self::Refuse
+        }
+    }
+
+    /// Where the reply to the card `id` is posted, and what is posted.
+    fn request(self, id: &str) -> (String, Value) {
+        let decision = format!("/api/v1/approvals/{id}/decision");
+        match self {
+            Self::Allow => (decision, json!({ "decision": "allow" })),
+            Self::Refuse => (decision, json!({ "decision": "deny" })),
+            Self::Answer(answers) => (format!("/api/v1/approvals/{id}/answer"), answers),
+        }
+    }
+}
+
+/// The cards that wait for an answer. Asked for as the console asks, which tells the daemon that
+/// somebody is there to answer: it then holds a question Claude Code's hook brings (to run a
+/// command, say) as a card, where it would otherwise leave it to Claude's own terminal, which
+/// nobody answers in a run.
+async fn waiting(endpoint: &Endpoint) -> Result<Vec<Value>, Error> {
+    let listed = ask(endpoint, "GET", "/api/v1/approvals".to_owned(), None)
+        .await
+        .ok_or_else(|| Error::Agent("Noyce did not answer approvals.".to_owned()))?;
+    Ok(listed["items"].as_array().cloned().unwrap_or_default())
+}
+
+/// Answers every waiting card (see [`Reply`]). Says how many answers were taken, and whether a
+/// card waited at all.
+async fn answer_cards(endpoint: &Endpoint) -> Result<(u32, bool), Error> {
+    let waiting = waiting(endpoint).await?;
+    let mut answered = 0;
+    for card in &waiting {
+        let id = card["id"].as_str().unwrap_or_default();
+        let (path, body) = Reply::to(card).request(id);
+        if ask(endpoint, "POST", path, Some(body)).await.is_some() {
+            answered += 1;
+        }
+    }
+    Ok((answered, !waiting.is_empty()))
+}
+
+/// Tells a question that stays in the agent's own terminal from one that is passing by.
+#[derive(Debug, Default)]
+struct TerminalQuestion {
+    looks: u32,
+}
+
+impl TerminalQuestion {
+    /// Takes one look: `blocker` is the screen the chat says its agent waits at, `cards` whether
+    /// a card waited. True once the agent has waited there for [`TERMINAL_LOOKS`] looks.
+    fn stays(&mut self, blocker: Option<&str>, cards: bool) -> bool {
+        self.looks = if blocker.is_some() && !cards {
+            self.looks + 1
+        } else {
+            0
+        };
+        self.looks >= TERMINAL_LOOKS
+    }
+}
+
+/// Why a run ends at a screen of the agent's own terminal.
+fn terminal_reason(agent: &str, blocker: &str) -> String {
+    let what = if blocker == "permission" {
+        "asked in its own terminal whether it may run a command or use a tool"
+    } else {
+        "stopped at a question in its own terminal"
+    };
+    format!("{agent} {what}. Nobody answers there during a benchmark run, so the run was ended.")
+}
+
+/// Reads a chat's model calls with `read` every `every` until [`TOTALS_AGREE`] readings in a
+/// row are the same, so the last calls, which the daemon reads from the agent's log a moment
+/// after they were made, are counted too. After `limit` it is the last reading, and `None` when
+/// there never was one: not reported, never zero.
+async fn settled_totals<R, F>(
+    mut read: R,
+    every: Duration,
+    limit: Duration,
+) -> Option<SessionTokens>
+where
+    R: FnMut() -> F + Send,
+    F: Future<Output = Option<SessionTokens>> + Send,
+{
+    let until = Instant::now() + limit;
+    let mut last = None;
+    let mut same = 0;
+    loop {
+        // No calls is no reading: the log was not read yet, or the agent reports none.
+        let now = read().await.filter(|totals| totals.calls > 0);
+        same = match now {
+            Some(_) if now == last => same + 1,
+            Some(_) => 1,
+            None => 0,
+        };
+        last = now.or(last);
+        if same >= TOTALS_AGREE || Instant::now() >= until {
+            return last;
+        }
+        tokio::time::sleep(every).await;
+    }
 }
 
 /// The value 95 of 100 readings do not go over.
@@ -935,48 +1086,30 @@ impl Chat for NoyceChat {
             self.cpu.push(cpu);
             self.rss = self.rss.max(rss);
         }
-        let waiting = command(&self.endpoint, json!({ "type": "approvals" })).await?;
-        let mut answered = 0;
-        let mut working = false;
-        for card in waiting["items"].as_array().into_iter().flatten() {
-            // Any other card, such as one for a command, is not the runner's to allow.
-            working = true;
-            let id = card["id"].as_str().unwrap_or_default();
-            // An agent that asks before it calls a tool server: a call of the desktop tool is
-            // the run itself. The tool then asks in its own cards, answered below.
-            if own_tool_call(card) {
-                let path = format!("/api/v1/approvals/{id}/decision");
-                let allow = json!({ "decision": "allow" });
-                if ask(&self.endpoint, "POST", path, Some(allow))
-                    .await
-                    .is_some()
-                {
-                    answered += 1;
-                }
-                continue;
-            }
-            if card["tool"] != TOOL {
-                continue;
-            }
-            let path = format!("/api/v1/approvals/{id}/answer");
-            if ask(&self.endpoint, "POST", path, Some(answers(card)))
-                .await
-                .is_some()
-            {
-                answered += 1;
-            }
-        }
+        // A card that was just answered, or still waits: either way the agent goes on.
+        let (answered, cards) = answer_cards(&self.endpoint).await?;
         // No answer about the chat is no sign that it ended.
         let Some(setup) = self.setup().await else {
             return Ok(Look {
                 working: true,
                 answered,
+                asks: None,
             });
         };
-        // An agent that waits at a question of its own in its terminal (to run a command, say)
-        // gets no answer here: that is not work, so the run ends after the quiet time instead of
-        // waiting out the longest one.
-        working |= setup["busy"] == true;
+        // A question the daemon could not hold as a card (Claude Code's hook gives it half a
+        // second) stays in the agent's own terminal, where nobody answers: the run ends now,
+        // with the reason, instead of after the quiet time without one.
+        let blocker = setup["blocker"].as_str();
+        let stays = self.terminal.stays(blocker, cards);
+        if let Some(blocker) = blocker.filter(|_| stays) {
+            let agent = setup["agent"].as_str().unwrap_or("The agent");
+            return Ok(Look {
+                working: false,
+                answered,
+                asks: Some(terminal_reason(agent, blocker)),
+            });
+        }
+        let working = cards || setup["busy"] == true;
         if !working && let Some(limit) = setup["limit_message"].as_str() {
             return Err(Error::Agent(format!("The agent is out of usage: {limit}")));
         }
@@ -985,7 +1118,11 @@ impl Chat for NoyceChat {
         if !working && let Some(why) = self.could_not_run().await {
             return Err(Error::Agent(format!("The agent could not run: {why}")));
         }
-        Ok(Look { working, answered })
+        Ok(Look {
+            working,
+            answered,
+            asks: None,
+        })
     }
 
     async fn used(&mut self, save_as: Option<&str>) -> Result<Used, Error> {
@@ -1060,6 +1197,8 @@ impl Launcher for NoyceLauncher {
         let path = format!("/api/v1/sessions/{}/prompt", chat.id);
         let until = Instant::now() + READY;
         loop {
+            // From before the message on, the daemon holds what the agent asks as a card.
+            let _ = waiting(&chat.endpoint).await;
             // Looking at the setup also answers the agent's question about the new folder.
             let setup = chat.setup().await.unwrap_or_default();
             // With an id, asking again after a lost answer does not send it twice.

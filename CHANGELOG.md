@@ -23,6 +23,7 @@
 - The same in a narrow chat pane and agent graph: the chat pane's buttons and the graph's summary wrap under the name instead of taking its room and pushing Close past the pane's edge. In a narrow browser pane, a long profile name shortens and no longer takes the room of "Browser".
 - A signed-in computer with Remote on sent the times its limits are expected to reset to noyce.dev every 5 seconds, also when nothing had changed. It now sends them when they change, and again every 6 hours.
 - A GitHub, GitLab, Linear, Jira or Bitbucket sign-in whose renewal the sign-in service refused was asked for again every minute, for as long as it was refused. Noyce now waits longer after each refusal, from a minute up to an hour, and says so when the sign-in is used meanwhile.
+- `noyce evals desktop`: the first run starts in seconds instead of waiting up to five minutes for the agents' whole history to be read. What an agent asks in the middle of a run (to run a command, say) is refused, so the run goes on; a question only its own terminal shows ends the run at once, and the report says why. Model calls and tokens are read once the agent's log has been read to its end.
 
 ## 2.7.1 - 2027-01-01
 

@@ -554,6 +554,29 @@ fn resolve_project_reusing(
     resolved
 }
 
+/// The moment `NOYCE_INGEST_SINCE` names (whole seconds since 1970), when it is set. A sweep
+/// leaves every log last written before it unread. It is for a Noyce started for one job on a
+/// computer with years of agent history, such as the desktop benchmark's own: reading all of it
+/// takes minutes and the job never looks at it. A chat written to from that moment on is read
+/// whole. Anything that is not a number of seconds counts as not set.
+fn ingest_since() -> Option<std::time::SystemTime> {
+    since_from(noyce_core::env::var("INGEST_SINCE").ok().as_deref())
+}
+
+fn since_from(seconds: Option<&str>) -> Option<std::time::SystemTime> {
+    let seconds = seconds?.trim().parse().ok()?;
+    UNIX_EPOCH.checked_add(std::time::Duration::from_secs(seconds))
+}
+
+/// Drops the logs last written before `since`. One whose time cannot be read is kept.
+fn keep_written_since(files: &mut Vec<DiscoveredFile>, since: std::time::SystemTime) {
+    files.retain(|file| {
+        fs::metadata(&file.path)
+            .and_then(|meta| meta.modified())
+            .map_or(true, |written| written >= since)
+    });
+}
+
 /// What one ingestion pass changed, so live chats can be followed closely and their viewers told.
 #[derive(Debug, Default)]
 pub struct PassReport {
@@ -620,6 +643,9 @@ pub fn ingest_all_report(
     let repair_chat_format = db.chat_format_needs_repair()?;
     if !repair_chat_format {
         discovered.retain(|file| !followed(&file.path));
+    }
+    if let Some(since) = ingest_since() {
+        keep_written_since(&mut discovered, since);
     }
     let total = ingest_files_report(
         db,
@@ -1618,6 +1644,131 @@ mod bounded_read_tests {
             .expect("saved");
         assert_eq!(checkpoint.last_read_offset, complete);
         assert_eq!(checkpoint.file_size, log.len() as u64);
+    }
+
+    #[test]
+    fn only_logs_written_since_the_named_moment_are_read() {
+        use std::time::{Duration, SystemTime};
+        assert_eq!(
+            since_from(Some(" 1800000000 ")),
+            Some(UNIX_EPOCH + Duration::from_secs(1_800_000_000))
+        );
+        for unset in [None, Some(""), Some("yesterday"), Some("-5"), Some("1.5")] {
+            assert_eq!(since_from(unset), None, "{unset:?}");
+        }
+
+        let dir = tempfile::tempdir().expect("dir");
+        let since = SystemTime::now() - Duration::from_secs(60);
+        let log = |id: &str, written: SystemTime| {
+            let path = dir
+                .path()
+                .join(format!("rollout-2026-11-02T00-00-00-{id}.jsonl"));
+            let meta = serde_json::json!({"type":"session_meta","timestamp":"2026-11-02T00:00:00Z","payload":{"id":id,"cwd":"/workspace"}});
+            fs::write(&path, format!("{meta}\n{}\n", message("hello", 1))).expect("log");
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .and_then(|file| file.set_modified(written))
+                .expect("time");
+            DiscoveredFile {
+                agent: AgentId::Codex,
+                path,
+            }
+        };
+        let old = "0199a000-0000-7000-8000-0000000000a1";
+        let new = "0199a000-0000-7000-8000-0000000000b2";
+        let gone = DiscoveredFile {
+            agent: AgentId::Codex,
+            path: dir.path().join("rollout-gone.jsonl"),
+        };
+        let mut discovered = vec![
+            log(old, since - Duration::from_secs(3600)),
+            log(new, since + Duration::from_secs(30)),
+            gone.clone(),
+        ];
+        keep_written_since(&mut discovered, since);
+        // The one whose time cannot be read stays: reading it decides, as without the setting.
+        assert_eq!(discovered.len(), 2);
+        assert!(discovered.contains(&gone));
+
+        let mut db = Database::open_in_memory().expect("db");
+        ingest_file_list(
+            &mut db,
+            &antigravity::Catalog::scan(&[]),
+            &discovered,
+            &ListedSizes::new(),
+            false,
+            &mut PassReport::default(),
+        )
+        .expect("ingest");
+        let chat = |id: &str| {
+            db.get_session_chat(&format!("codex:{id}"), None)
+                .expect("chat")
+                .len()
+        };
+        assert_eq!((chat(old), chat(new)), (0, 1));
+    }
+
+    /// The setting itself, in a process of its own whose agent folders are a temporary one.
+    #[test]
+    fn a_sweep_told_since_when_leaves_older_history_unread() {
+        use std::time::{Duration, SystemTime};
+        const CHILD: &str = "NOYCE_TEST_INGEST_SINCE";
+        let Some(root) = std::env::var_os(CHILD).map(PathBuf::from) else {
+            let root = tempfile::tempdir().expect("root");
+            let since = SystemTime::now() - Duration::from_secs(600);
+            let seconds = since.duration_since(UNIX_EPOCH).expect("time").as_secs();
+            let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args([
+                    "--exact",
+                    "bounded_read_tests::a_sweep_told_since_when_leaves_older_history_unread",
+                ])
+                .env(CHILD, root.path())
+                .env("NOYCE_INGEST_SINCE", seconds.to_string())
+                .env("NOYCE_HOME", root.path())
+                .env("HOME", root.path())
+                .env("USERPROFILE", root.path())
+                .env("APPDATA", root.path())
+                .env("LOCALAPPDATA", root.path())
+                .env("XDG_CONFIG_HOME", root.path())
+                .env("XDG_DATA_HOME", root.path())
+                .env("CODEX_HOME", root.path().join("codex"))
+                .env("CLAUDE_CONFIG_DIR", root.path().join("claude"))
+                .env("GEMINI_HOME", root.path().join("gemini"))
+                .status()
+                .expect("isolated test");
+            assert!(status.success());
+            return;
+        };
+        let since = ingest_since().expect("set");
+        let sessions = root.join("codex").join("sessions");
+        fs::create_dir_all(&sessions).expect("sessions");
+        let log = |id: &str, written: SystemTime| {
+            let path = sessions.join(format!("rollout-2026-11-02T00-00-00-{id}.jsonl"));
+            let meta = serde_json::json!({"type":"session_meta","timestamp":"2026-11-02T00:00:00Z","payload":{"id":id,"cwd":"/workspace"}});
+            fs::write(&path, format!("{meta}\n{}\n", message("hello", 1))).expect("log");
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .and_then(|file| file.set_modified(written))
+                .expect("time");
+        };
+        let old = "0199a000-0000-7000-8000-0000000000c3";
+        let new = "0199a000-0000-7000-8000-0000000000d4";
+        log(old, since - Duration::from_secs(3600));
+        log(new, SystemTime::now());
+        let mut db = Database::open_in_memory().expect("db");
+        ingest_all(&mut db).expect("sweep");
+        let chat = |db: &Database, id: &str| {
+            db.get_session_chat(&format!("codex:{id}"), None)
+                .expect("chat")
+                .len()
+        };
+        assert_eq!((chat(&db, old), chat(&db, new)), (0, 1));
+        // The old chat is written to again: the next sweep reads all of it.
+        log(old, SystemTime::now());
+        ingest_all(&mut db).expect("sweep");
+        assert_eq!((chat(&db, old), chat(&db, new)), (1, 1));
     }
 
     #[test]
