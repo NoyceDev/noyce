@@ -20,8 +20,9 @@ use objc2_core_graphics::{
     CGEventTapProxy, CGEventType,
 };
 
-use super::super::macos_rules::{self as rules, ACCESSIBILITY, Effect, classify};
+use super::super::macos_rules::{self as rules, ACCESSIBILITY};
 use crate::Error;
+use crate::desktop::held::{Effect, Event, classify};
 use crate::desktop::{INPUT_LOCK_SECS, InputSeq, InputWatch, NOYCE_INPUT_MARK};
 
 const WATCH: u8 = 1;
@@ -65,7 +66,7 @@ fn stop_area() -> Option<Rect> {
 }
 
 /// Counts the event and says whether to hold it back.
-fn record(own: bool, event: rules::Event) -> bool {
+fn record(own: bool, event: Event) -> bool {
     let (effect, hold) = classify(locked(), stop_area(), own, event);
     match effect {
         Effect::None => {}

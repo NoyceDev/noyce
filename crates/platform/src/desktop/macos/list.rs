@@ -15,8 +15,11 @@ use super::super::macos_rules::{self as rules, APP_LEVELS, Place, match_window, 
 use super::ax;
 use crate::Error;
 use crate::desktop::DesktopSession;
+use crate::desktop::on_top::{self, Stacked};
 
 const MODAL_LEVEL: i32 = 8;
+/// The level of menus.
+const MENU_LEVEL: i32 = 101;
 /// Smaller ones are helpers nobody sees.
 const SMALLEST: i32 = 40;
 /// Longest the window list waits for titles in all.
@@ -192,6 +195,57 @@ pub(super) fn find(window: WindowRef) -> Option<Found> {
         at: 0,
         peers: vec![(w.bounds, w.title)],
     })
+}
+
+/// What the app shows on top of this window (a sheet, a popover, an open menu), back to front:
+/// the number of each and where it is.
+pub(super) fn on_top_of(found: &Found) -> Vec<(u32, Rect)> {
+    let (id, pid) = (found.info.window.0, found.info.pid);
+    // The app's own windows and its menus, front to back. macOS does not say which window a
+    // sheet or a menu belongs to.
+    let mut mine = drawn();
+    mine.retain(|w| w.pid == pid && (app_window(w) || w.level == MENU_LEVEL));
+    let front = mine.iter().position(|w| u64::from(w.id) == id).unwrap_or(0);
+    if front == 0 {
+        return Vec::new();
+    }
+    // A window to switch to is one accessibility knows as a window; a sheet or a popover is
+    // part of its window there. An app that does not answer has only windows to switch to.
+    let peers: Vec<Place> = mine
+        .iter()
+        .filter(|w| app_window(w))
+        .map(|w| (w.bounds, w.title.clone()))
+        .collect();
+    let known: Option<Vec<Place>> = mine[..front]
+        .iter()
+        .any(app_window)
+        .then(|| ax::windows_of(&ax::app(pid)).ok())
+        .flatten()
+        .map(|windows| windows.into_iter().map(|(_, at)| at).collect());
+    let mut peer = 0;
+    let stack: Vec<Stacked> = mine
+        .iter()
+        .map(|w| {
+            let listed = app_window(w) && {
+                peer += 1;
+                known
+                    .as_ref()
+                    .is_none_or(|known| match_window(&peers, peer - 1, known).is_some())
+            };
+            Stacked {
+                id: w.id.into(),
+                pid,
+                bounds: w.bounds,
+                shown: true,
+                owner: None,
+                listed,
+            }
+        })
+        .collect();
+    on_top::on_top_of(&stack, id)
+        .iter()
+        .map(|w| (w.id as u32, w.bounds))
+        .collect()
 }
 
 /// The accessibility element of a window.

@@ -11,7 +11,7 @@ mod list;
 
 use std::collections::HashMap;
 use std::sync::mpsc::{self, TryRecvError};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use noyce_core::desktop::{
@@ -23,9 +23,8 @@ use objc2_core_foundation::{
 };
 
 use super::macos_rules::ACCESSIBILITY;
-use super::{
-    CACHE_IDLE_SECS, DesktopBackend, InputSeq, InputWatch, MAX_CACHED_WINDOWS, OcrLine, Picture,
-};
+use super::worker::{self, Calls, Changes, Job, Tree};
+use super::{DesktopBackend, InputSeq, InputWatch, OcrLine, Picture};
 use crate::Error;
 use ax::El;
 use events::Listener;
@@ -36,60 +35,16 @@ pub(super) fn session() -> super::DesktopSession {
     list::session()
 }
 
-/// Longest any one request to the worker may take.
-const CALL_TIMEOUT: Duration = Duration::from_secs(8);
-
-/// How long a cached tree is returned without reading the window again.
-const CACHE_FRESH: Duration = Duration::from_millis(250);
-
 /// Longest the worker sleeps before it looks whether a window went unused.
 const IDLE_CHECK_SECS: f64 = 30.0;
-
-/// How often each cached window changed, and the bell that rings when one does.
-#[derive(Default)]
-struct Shared {
-    seqs: Mutex<HashMap<u64, u64>>,
-    changed: Condvar,
-}
-
-impl Shared {
-    fn bump(&self, window: u64) {
-        let mut seqs = self.seqs.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(seq) = seqs.get_mut(&window) {
-            *seq += 1;
-        }
-        drop(seqs);
-        self.changed.notify_all();
-    }
-
-    fn seq(&self, window: u64) -> u64 {
-        let mut seqs = self.seqs.lock().unwrap_or_else(PoisonError::into_inner);
-        *seqs.entry(window).or_insert(1)
-    }
-
-    fn forget(&self, window: u64) {
-        self.seqs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&window);
-    }
-}
 
 /// A window the worker knows.
 struct Known {
     app: El,
     window: El,
     _listener: Option<Listener>,
-    tree: Option<Tree>,
+    tree: Option<Tree<El>>,
     used: Instant,
-}
-
-struct Tree {
-    root: DesktopNode,
-    truncated: bool,
-    elements: Vec<El>,
-    read_seq: u64,
-    read: Instant,
 }
 
 fn usable(window: WindowRef) -> Result<Found, Error> {
@@ -97,7 +52,7 @@ fn usable(window: WindowRef) -> Result<Found, Error> {
 }
 
 struct Worker {
-    shared: Arc<Shared>,
+    shared: Arc<Changes>,
     known: HashMap<u64, Known>,
 }
 
@@ -108,14 +63,8 @@ impl Worker {
     }
 
     fn forget_idle(&mut self) {
-        let idle = Duration::from_secs(CACHE_IDLE_SECS);
-        let gone: Vec<u64> = self
-            .known
-            .iter()
-            .filter(|(_, k)| k.used.elapsed() > idle)
-            .map(|(w, _)| *w)
-            .collect();
-        for window in gone {
+        let used = self.known.iter().map(|(w, k)| (*w, k.used));
+        for window in worker::idle(Instant::now(), used) {
             self.forget(window);
         }
     }
@@ -138,13 +87,8 @@ impl Worker {
         if !self.known.contains_key(&window) {
             let app = ax::app(found.info.pid);
             let element = list::element(found, &app)?;
-            if self.known.len() >= MAX_CACHED_WINDOWS
-                && let Some(oldest) = self
-                    .known
-                    .iter()
-                    .min_by_key(|(_, k)| k.used)
-                    .map(|(w, _)| *w)
-            {
+            let used = self.known.iter().map(|(w, k)| (*w, k.used));
+            if let Some(oldest) = worker::crowded_out(used) {
                 self.forget(oldest);
             }
             // Electron apps build their tree only when asked to; others refuse this.
@@ -210,20 +154,13 @@ impl Worker {
         let seq = shared.seq(found.info.window.0);
         // Not every app says when it changes, so a cached tree is trusted only for a moment.
         if let Some(tree) = &known.tree
-            && tree.read_seq == seq
-            && tree.read.elapsed() < CACHE_FRESH
+            && tree.fresh(seq)
         {
             return Ok((tree.root.clone(), tree.truncated, seq));
         }
         let mut elements = Vec::new();
         let (root, truncated) = ax::read_tree(&known.app, &known.window, &mut elements)?;
-        known.tree = Some(Tree {
-            root: root.clone(),
-            truncated,
-            elements,
-            read_seq: seq,
-            read: Instant::now(),
-        });
+        known.tree = Some(Tree::new(root.clone(), truncated, elements, seq));
         Ok((root, truncated, seq))
     }
 
@@ -346,8 +283,6 @@ impl Worker {
     }
 }
 
-type Job = Box<dyn FnOnce(&mut Worker) + Send>;
-
 /// Wakes the worker, which sleeps in its run loop.
 struct Bell {
     run_loop: CFRetained<CFRunLoop>,
@@ -391,7 +326,7 @@ impl Bell {
     }
 }
 
-fn work(shared: Arc<Shared>, inbox: &mpsc::Receiver<Job>) {
+fn work(shared: Arc<Changes>, inbox: &mpsc::Receiver<Job<Worker>>) {
     ax::limit_messages();
     let mut worker = Worker {
         shared,
@@ -415,15 +350,15 @@ fn work(shared: Arc<Shared>, inbox: &mpsc::Receiver<Job>) {
 }
 
 struct MacBackend {
-    jobs: Mutex<mpsc::Sender<Job>>,
+    calls: Calls<Worker>,
     bell: Bell,
-    shared: Arc<Shared>,
+    shared: Arc<Changes>,
 }
 
 impl MacBackend {
     fn start() -> Result<Self, Error> {
-        let shared = Arc::new(Shared::default());
-        let (jobs, inbox) = mpsc::channel::<Job>();
+        let shared = Arc::new(Changes::default());
+        let (calls, inbox) = Calls::new();
         let (ready, started) = mpsc::channel();
         let for_worker = shared.clone();
         std::thread::Builder::new()
@@ -438,30 +373,21 @@ impl MacBackend {
             code: 0,
         })?;
         Ok(Self {
-            jobs: Mutex::new(jobs),
+            calls,
             bell,
             shared,
         })
     }
 
-    /// Runs `work` on the worker thread and waits for its answer.
+    /// Runs `work` on the worker thread, which sleeps in its run loop until the bell rings, and
+    /// waits for its answer.
     fn call<T: Send + 'static>(
         &self,
         work: impl FnOnce(&mut Worker) -> Result<T, Error> + Send + 'static,
     ) -> Result<T, Error> {
-        let (reply, answer) = mpsc::channel();
-        let job: Job = Box::new(move |worker| {
-            let _ = reply.send(work(worker));
-        });
-        self.jobs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .send(job)
-            .map_err(|_| Error::DesktopTimeout)?;
+        let answer = self.calls.post(work)?;
         self.bell.ring();
-        answer
-            .recv_timeout(CALL_TIMEOUT)
-            .map_err(|_| Error::DesktopTimeout)?
+        answer.wait()
     }
 }
 
@@ -491,28 +417,7 @@ impl DesktopBackend for MacBackend {
         after_seq: u64,
         timeout: Duration,
     ) -> Result<u64, Error> {
-        let until = Instant::now() + timeout;
-        let mut seqs = self
-            .shared
-            .seqs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        loop {
-            let now = seqs.get(&window.0).copied().unwrap_or(0);
-            if now > after_seq {
-                return Ok(now);
-            }
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err(Error::DesktopTimeout);
-            }
-            seqs = self
-                .shared
-                .changed
-                .wait_timeout(seqs, left)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
-        }
+        self.shared.wait(window.0, after_seq, timeout)
     }
 
     // Pictures need nothing of the worker, so they do not hold it up.

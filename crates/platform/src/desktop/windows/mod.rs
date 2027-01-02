@@ -9,7 +9,7 @@ mod uia;
 
 use std::collections::HashMap;
 use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use noyce_core::desktop::{
@@ -25,57 +25,14 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::core::{Interface, Ref, implement};
 
-use super::{
-    CACHE_IDLE_SECS, DesktopBackend, InputSeq, InputWatch, MAX_CACHED_WINDOWS, OcrLine, Picture,
-};
+use super::worker::{self, Calls, Changes, Tree};
+use super::{DesktopBackend, InputSeq, InputWatch, OcrLine, Picture};
 use crate::Error;
 use list::{hwnd, window_info};
 
 /// Whether this is a desktop a person can see, unlocked.
 pub(super) fn session() -> super::DesktopSession {
     list::session()
-}
-
-/// Longest any one request to the worker may take.
-const CALL_TIMEOUT: Duration = Duration::from_secs(8);
-
-/// How long a cached tree is returned without reading the window again.
-const CACHE_FRESH: Duration = Duration::from_millis(250);
-
-/// How often each cached window changed, and the bell that rings when one does.
-#[derive(Default)]
-struct Shared {
-    seqs: Mutex<HashMap<u64, u64>>,
-    changed: Condvar,
-}
-
-impl Shared {
-    /// One window changed, or (`None`) something that may concern any of them.
-    fn bump(&self, window: Option<u64>) {
-        let mut seqs = self.seqs.lock().unwrap_or_else(PoisonError::into_inner);
-        match window {
-            Some(w) => {
-                if let Some(seq) = seqs.get_mut(&w) {
-                    *seq += 1;
-                }
-            }
-            None => seqs.values_mut().for_each(|seq| *seq += 1),
-        }
-        drop(seqs);
-        self.changed.notify_all();
-    }
-
-    fn seq(&self, window: u64) -> u64 {
-        let mut seqs = self.seqs.lock().unwrap_or_else(PoisonError::into_inner);
-        *seqs.entry(window).or_insert(1)
-    }
-
-    fn forget(&self, window: u64) {
-        self.seqs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&window);
-    }
 }
 
 /// Receives UI Automation's change events. It only counts: it never calls back into UI
@@ -87,8 +44,18 @@ impl Shared {
     IUIAutomationEventHandler
 )]
 struct Handler {
-    shared: Arc<Shared>,
+    shared: Arc<Changes>,
     window: Option<u64>,
+}
+
+impl Handler {
+    /// One window changed, or (no window) something that may concern any of them.
+    fn changed(&self) {
+        match self.window {
+            Some(window) => self.shared.bump(window),
+            None => self.shared.bump_where(|_| true),
+        }
+    }
 }
 
 impl IUIAutomationStructureChangedEventHandler_Impl for Handler_Impl {
@@ -98,7 +65,7 @@ impl IUIAutomationStructureChangedEventHandler_Impl for Handler_Impl {
         _change: StructureChangeType,
         _runtime_id: *const SAFEARRAY,
     ) -> windows::core::Result<()> {
-        self.shared.bump(self.window);
+        self.changed();
         Ok(())
     }
 }
@@ -110,7 +77,7 @@ impl IUIAutomationPropertyChangedEventHandler_Impl for Handler_Impl {
         _property: UIA_PROPERTY_ID,
         _value: &VARIANT,
     ) -> windows::core::Result<()> {
-        self.shared.bump(self.window);
+        self.changed();
         Ok(())
     }
 }
@@ -120,7 +87,7 @@ impl IUIAutomationFocusChangedEventHandler_Impl for Handler_Impl {
         &self,
         _sender: Ref<'_, IUIAutomationElement>,
     ) -> windows::core::Result<()> {
-        self.shared.bump(self.window);
+        self.changed();
         Ok(())
     }
 }
@@ -131,7 +98,7 @@ impl IUIAutomationEventHandler_Impl for Handler_Impl {
         _sender: Ref<'_, IUIAutomationElement>,
         _event: UIA_EVENT_ID,
     ) -> windows::core::Result<()> {
-        self.shared.bump(self.window);
+        self.changed();
         Ok(())
     }
 }
@@ -161,11 +128,7 @@ const WATCHED_EVENTS: &[UIA_EVENT_ID] = &[
 ];
 
 struct Cached {
-    root: DesktopNode,
-    truncated: bool,
-    elements: Vec<IUIAutomationElement>,
-    read_seq: u64,
-    read: Instant,
+    tree: Tree<IUIAutomationElement>,
     used: Instant,
 }
 
@@ -173,12 +136,12 @@ struct Worker {
     auto: IUIAutomation,
     request: IUIAutomationCacheRequest,
     level_request: IUIAutomationCacheRequest,
-    shared: Arc<Shared>,
+    shared: Arc<Changes>,
     cache: HashMap<u64, Cached>,
 }
 
 impl Worker {
-    fn new(shared: Arc<Shared>) -> Result<Self, Error> {
+    fn new(shared: Arc<Changes>) -> Result<Self, Error> {
         // SAFETY: this thread joins the multithreaded apartment for its whole life and makes
         // its own automation object; results are checked.
         unsafe {
@@ -274,14 +237,8 @@ impl Worker {
     }
 
     fn forget_idle(&mut self) {
-        let idle = Duration::from_secs(CACHE_IDLE_SECS);
-        let gone: Vec<u64> = self
-            .cache
-            .iter()
-            .filter(|(_, c)| c.used.elapsed() > idle)
-            .map(|(w, _)| *w)
-            .collect();
-        for window in gone {
+        let used = self.cache.iter().map(|(w, c)| (*w, c.used));
+        for window in worker::idle(Instant::now(), used) {
             self.forget(window);
         }
     }
@@ -305,13 +262,8 @@ impl Worker {
         };
         let known = self.cache.contains_key(&window.0);
         if !known {
-            if self.cache.len() >= MAX_CACHED_WINDOWS
-                && let Some(oldest) = self
-                    .cache
-                    .iter()
-                    .min_by_key(|(_, c)| c.used)
-                    .map(|(w, _)| *w)
-            {
+            let used = self.cache.iter().map(|(w, c)| (*w, c.used));
+            if let Some(oldest) = worker::crowded_out(used) {
                 self.forget(oldest);
             }
             let first = self.cache.is_empty();
@@ -325,14 +277,13 @@ impl Worker {
         let seq = self.shared.seq(window.0);
         // Not every app says when it changes, so a cached tree is trusted only for a moment.
         if let Some(cached) = self.cache.get_mut(&window.0)
-            && cached.read_seq == seq
-            && cached.read.elapsed() < CACHE_FRESH
+            && cached.tree.fresh(seq)
         {
             cached.used = Instant::now();
             return Ok(DesktopTree {
                 window: info,
-                root: cached.root.clone(),
-                truncated: cached.truncated,
+                root: cached.tree.root.clone(),
+                truncated: cached.tree.truncated,
                 seq,
             });
         }
@@ -355,11 +306,7 @@ impl Worker {
         self.cache.insert(
             window.0,
             Cached {
-                root: root.clone(),
-                truncated,
-                elements,
-                read_seq: seq,
-                read: Instant::now(),
+                tree: Tree::new(root.clone(), truncated, elements, seq),
                 used: Instant::now(),
             },
         );
@@ -389,7 +336,7 @@ impl Worker {
         Self::usable(window)?;
         let done = self.act_inner(window, handle, action);
         // Whatever the app reports, what Noyce just did counts as a change.
-        self.shared.bump(Some(window.0));
+        self.shared.bump(window.0);
         done
     }
 
@@ -463,7 +410,7 @@ impl Worker {
                 let element = self
                     .cache
                     .get(&window.0)
-                    .and_then(|c| c.elements.get(handle as usize))
+                    .and_then(|c| c.tree.elements.get(handle as usize))
                     .ok_or(Error::DesktopElementGone)?;
                 if let Action::SetValue(text) = pattern
                     && let Some(field) = act::combo_edit(&self.auto, element)
@@ -497,17 +444,15 @@ impl Worker {
     }
 }
 
-type Job = Box<dyn FnOnce(&mut Worker) + Send>;
-
 struct WindowsBackend {
-    jobs: Mutex<mpsc::Sender<Job>>,
-    shared: Arc<Shared>,
+    calls: Calls<Worker>,
+    shared: Arc<Changes>,
 }
 
 impl WindowsBackend {
     fn start() -> Result<Self, Error> {
-        let shared = Arc::new(Shared::default());
-        let (jobs, inbox) = mpsc::channel::<Job>();
+        let shared = Arc::new(Changes::default());
+        let (calls, inbox) = Calls::new();
         let (ready, started) = mpsc::channel();
         let for_worker = shared.clone();
         std::thread::Builder::new()
@@ -529,10 +474,7 @@ impl WindowsBackend {
             })
             .map_err(Error::Io)?;
         started.recv().map_err(|_| Error::DesktopTimeout)??;
-        Ok(Self {
-            jobs: Mutex::new(jobs),
-            shared,
-        })
+        Ok(Self { calls, shared })
     }
 
     /// Runs `work` on the worker thread and waits for its answer.
@@ -540,18 +482,7 @@ impl WindowsBackend {
         &self,
         work: impl FnOnce(&mut Worker) -> Result<T, Error> + Send + 'static,
     ) -> Result<T, Error> {
-        let (reply, answer) = mpsc::channel();
-        let job: Job = Box::new(move |worker| {
-            let _ = reply.send(work(worker));
-        });
-        self.jobs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .send(job)
-            .map_err(|_| Error::DesktopTimeout)?;
-        answer
-            .recv_timeout(CALL_TIMEOUT)
-            .map_err(|_| Error::DesktopTimeout)?
+        self.calls.post(work)?.wait()
     }
 }
 
@@ -575,28 +506,7 @@ impl DesktopBackend for WindowsBackend {
         after_seq: u64,
         timeout: Duration,
     ) -> Result<u64, Error> {
-        let until = Instant::now() + timeout;
-        let mut seqs = self
-            .shared
-            .seqs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        loop {
-            let now = seqs.get(&window.0).copied().unwrap_or(0);
-            if now > after_seq {
-                return Ok(now);
-            }
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err(Error::DesktopTimeout);
-            }
-            seqs = self
-                .shared
-                .changed
-                .wait_timeout(seqs, left)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
-        }
+        self.shared.wait(window.0, after_seq, timeout)
     }
 
     fn capture(&self, window: WindowRef, region: Option<Rect>) -> Result<Picture, Error> {

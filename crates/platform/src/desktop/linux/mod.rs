@@ -12,8 +12,7 @@ mod x11;
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
-use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use futures_util::future::join_all;
@@ -22,10 +21,8 @@ use noyce_core::desktop::{
 };
 use x11rb::protocol::xproto::Window;
 
-use super::{
-    CACHE_IDLE_SECS, DesktopBackend, DesktopSession, InputSeq, InputWatch, MAX_CACHED_WINDOWS,
-    OcrLine, Picture,
-};
+use super::worker::{self, Calls, Changes, Tree};
+use super::{DesktopBackend, DesktopSession, InputSeq, InputWatch, OcrLine, Picture};
 use crate::Error;
 use bus::{Bus, Obj};
 use events::Listener;
@@ -38,78 +35,53 @@ pub(super) fn session() -> DesktopSession {
     session::session()
 }
 
-/// Longest any one request to the worker may take.
-const CALL_TIMEOUT: Duration = Duration::from_secs(8);
-
-/// How long a cached tree is returned without reading the window again.
-const CACHE_FRESH: Duration = Duration::from_millis(250);
-
 const NO_INPUT: Error = Error::DesktopPermission(
     "Wayland does not let Noyce press keys or click. Use the window's own controls, or sign in to an X11 session.",
 );
 const FOCUS_UNKNOWN: Error = Error::DesktopPermission(
     "This app does not say where the keyboard is, so it could be a password field. Nothing was typed.",
 );
+const KEYBOARD_ELSEWHERE: Error = Error::DesktopPermission(
+    "Another window has the keyboard, so no key was sent. If this window has a dialog open, send the keys to the dialog, which is listed as a window.",
+);
 
-/// How often each cached window changed, and the bell that rings when one does.
+/// How often each cached window changed, and which apps a change may come from.
 #[derive(Default)]
 struct Shared {
-    state: Mutex<Changes>,
-    changed: Condvar,
-}
-
-#[derive(Default)]
-struct Changes {
-    seqs: HashMap<u64, u64>,
+    changes: Changes,
     /// The connections of the apps behind each window.
-    apps: HashMap<u64, HashSet<String>>,
+    apps: Mutex<HashMap<u64, HashSet<String>>>,
 }
 
 impl Shared {
-    fn with<T>(&self, work: impl FnOnce(&mut Changes) -> T) -> T {
-        work(&mut self.state.lock().unwrap_or_else(PoisonError::into_inner))
+    fn with_apps<T>(&self, work: impl FnOnce(&mut HashMap<u64, HashSet<String>>) -> T) -> T {
+        work(&mut self.apps.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     fn bump(&self, window: u64) {
-        self.with(|c| {
-            if let Some(seq) = c.seqs.get_mut(&window) {
-                *seq += 1;
-            }
-        });
-        self.changed.notify_all();
+        self.changes.bump(window);
     }
 
     /// An app said something changed. It may concern any of its windows.
     fn bump_app(&self, app: &str) {
-        self.with(|c| {
-            let Changes { seqs, apps } = c;
-            for (window, seq) in seqs {
-                if apps.get(window).is_some_and(|known| known.contains(app)) {
-                    *seq += 1;
-                }
-            }
+        self.with_apps(|apps| {
+            self.changes
+                .bump_where(|window| apps.get(&window).is_some_and(|known| known.contains(app)));
         });
-        self.changed.notify_all();
     }
 
     fn seq(&self, window: u64) -> u64 {
-        self.with(|c| *c.seqs.entry(window).or_insert(1))
+        self.changes.seq(window)
     }
 
     fn forget(&self, window: u64) {
-        self.with(|c| {
-            c.seqs.remove(&window);
-            c.apps.remove(&window);
-        });
+        self.changes.forget(window);
+        self.with_apps(|apps| apps.remove(&window));
     }
 }
 
 struct Cached {
-    root: DesktopNode,
-    truncated: bool,
-    elements: Vec<Element>,
-    read_seq: u64,
-    read: Instant,
+    tree: Tree<Element>,
     used: Instant,
 }
 
@@ -278,14 +250,8 @@ impl Worker {
     }
 
     fn forget_idle(&mut self) {
-        let idle = Duration::from_secs(CACHE_IDLE_SECS);
-        let gone: Vec<u64> = self
-            .cache
-            .iter()
-            .filter(|(_, c)| c.used.elapsed() > idle)
-            .map(|(w, _)| *w)
-            .collect();
-        for window in gone {
+        let used = self.cache.iter().map(|(w, c)| (*w, c.used));
+        for window in worker::idle(Instant::now(), used) {
             self.forget(window);
         }
     }
@@ -305,27 +271,23 @@ impl Worker {
         let cached = self
             .cache
             .get(&window.0)
-            .is_some_and(|c| !fresh && c.read_seq == seq && c.read.elapsed() < CACHE_FRESH);
+            .is_some_and(|c| !fresh && c.tree.fresh(seq));
         if cached {
             let info = self.usable(window)?;
             if let Some(c) = self.cache.get_mut(&window.0) {
                 c.used = Instant::now();
                 return Ok(DesktopTree {
                     window: info,
-                    root: c.root.clone(),
-                    truncated: c.truncated,
+                    root: c.tree.root.clone(),
+                    truncated: c.tree.truncated,
                     seq,
                 });
             }
         }
         let Target { info, frame } = self.target(window)?;
+        let used = self.cache.iter().map(|(w, c)| (*w, c.used));
         if !self.cache.contains_key(&window.0)
-            && self.cache.len() >= MAX_CACHED_WINDOWS
-            && let Some(oldest) = self
-                .cache
-                .iter()
-                .min_by_key(|(_, c)| c.used)
-                .map(|(w, _)| *w)
+            && let Some(oldest) = worker::crowded_out(used)
         {
             self.forget(oldest);
         }
@@ -333,19 +295,15 @@ impl Worker {
             Some(frame) => {
                 // Listen before reading, so nothing that changes meanwhile is missed.
                 self.listen();
-                self.shared.with(|c| {
-                    c.apps
-                        .entry(window.0)
-                        .or_default()
-                        .insert(frame.bus.clone());
+                self.shared.with_apps(|apps| {
+                    apps.entry(window.0).or_default().insert(frame.bus.clone());
                 });
                 self.read(frame)?
             }
             None => nothing_said(&info),
         };
-        self.shared.with(|c| {
-            c.apps
-                .entry(window.0)
+        self.shared.with_apps(|apps| {
+            apps.entry(window.0)
                 .or_default()
                 .extend(read.elements.iter().map(|e| e.obj.bus.clone()));
         });
@@ -356,11 +314,7 @@ impl Worker {
         self.cache.insert(
             window.0,
             Cached {
-                root: root.clone(),
-                truncated: read.truncated,
-                elements: read.elements,
-                read_seq: seq,
-                read: Instant::now(),
+                tree: Tree::new(root.clone(), read.truncated, read.elements, seq),
                 used: Instant::now(),
             },
         );
@@ -424,18 +378,18 @@ impl Worker {
             Action::TypeText(text) => {
                 self.in_front(window)?;
                 self.may_type(window)?;
-                self.x()?.type_text(text)
+                self.with_keyboard(window)?.type_text(text)
             }
             Action::Key(chord) => {
                 self.in_front(window)?;
                 if !is_navigation_key(chord) {
                     self.may_type(window)?;
                 }
-                self.x()?.press_key(chord)
+                self.with_keyboard(window)?.press_key(chord)
             }
             own_way => {
                 let cached = self.cache.get(&window.0).ok_or(Error::DesktopElementGone)?;
-                let all = cached.elements.clone();
+                let all = cached.tree.elements.clone();
                 let el = all.get(handle as usize).ok_or(Error::DesktopElementGone)?;
                 let bus = self.bus()?;
                 if zbus::block_on(act::act(bus, &all, el, own_way))? {
@@ -469,6 +423,20 @@ impl Worker {
         let x = self.x()?;
         x.bring_to_front(id)?;
         Ok(x)
+    }
+
+    /// The display, once it is sure that keys sent now go to this window. Asked last, after the
+    /// window was read: the window that was put in front may not have the keyboard, when a
+    /// dialog of its own keeps it or another window took it meanwhile. The keys would land
+    /// there, in something the agent was not shown.
+    fn with_keyboard(&mut self, window: WindowRef) -> Result<&X, Error> {
+        let id = x_id(window)?;
+        let x = self.x()?;
+        if x.has_keyboard(id) {
+            Ok(x)
+        } else {
+            Err(KEYBOARD_ELSEWHERE)
+        }
     }
 
     /// The display, with the window in front and on top at every point the mouse will act on.
@@ -580,18 +548,16 @@ async fn frame_of(bus: &Bus, info: &WindowInfo) -> Result<Option<Obj>, Error> {
     Ok(tree::same_window(&frames, &info.title, info.focused, info.bounds).map(|f| f.obj.clone()))
 }
 
-type Job = Box<dyn FnOnce(&mut Worker) + Send>;
-
 struct LinuxBackend {
     display: Display,
-    jobs: Mutex<mpsc::Sender<Job>>,
+    calls: Calls<Worker>,
     shared: Arc<Shared>,
 }
 
 impl LinuxBackend {
     fn start(display: Display) -> Result<Self, Error> {
         let shared = Arc::new(Shared::default());
-        let (jobs, inbox) = mpsc::channel::<Job>();
+        let (calls, inbox) = Calls::new();
         let for_worker = shared.clone();
         std::thread::Builder::new()
             .name("noyce-desktop".into())
@@ -604,7 +570,7 @@ impl LinuxBackend {
             .map_err(Error::Io)?;
         Ok(Self {
             display,
-            jobs: Mutex::new(jobs),
+            calls,
             shared,
         })
     }
@@ -614,18 +580,7 @@ impl LinuxBackend {
         &self,
         work: impl FnOnce(&mut Worker) -> Result<T, Error> + Send + 'static,
     ) -> Result<T, Error> {
-        let (reply, answer) = mpsc::channel();
-        let job: Job = Box::new(move |worker| {
-            let _ = reply.send(work(worker));
-        });
-        self.jobs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .send(job)
-            .map_err(|_| Error::DesktopTimeout)?;
-        answer
-            .recv_timeout(CALL_TIMEOUT)
-            .map_err(|_| Error::DesktopTimeout)?
+        self.calls.post(work)?.wait()
     }
 }
 
@@ -649,28 +604,7 @@ impl DesktopBackend for LinuxBackend {
         after_seq: u64,
         timeout: Duration,
     ) -> Result<u64, Error> {
-        let until = Instant::now() + timeout;
-        let mut state = self
-            .shared
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        loop {
-            let now = state.seqs.get(&window.0).copied().unwrap_or(0);
-            if now > after_seq {
-                return Ok(now);
-            }
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err(Error::DesktopTimeout);
-            }
-            state = self
-                .shared
-                .changed
-                .wait_timeout(state, left)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
-        }
+        self.shared.changes.wait(window.0, after_seq, timeout)
     }
 
     fn capture(&self, window: WindowRef, region: Option<Rect>) -> Result<Picture, Error> {
@@ -761,7 +695,7 @@ mod tests {
     fn a_change_counts_for_the_windows_of_that_app_only() {
         let shared = Shared::default();
         assert_eq!((shared.seq(1), shared.seq(2)), (1, 1));
-        shared.with(|c| c.apps.entry(1).or_default().insert(":1.5".into()));
+        shared.with_apps(|apps| apps.entry(1).or_default().insert(":1.5".into()));
         shared.bump_app(":1.5");
         assert_eq!((shared.seq(1), shared.seq(2)), (2, 1));
         shared.bump(2);

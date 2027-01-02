@@ -55,6 +55,42 @@ pub(super) fn crop(picture: Picture, region: Option<Rect>) -> Result<(Picture, i
     Ok((cut, x0 as i32, y0 as i32))
 }
 
+/// Draws `over` into a picture with its top left corner at (`left`, `top`), as much of it as
+/// fits. Where it is see-through (the shadow around a menu), the picture shows through: the
+/// display keeps such colours already multiplied by how solid they are.
+pub(super) fn paste(into: &mut Picture, over: &Picture, left: i32, top: i32) {
+    let span = |at: i32, size: u32, most: u32| {
+        let from = i64::from(at).clamp(0, most.into());
+        let to = (i64::from(at) + i64::from(size)).clamp(from, most.into());
+        (from as usize, to as usize)
+    };
+    let (x0, x1) = span(left, over.width, into.width);
+    let (y0, y1) = span(top, over.height, into.height);
+    // Wholly to the left or right: nothing of it fits.
+    if x1 <= x0 {
+        return;
+    }
+    let len = (x1 - x0) * 4;
+    for y in y0..y1 {
+        let row = (y as i64 - i64::from(top)) as usize * over.width as usize;
+        let src = (row + (x0 as i64 - i64::from(left)) as usize) * 4;
+        let dst = (y * into.width as usize + x0) * 4;
+        let (Some(from), Some(to)) = (
+            over.rgba.get(src..src + len),
+            into.rgba.get_mut(dst..dst + len),
+        ) else {
+            return;
+        };
+        let pixels = to.as_chunks_mut::<4>().0.iter_mut();
+        for (under, px) in pixels.zip(from.as_chunks::<4>().0) {
+            let clear = 255 - u32::from(px[3]);
+            for (low, high) in under.iter_mut().zip(px) {
+                *low = (u32::from(*high) + u32::from(*low) * clear / 255).min(255) as u8;
+            }
+        }
+    }
+}
+
 /// The picture in the plainest format Tesseract reads from a pipe.
 fn ppm(picture: &Picture) -> Vec<u8> {
     let mut out = format!("P6\n{} {}\n255\n", picture.width, picture.height).into_bytes();
@@ -196,6 +232,49 @@ mod tests {
             let outside = Rect { x, y: 0, w, h: 2 };
             assert!(crop(picture(), Some(outside)).is_err());
         }
+    }
+
+    #[test]
+    fn a_menu_is_drawn_over_the_window_and_cut_at_its_edges() {
+        let solid = |value: u8, width: u32, height: u32| Picture {
+            rgba: [value, value, value, 255].repeat((width * height) as usize),
+            width,
+            height,
+        };
+        let firsts = |p: &Picture| -> Vec<u8> { p.rgba.iter().step_by(4).copied().collect() };
+        // A 3x2 picture pasted at (2, -1) of a 4x3 one.
+        let mut base = solid(0, 4, 3);
+        paste(&mut base, &solid(1, 3, 2), 2, -1);
+        assert_eq!(firsts(&base), [0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+        // Wholly outside, on every side: nothing changes, nothing panics.
+        for (left, top) in [(10, 10), (-5, -5), (10, 0), (-10, 1), (i32::MAX, i32::MIN)] {
+            paste(&mut base, &solid(9, 2, 2), left, top);
+        }
+        assert!(!base.rgba.contains(&9));
+        // A picture that is shorter than it says is not read past its end.
+        let mut short = solid(9, 2, 2);
+        short.rgba.truncate(8);
+        paste(&mut base, &short, 0, 1);
+        assert_eq!(firsts(&base)[4..], [9, 9, 0, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_shadow_lets_the_window_show_through() {
+        let mut base = Picture {
+            rgba: vec![200, 100, 0, 255, 200, 100, 0, 255, 200, 100, 0, 255],
+            width: 3,
+            height: 1,
+        };
+        // Nothing at all, black at half strength, and solid white.
+        let over = Picture {
+            rgba: vec![0, 0, 0, 0, 0, 0, 0, 128, 255, 255, 255, 255],
+            width: 3,
+            height: 1,
+        };
+        paste(&mut base, &over, 0, 0);
+        assert_eq!(base.rgba[..4], [200, 100, 0, 255]);
+        assert_eq!(base.rgba[4..8], [99, 49, 0, 255]);
+        assert_eq!(base.rgba[8..], [255, 255, 255, 255]);
     }
 
     #[test]

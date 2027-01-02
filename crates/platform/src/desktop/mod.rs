@@ -10,6 +10,7 @@ use noyce_core::desktop::{Action, DesktopTree, Rect, WindowInfo, WindowRef};
 use crate::Error;
 
 pub mod apps;
+mod held;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -17,8 +18,11 @@ mod macos;
 #[cfg(any(target_os = "macos", test))]
 #[path = "macos/rules.rs"]
 mod macos_rules;
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+mod on_top;
 #[cfg(target_os = "windows")]
 mod windows;
+mod worker;
 
 /// Longest side of a screenshot handed to an agent.
 pub const SCREENSHOT_MAX_EDGE: u32 = 1_280;

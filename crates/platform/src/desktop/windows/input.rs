@@ -22,6 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::Error;
+use crate::desktop::held::{self, Effect, Event};
 use crate::desktop::{INPUT_LOCK_SECS, InputSeq, InputWatch, NOYCE_INPUT_MARK};
 
 const WATCH: u8 = 1;
@@ -37,53 +38,17 @@ static STOP: AtomicU64 = AtomicU64::new(0);
 static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 static WATCHER: Mutex<Option<(u32, JoinHandle<()>)>> = Mutex::new(None);
 
-/// One thing the mouse or keyboard did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Event {
-    /// A key went down. Only "is it Esc" is kept.
-    KeyDown { esc: bool },
-    /// A mouse button went down, or the wheel turned, at this point of the screen.
-    Press { x: i32, y: i32 },
-    /// The pointer moved, or a key or button was let go.
-    Other,
-}
-
-/// What an event means for a running agent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Effect {
-    /// Noyce's own input.
-    None,
-    /// The person did something.
-    User,
-    /// The person pressed Esc or clicked the Stop bar.
-    Stop,
-}
-
-/// Sorts an event: what it means, and whether it is held back from the apps.
-///
-/// While locked, only presses are held back. Letting go of a key or button always goes
-/// through, so nothing the person was holding when the lock began stays stuck, and the
-/// pointer stays free so Stop can be reached.
-pub(crate) fn classify(
+/// Sorts an event by the rule of every system (`held::classify`). Noyce's own input is the
+/// injected input that carries its mark.
+fn classify(
     locked: bool,
     stop_area: Option<Rect>,
     injected: bool,
     extra: usize,
     event: Event,
 ) -> (Effect, bool) {
-    if injected && extra == NOYCE_INPUT_MARK {
-        return (Effect::None, false);
-    }
-    match event {
-        Event::KeyDown { esc: true } => (Effect::Stop, locked),
-        Event::KeyDown { esc: false } => (Effect::User, locked),
-        // A click on the Stop bar stops here, whatever becomes of the click in the bar itself.
-        Event::Press { x, y } if locked && stop_area.is_some_and(|a| a.contains(x, y)) => {
-            (Effect::Stop, false)
-        }
-        Event::Press { .. } => (Effect::User, locked),
-        Event::Other => (Effect::User, false),
-    }
+    let own = injected && extra == NOYCE_INPUT_MARK;
+    held::classify(locked, stop_area, own, event)
 }
 
 fn now_ms() -> u64 {
@@ -277,33 +242,6 @@ mod tests {
         assert_eq!(
             classify(true, None, false, NOYCE_INPUT_MARK, KEY),
             (Effect::User, true)
-        );
-    }
-
-    #[test]
-    fn watching_lets_everything_through() {
-        assert_eq!(classify(false, AREA, false, 0, KEY), (Effect::User, false));
-        assert_eq!(
-            classify(false, AREA, false, 0, CLICK),
-            (Effect::User, false)
-        );
-        assert_eq!(classify(false, AREA, false, 0, ESC), (Effect::Stop, false));
-    }
-
-    #[test]
-    fn the_lock_holds_presses_but_not_stop_or_the_pointer() {
-        assert_eq!(classify(true, AREA, false, 0, KEY), (Effect::User, true));
-        // Esc is held back from the app and stops the run.
-        assert_eq!(classify(true, AREA, false, 0, ESC), (Effect::Stop, true));
-        // A click on Stop goes through; one beside it does not.
-        assert_eq!(classify(true, AREA, false, 0, CLICK), (Effect::Stop, false));
-        let beside = Event::Press { x: 61, y: 50 };
-        assert_eq!(classify(true, AREA, false, 0, beside), (Effect::User, true));
-        assert_eq!(classify(true, None, false, 0, CLICK), (Effect::User, true));
-        // Moving, and letting go of what was held, always goes through.
-        assert_eq!(
-            classify(true, AREA, false, 0, Event::Other),
-            (Effect::User, false)
         );
     }
 }

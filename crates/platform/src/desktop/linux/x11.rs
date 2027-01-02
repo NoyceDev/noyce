@@ -18,6 +18,7 @@ use x11rb::rust_connection::RustConnection;
 
 use super::input::{self, Fake};
 use crate::Error;
+use crate::desktop::on_top::{Stacked, on_top_of};
 use crate::desktop::{Picture, drag_path};
 
 x11rb::atom_manager! {
@@ -131,6 +132,29 @@ fn takes_click(path: &[Hit], target: Window, frame: Window, pid: u32) -> bool {
     }
     // No app window there: the title bar or border of the target, or a menu of its process.
     path.first().is_some_and(|top| top.window == frame) || path.iter().any(ours)
+}
+
+/// Whether `window` owns `other`: `other` is a dialog of it, or a dialog of one of its dialogs.
+/// `owner_of` says which window a dialog belongs to.
+fn owns(owner_of: impl Fn(Window) -> Option<Window>, window: Window, other: Window) -> bool {
+    // Dialogs do not nest deeply, and windows that name each other must not be followed for ever.
+    std::iter::successors(owner_of(other), |at| owner_of(*at))
+        .take(8)
+        .any(|owner| owner == window)
+}
+
+/// Asks until the answer is yes or the time is up.
+fn waited(longest: Duration, done: impl Fn() -> bool) -> bool {
+    let until = Instant::now() + longest;
+    loop {
+        if done() {
+            return true;
+        }
+        if Instant::now() > until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 pub(super) struct X {
@@ -341,14 +365,35 @@ impl X {
         false
     }
 
-    fn in_front(&self, window: Window) -> bool {
-        match self
-            .numbers(self.root, self.atoms._NET_ACTIVE_WINDOW)
+    /// The window the window manager gives the keyboard to, when it says.
+    fn active(&self) -> Option<Window> {
+        self.numbers(self.root, self.atoms._NET_ACTIVE_WINDOW)
             .first()
-        {
-            Some(active) if *active != 0 => *active == window,
-            _ => self.has_focus(window),
+            .copied()
+            .filter(|active| *active != 0)
+    }
+
+    /// The window this one is a dialog of.
+    fn owner(&self, window: Window) -> Option<Window> {
+        self.numbers(window, AtomEnum::WM_TRANSIENT_FOR.into())
+            .first()
+            .copied()
+    }
+
+    fn in_front(&self, window: Window) -> bool {
+        match self.active() {
+            Some(active) => active == window,
+            None => self.has_focus(window),
         }
+    }
+
+    /// Whether keys sent now go to this window: the window manager names it as the one in
+    /// front, where it names one, and the display has the keyboard in it. A window manager
+    /// says so a moment after it moved the keyboard, so this waits for that.
+    pub(super) fn has_keyboard(&self, window: Window) -> bool {
+        waited(Duration::from_millis(200), || {
+            self.in_front(window) && self.has_focus(window)
+        })
     }
 
     /// What Noyce knows about a window, or none when it is gone.
@@ -393,7 +438,8 @@ impl X {
             .collect()
     }
 
-    /// Puts the window in front and waits until it is.
+    /// Puts the window in front and waits until it is. A dialog of its own that has the
+    /// keyboard keeps it: ask [`X::has_keyboard`] before sending keys.
     pub(super) fn bring_to_front(&self, window: Window) -> Result<(), Error> {
         if self.in_front(window) && self.has_focus(window) {
             return Ok(());
@@ -415,6 +461,14 @@ impl X {
         if self.wait_front(window, Duration::from_millis(500)) {
             return Ok(());
         }
+        // The window manager keeps the keyboard in a dialog of this window. Taking it away
+        // would not help: the app hands its keys to the dialog all the same.
+        if self
+            .active()
+            .is_some_and(|now| owns(|w| self.owner(w), window, now))
+        {
+            return Ok(());
+        }
         // No window manager, or one that does not do this: take the focus directly.
         let up = ConfigureWindowAux::new().stack_mode(StackMode::ABOVE);
         let _ = self.conn.configure_window(window, &up);
@@ -429,16 +483,7 @@ impl X {
     }
 
     fn wait_front(&self, window: Window, longest: Duration) -> bool {
-        let until = Instant::now() + longest;
-        loop {
-            if self.has_focus(window) {
-                return true;
-            }
-            if Instant::now() > until {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        waited(longest, || self.has_focus(window))
     }
 
     /// Sends one key, button or pointer event as if a device had.
@@ -773,7 +818,9 @@ impl X {
             None if bare => return self.type_text(&chord.key),
             None => keysym::of(chord.key.chars().next().unwrap_or(' ')),
         };
-        let (key, shifted) = keyboard.find(wanted).ok_or(Error::DesktopNoPattern)?;
+        let (key, shifted) = keyboard
+            .chord_key(chord, wanted)
+            .ok_or(Error::DesktopNoPattern)?;
         let mut held = Vec::new();
         for (on, sym) in [
             (chord.ctrl, keysym::CONTROL),
@@ -798,13 +845,76 @@ impl X {
         result
     }
 
-    /// The window's pixels, also where another window covers it.
+    /// The window's pixels, also where another window covers it, with what its app shows on top
+    /// of it (an open menu, a list, a dialog of it) drawn in: the picture is what the person
+    /// sees of the app, and nothing of another app.
     pub(super) fn picture(&self, window: Window) -> Result<Picture, Error> {
         if !self.viewable(window) {
             return Err(Error::DesktopNoSession(
                 "The window is minimized, so there is nothing to take a picture of.",
             ));
         }
+        let mut picture = self.own_picture(window, true)?;
+        if let Some(base) = self.bounds(window) {
+            for over in self.on_top_of(window) {
+                // One that cannot be drawn is left out; the window itself is still worth having.
+                // A popup is never made to keep its pixels: that takes the mouse from an open menu.
+                if let Ok(drawn) = self.own_picture(over.id as Window, over.listed) {
+                    let (left, top) = (over.bounds.x - base.x, over.bounds.y - base.y);
+                    super::capture::paste(&mut picture, &drawn, left, top);
+                }
+            }
+        }
+        for px in picture.rgba.as_chunks_mut::<4>().0 {
+            px[3] = 255;
+        }
+        Ok(picture)
+    }
+
+    /// What the app shows on top of `window`, back to front. A window the window manager looks
+    /// after is `listed` and sits inside the frame put around it; a popup is itself on the screen.
+    fn on_top_of(&self, window: Window) -> Vec<Stacked> {
+        let frames: Vec<(Window, Window)> = self
+            .managed()
+            .into_iter()
+            .map(|w| (self.top_of(w), w))
+            .collect();
+        let mut stack = Vec::new();
+        // The display lists what is on the screen from the back to the front.
+        for top in self.children(self.root).into_iter().rev() {
+            let Some(shown) = self
+                .conn
+                .get_window_attributes(top)
+                .ok()
+                .and_then(|asked| asked.reply().ok())
+            else {
+                continue;
+            };
+            let inside = frames.iter().find(|(frame, _)| *frame == top).map(|f| f.1);
+            let Some(id) = inside.or(shown.override_redirect.then_some(top)) else {
+                continue;
+            };
+            let mut one = Stacked {
+                id: id.into(),
+                listed: inside.is_some(),
+                ..Stacked::default()
+            };
+            if shown.map_state == MapState::VIEWABLE
+                && let Some(bounds) = self.bounds(id)
+            {
+                one.shown = true;
+                one.bounds = bounds;
+                one.pid = self.pid(id);
+                one.owner = self.owner(id).map(u64::from);
+            }
+            stack.push(one);
+        }
+        on_top_of(&stack, window.into())
+    }
+
+    /// One window's own pixels. Without a compositor the display keeps them only when asked
+    /// to, for a moment, if `keep` allows that.
+    fn own_picture(&self, window: Window, keep: bool) -> Result<Picture, Error> {
         let known = self
             .conn
             .extension_information(composite::X11_EXTENSION_NAME)
@@ -825,10 +935,11 @@ impl X {
         // Reading the screen would show whatever lies over the window, which nobody allowed. A
         // compositor keeps each top window's own pixels; without one, they are kept for a moment.
         let top = self.top_of(window);
-        let Some(pixmap) = self.kept_pixels(top) else {
-            return self.keep_and_read(window, top);
-        };
-        self.part(window, top, pixmap)
+        match self.kept_pixels(top) {
+            Some(pixmap) => self.part(window, top, pixmap),
+            None if keep => self.keep_and_read(window, top),
+            None => Err(failed("NameWindowPixmap")),
+        }
     }
 
     /// The window directly on the screen that holds this one: the frame around it, or itself.
@@ -930,10 +1041,15 @@ impl X {
         {
             return Err(failed("GetImage (unknown pixels)"));
         }
+        // Only a window of 32 bits says how solid each pixel is; the last byte of others is
+        // nothing.
+        let solid = image.depth != 32;
         let mut rgba = image.data;
         for px in rgba.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
-            px[3] = 255;
+            if solid {
+                px[3] = 255;
+            }
         }
         Ok(Picture {
             rgba,
@@ -973,6 +1089,42 @@ impl Keyboard {
             .map(|(key, _)| key)
             .collect()
     }
+
+    /// The key a chord ends in (`wanted` is its symbol), and whether Shift goes with it. A
+    /// shortcut goes by the key, not by what the layout prints on it: where this layout has no
+    /// key for a Latin letter or a digit (Russian alone), Ctrl+S is the key S has on a US
+    /// keyboard, as it is for a person. Text that is typed never comes here.
+    fn chord_key(&self, chord: &KeyChord, wanted: u32) -> Option<(u8, bool)> {
+        self.find(wanted).or_else(|| {
+            let mut chars = chord.key.chars();
+            let (Some(c), None) = (chars.next(), chars.next()) else {
+                return None;
+            };
+            let shortcut = chord.ctrl || chord.alt || chord.meta;
+            let key = us_key(c).filter(|_| shortcut)?;
+            // A keyboard without that key would press nothing.
+            self.keys()
+                .any(|(known, syms)| known == key && syms.iter().any(|s| *s != 0))
+                .then_some((key, false))
+        })
+    }
+}
+
+/// The key a Latin letter or a digit has on a US keyboard. A key has the same number on every
+/// Linux display, whatever the layout prints on it: the kernel's number for it plus 8.
+fn us_key(c: char) -> Option<u8> {
+    // The rows of the keyboard, left to right, and the kernel's number of the first key of each.
+    const ROWS: [(&str, u8); 4] = [
+        ("1234567890", 2),
+        ("qwertyuiop", 16),
+        ("asdfghjkl", 30),
+        ("zxcvbnm", 44),
+    ];
+    let c = c.to_ascii_lowercase();
+    ROWS.iter().find_map(|(row, first)| {
+        let at = u8::try_from(row.find(c)?).ok()?;
+        Some(first + at + 8)
+    })
 }
 
 /// Numbers of the keys' meanings (`keysymdef.h`).
@@ -1066,6 +1218,116 @@ mod tests {
         assert_eq!(keyboard.find(0x21), Some((10, true)));
         assert_eq!(keyboard.find(0xfc), None);
         assert_eq!(keyboard.spare(), [8]);
+    }
+
+    /// A keyboard of keys 8 to 255 with these keys on it: number, symbol, symbol with Shift.
+    fn layout(keys: &[(u8, u32, u32)]) -> Keyboard {
+        let mut keysyms = vec![0; 2 * 248];
+        for (key, plain, shifted) in keys {
+            let at = usize::from(key - 8) * 2;
+            keysyms[at] = *plain;
+            keysyms[at + 1] = *shifted;
+        }
+        Keyboard {
+            first: 8,
+            per_key: 2,
+            keysyms,
+            caps: false,
+            other_layout: false,
+        }
+    }
+
+    fn chord(mods: &str, key: &str) -> KeyChord {
+        KeyChord {
+            ctrl: mods.contains('c'),
+            alt: mods.contains('a'),
+            shift: mods.contains('s'),
+            meta: mods.contains('m'),
+            key: key.to_owned(),
+        }
+    }
+
+    #[test]
+    fn letters_and_digits_have_their_us_keys() {
+        // The numbers `xev` shows on any Linux display.
+        for (c, key) in [
+            ('1', 10),
+            ('0', 19),
+            ('q', 24),
+            ('p', 33),
+            ('a', 38),
+            ('s', 39),
+            ('l', 46),
+            ('z', 52),
+            ('c', 54),
+            ('v', 55),
+            ('m', 58),
+            ('S', 39),
+        ] {
+            assert_eq!(us_key(c), Some(key), "{c}");
+        }
+        let all: std::collections::HashSet<u8> =
+            ('a'..='z').chain('0'..='9').filter_map(us_key).collect();
+        assert_eq!(all.len(), 36);
+        for other in ['-', ' ', 'ы', 'ß', '\n'] {
+            assert_eq!(us_key(other), None, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn a_shortcut_goes_by_the_key_where_the_layout_has_no_latin_letters() {
+        // Russian alone: the keys of 1, A and S print 1, ф and ы.
+        let russian = layout(&[
+            (10, 0x31, 0x21),
+            (38, keysym::of('ф'), keysym::of('Ф')),
+            (39, keysym::of('ы'), keysym::of('Ы')),
+            (50, keysym::SHIFT, 0),
+        ]);
+        let key = |mods, key: &str| {
+            let wanted = keysym::of(key.chars().next().unwrap_or(' '));
+            russian.chord_key(&chord(mods, key), wanted)
+        };
+        assert_eq!(key("c", "s"), Some((39, false)));
+        assert_eq!(key("cs", "S"), Some((39, false)));
+        assert_eq!(key("a", "a"), Some((38, false)));
+        assert_eq!(key("m", "a"), Some((38, false)));
+        // What the layout has is found on it.
+        assert_eq!(key("c", "1"), Some((10, false)));
+        assert_eq!(key("c", "ы"), Some((39, false)));
+        assert_eq!(key("c", "!"), Some((10, true)));
+        // Shift alone makes a capital letter, which is text: not a shortcut.
+        assert_eq!(key("s", "s"), None);
+        assert_eq!(key("", "s"), None);
+        // No key of this keyboard, and no letter or digit.
+        assert_eq!(key("c", "z"), None);
+        assert_eq!(key("c", "-"), None);
+        assert_eq!(key("c", "ю"), None);
+
+        // A layout that has the letter keeps its own key for it: S is where O is on Dvorak.
+        let dvorak = layout(&[(47, 0x73, 0x53), (39, 0x6f, 0x4f)]);
+        assert_eq!(dvorak.chord_key(&chord("c", "s"), 0x73), Some((47, false)));
+        // A named key is never taken for its first letter.
+        assert_eq!(russian.chord_key(&chord("c", "enter"), 0xff0d), None);
+    }
+
+    #[test]
+    fn a_dialog_belongs_to_the_window_it_is_over() {
+        // 2 is a dialog of 1, 3 a dialog of 2; 5 and 6 name each other.
+        let owner_of = |w: Window| match w {
+            2 => Some(1),
+            3 => Some(2),
+            5 => Some(6),
+            6 => Some(5),
+            _ => None,
+        };
+        assert!(owns(owner_of, 1, 2));
+        assert!(owns(owner_of, 1, 3));
+        assert!(owns(owner_of, 2, 3));
+        // Not the other way round, not itself, not a window of its own.
+        assert!(!owns(owner_of, 2, 1));
+        assert!(!owns(owner_of, 1, 1));
+        assert!(!owns(owner_of, 1, 4));
+        assert!(!owns(owner_of, 1, 5));
     }
 
     #[test]

@@ -11,7 +11,7 @@ use objc2_core_foundation::{
     CFRetained, CFRunLoop, CFRunLoopSource, CFString, kCFRunLoopDefaultMode,
 };
 
-use super::Shared;
+use super::super::worker::Changes;
 
 /// What is listened for, on the app as a whole.
 const NOTIFICATIONS: [&str; 16] = [
@@ -34,7 +34,7 @@ const NOTIFICATIONS: [&str; 16] = [
 ];
 
 struct Notice {
-    shared: Arc<Shared>,
+    shared: Arc<Changes>,
     window: u64,
 }
 
@@ -65,7 +65,7 @@ impl Listener {
         pid: u32,
         app: &AXUIElement,
         window: u64,
-        shared: Arc<Shared>,
+        shared: Arc<Changes>,
     ) -> Option<Self> {
         let run_loop = CFRunLoop::current()?;
         let mut observer: *mut AXObserver = std::ptr::null_mut();

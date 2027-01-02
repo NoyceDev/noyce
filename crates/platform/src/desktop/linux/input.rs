@@ -29,6 +29,7 @@ use x11rb::protocol::xtest;
 use super::session::Display;
 use super::x11::{X, failed, keysym};
 use crate::Error;
+use crate::desktop::held::{self, Effect, Event};
 use crate::desktop::{INPUT_LOCK_SECS, InputSeq, InputWatch};
 
 static USER: AtomicU64 = AtomicU64::new(0);
@@ -130,42 +131,18 @@ impl Drop for PointerInUse {
     }
 }
 
-/// One thing the person's mouse or keyboard did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Event {
-    /// A key went down. Only "is it Esc" is kept.
-    KeyDown { esc: bool },
-    /// A mouse button went down, or the wheel turned, at this point of the screen.
-    Press { x: i32, y: i32 },
-    /// The pointer moved.
-    Move,
-}
-
-/// What an event means for a running agent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Effect {
-    /// The person did something.
-    User,
-    /// The person pressed Esc or clicked the Stop bar.
-    Stop,
-}
-
-/// Sorts an event of the person: what it means, and whether apps may still have it while the
-/// lock is on.
+/// Sorts an event of the person by the rule of every system (`held::classify`): what it means,
+/// and whether apps may still have it while the lock is on. Noyce's own events never get
+/// here: `seen` leaves them out, and a held device sends none.
 fn classify(stop_area: Option<Rect>, event: Event) -> (Effect, bool) {
-    match event {
-        Event::KeyDown { esc: true } => (Effect::Stop, false),
-        Event::KeyDown { esc: false } => (Effect::User, false),
-        // A click on the Stop bar stops here, whatever becomes of the click in the bar itself.
-        Event::Press { x, y } if stop_area.is_some_and(|a| a.contains(x, y)) => {
-            (Effect::Stop, true)
-        }
-        Event::Press { .. } => (Effect::User, false),
-        Event::Move => (Effect::User, true),
-    }
+    let (effect, hold) = held::classify(true, stop_area, false, event);
+    (effect, !hold)
 }
 
 fn count(effect: Effect) {
+    if effect == Effect::None {
+        return;
+    }
     USER.fetch_add(1, Ordering::Relaxed);
     if effect == Effect::Stop {
         STOP.fetch_add(1, Ordering::Relaxed);
@@ -582,7 +559,7 @@ impl Devices {
                 u8::try_from(e.detail).ok().map(Fake::ButtonDown),
                 Event::Press { x: -1, y: -1 },
             ),
-            XEvent::XinputRawMotion(e) => self.seen(e.sourceid, Some(Fake::Move), Event::Move),
+            XEvent::XinputRawMotion(e) => self.seen(e.sourceid, Some(Fake::Move), Event::Other),
             XEvent::XinputRawTouchBegin(e) => {
                 self.seen(e.sourceid, None, Event::Press { x: -1, y: -1 });
             }
@@ -608,7 +585,7 @@ impl Devices {
                     return;
                 }
                 lock.rest = Some((x, y));
-                count(classify(None, Event::Move).0);
+                count(classify(None, Event::Other).0);
                 if POINTER.load(Ordering::SeqCst) == 0 {
                     self.pass(Fake::Move, x, y);
                 }
@@ -789,7 +766,7 @@ mod tests {
         assert_eq!(classify(AREA, click(50)), (Effect::Stop, true));
         assert_eq!(classify(AREA, click(61)), (Effect::User, false));
         assert_eq!(classify(None, click(50)), (Effect::User, false));
-        assert_eq!(classify(AREA, Event::Move), (Effect::User, true));
+        assert_eq!(classify(AREA, Event::Other), (Effect::User, true));
     }
 
     #[test]
