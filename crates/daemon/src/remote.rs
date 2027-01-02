@@ -3975,17 +3975,12 @@ pub(crate) const OWN_CHATS: usize = 100;
 pub(crate) fn conversation_page(mut rows: Vec<Value>, query: &Value) -> Value {
     let search = query["search"].as_str().unwrap_or("").trim().to_lowercase();
     let include_subagents = query["include_subagents"].as_bool().unwrap_or(false);
-    // A child already nested under a listed parent is not repeated as its own top-level row.
-    let listed: std::collections::HashSet<String> = rows
-        .iter()
-        .filter_map(|row| row["id"].as_str().map(str::to_owned))
-        .collect();
+    // A subagent is listed under its chat (`subagents`), never as a chat of its own, as in the
+    // desktop's list (`list_sessions_and_own`). Matching its parent against the listed ids is
+    // not enough: a chat started in Noyce is listed under Noyce's id for it, and its subagents
+    // name the agent's own session.
     rows.retain(|row| {
-        (row["parent_session_id"].is_null()
-            || (include_subagents
-                && row["parent_session_id"]
-                    .as_str()
-                    .is_none_or(|parent| !listed.contains(parent))))
+        row["parent_session_id"].is_null()
             && query["source"]
                 .as_str()
                 .filter(|value| !value.is_empty() && *value != "all")
@@ -4212,20 +4207,16 @@ fn build_sessions_page(
     nest_subagents(&mut visible);
     if let Some((changed_ids, _)) = delta {
         // The build kept the parents' subagents for nesting; the delta lists only the changed
-        // chats and their parents.
-        let changed_parents: std::collections::HashSet<String> = visible
-            .iter()
-            .filter(|row| {
-                row["id"]
-                    .as_str()
-                    .is_some_and(|id| changed_ids.iter().any(|c| c == id))
-            })
-            .filter_map(|row| row["parent_session_id"].as_str().map(str::to_owned))
-            .collect();
+        // chats and the chats a changed subagent is listed under.
+        let changed = |id: &Value| {
+            id.as_str()
+                .is_some_and(|id| changed_ids.iter().any(|c| c == id))
+        };
         visible.retain(|row| {
-            row["id"].as_str().is_some_and(|id| {
-                changed_ids.iter().any(|c| c == id) || changed_parents.contains(id)
-            })
+            changed(&row["id"])
+                || row["subagents"]
+                    .as_array()
+                    .is_some_and(|nested| nested.iter().any(|child| changed(&child["id"])))
         });
     }
     let mut page = conversation_page(visible, request);
@@ -4343,11 +4334,25 @@ fn conversation_sessions_inner(
         }
         rows.push((row, row_id, mapping, root));
     }
+    // The chat each subagent belongs to, by the id that chat is listed under: a chat started in
+    // Noyce is listed under Noyce's id for it, and its subagents name the agent's own session.
+    // Only a narrowed build asks.
+    let mut parents: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    if scope.remote_only || scope.changed.is_some() {
+        for (row, _, _, _) in &rows {
+            if let Some(parent) = row["parent_session_id"]
+                .as_str()
+                .filter(|parent| !parent.is_empty() && !parents.contains_key(*parent))
+            {
+                parents.insert(parent.to_owned(), db.conversation_id(parent)?);
+            }
+        }
+    }
     let parent_of = |row: &Value| {
         row["parent_session_id"]
             .as_str()
-            .filter(|parent| !parent.is_empty())
-            .map(str::to_owned)
+            .and_then(|parent| parents.get(parent))
+            .cloned()
     };
     let mut unshared = None;
     if scope.remote_only {
@@ -5344,11 +5349,12 @@ mod tests {
             let imported =
                 conversation_page(rows.clone(), &json!({"agent":agent,"source":"imported"}));
             assert_eq!(imported["total_count"], 1, "{agent}");
+            // A subagent is never a chat of its own, also when its chat is not listed.
             let children = conversation_page(
                 rows.clone(),
                 &json!({"agent":agent,"source":"imported","include_subagents":true}),
             );
-            assert_eq!(children["total_count"], 2, "{agent}");
+            assert_eq!(children["total_count"], 1, "{agent}");
         }
     }
 
@@ -7445,8 +7451,8 @@ mod tests {
         let shown = conversation_page(rows, &json!({"include_subagents":true}));
         assert_eq!(
             shown["sessions"].as_array().expect("sessions").len(),
-            3,
-            "children stay nested while their parent is listed; orphans surface"
+            2,
+            "children stay nested under their chat; one whose chat is not listed is no chat either"
         );
         let parent = shown["sessions"]
             .as_array()
@@ -8895,6 +8901,109 @@ mod remote_sharing_tests {
         let after = remote(&db, since).await;
         assert_eq!(after["delta"], false, "{after}");
         assert_eq!(after["sessions"][0]["id"], "codex:shared", "{after}");
+    }
+
+    /// What a phone's chat list asks for.
+    fn chat_list() -> Value {
+        json!({"type":"sessions","page":1,"limit":200,"include_subagents":true,"own":true})
+    }
+
+    /// The rows of a list that are subagents listed as chats of their own.
+    fn subagents_as_chats(reply: &Value) -> Vec<&str> {
+        reply["sessions"]
+            .as_array()
+            .expect("sessions")
+            .iter()
+            .filter(|row| !row["parent_session_id"].is_null())
+            .filter_map(|row| row["id"].as_str())
+            .collect()
+    }
+
+    /// The subagents listed under the chat `id`.
+    fn subagents_under<'a>(reply: &'a Value, id: &str) -> Vec<&'a str> {
+        reply["sessions"]
+            .as_array()
+            .expect("sessions")
+            .iter()
+            .filter(|row| row["id"] == id)
+            .flat_map(|row| row["subagents"].as_array().into_iter().flatten())
+            .filter_map(|child| child["id"].as_str())
+            .collect()
+    }
+
+    /// The fixture's shared chat as one Noyce started: it is listed under the id Noyce gave it,
+    /// and its subagent names the agent's own session as its parent.
+    fn started_in_noyce(db: &Database) -> String {
+        db.save_conversation_launch("host-1", "codex", "/repo/share", None)
+            .expect("launch");
+        db.bind_conversation_host("host-1", "codex:shared")
+            .expect("bind");
+        let root = db.conversation_id("host-1").expect("root");
+        db.set_conversation_remote_exposed(&root, true)
+            .expect("share");
+        root
+    }
+
+    /// The owner's report: the phone listed subagents as chats, the desktop did not. The phone
+    /// asks for what changed since its last read, and a subagent that changed came without the
+    /// chat it belongs to when that chat was started in Noyce.
+    #[tokio::test]
+    async fn a_changed_subagent_comes_under_its_chat_never_as_a_chat() {
+        let _changes = crate::changes::tests::alone().await;
+        for all in [true, false] {
+            let db = fixture();
+            let root = {
+                let guard = db.lock().await;
+                guard.set_remote_shares_all(all).expect("share all");
+                started_in_noyce(&guard)
+            };
+            let full = remote(&db, chat_list()).await;
+            assert_eq!(subagents_as_chats(&full), [""; 0], "all {all}: {full}");
+            assert_eq!(
+                subagents_under(&full, &root),
+                ["codex:helper"],
+                "all {all}: {full}"
+            );
+            let mut since = chat_list();
+            since["since"] = full["cursor"].clone();
+            crate::changes::notify_messages(vec!["codex:helper".into()]);
+            let delta = remote(&db, since).await;
+            assert_eq!(delta["delta"], true, "all {all}: {delta}");
+            assert_eq!(subagents_as_chats(&delta), [""; 0], "all {all}: {delta}");
+            assert_eq!(
+                subagents_under(&delta, &root),
+                ["codex:helper"],
+                "all {all}: the chat comes with its subagent: {delta}"
+            );
+        }
+    }
+
+    /// With every chat shared, a chat kept off Remote keeps its subagents off too.
+    #[tokio::test]
+    async fn a_chat_kept_off_remote_keeps_its_subagents_off() {
+        let _changes = crate::changes::tests::alone().await;
+        let db = fixture();
+        {
+            let guard = db.lock().await;
+            guard.set_remote_shares_all(true).expect("share all");
+            guard
+                .set_conversation_remote_exposed("codex:shared", false)
+                .expect("keep off");
+        }
+        let full = remote(&db, chat_list()).await;
+        let ids: Vec<&str> = full["sessions"]
+            .as_array()
+            .expect("sessions")
+            .iter()
+            .filter_map(|row| row["id"].as_str())
+            .collect();
+        assert_eq!(ids, ["codex:private"], "{full}");
+        let helper = remote(
+            &db,
+            json!({"type":"chat","session_id":"codex:helper","limit":10}),
+        )
+        .await;
+        assert!(refused(&helper, NOT_SHARED), "{helper}");
     }
 }
 

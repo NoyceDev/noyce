@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { register } from 'node:module';
-import { mergeMessagesDelta, mergeSessionsDelta } from '../app-ui/data/delta-sync.ts';
+import { chatsOnly, mergeMessagesDelta, mergeSessionsDelta } from '../app-ui/data/delta-sync.ts';
 
 register('./ts-resolve-hook.mjs', import.meta.url);
 const { OfflineChatStore } = await import(new URL('../app-ui/data/offline-history.ts', import.meta.url));
@@ -99,6 +100,39 @@ test('mergeSessionsDelta merges updates and deletions, and falls back to full li
     sessions: [{ id: 'c9', title: 'Only', last_event_at: '2026-12-10T00:00:05Z' }],
   }, fromRow);
   assert.deepEqual(full.map((c) => c.id), ['c9']);
+});
+
+// The owner's report: the phone listed a chat's subagents as chats, the desktop did not.
+test('a subagent row is never a chat in the phone list: not in a full list, not in what changed, not in a saved list', () => {
+  const fromRow = (r) => ({
+    id: r.id, title: r.title, agent: 'claude-code', project: 'p', state: 'idle', lastAt: r.last_event_at,
+    ...(r.parent_session_id && { parentSessionId: r.parent_session_id }),
+    subagents: (r.subagents || []).map((s) => ({ id: s.id, title: s.title, agent: 'claude-code', project: 'p', state: 'idle', lastAt: s.last_event_at, parentSessionId: r.id, subagents: [] })),
+  });
+  const helper = { id: 'claude-code:agent-1', title: 'Check the redirect URLs', last_event_at: '2026-12-10T00:00:05Z', parent_session_id: 'claude-code:native' };
+  // A chat started in Noyce is listed under Noyce's id; its subagent names the agent's own session.
+  const chat = { id: 'claude-code-1', title: 'Fix sign-in', last_event_at: '2026-12-10T00:00:04Z', subagents: [helper] };
+  const names = (list) => list.map((c) => [c.id, c.subagents.map((s) => s.id)]);
+
+  const full = mergeSessionsDelta([], { sessions: [helper, chat] }, fromRow);
+  assert.deepEqual(names(full), [['claude-code-1', ['claude-code:agent-1']]]);
+
+  const changed = mergeSessionsDelta(full, { delta: true, sessions: [helper] }, fromRow);
+  assert.deepEqual(names(changed), [['claude-code-1', ['claude-code:agent-1']]]);
+
+  // A list saved while the computer still sent subagents as rows loses them at the next read.
+  const saved = [fromRow(helper), fromRow(chat)];
+  assert.deepEqual(names(mergeSessionsDelta(saved, { delta: true, sessions: [] }, fromRow)), [['claude-code-1', ['claude-code:agent-1']]]);
+  assert.deepEqual(names(chatsOnly(saved)), [['claude-code-1', ['claude-code:agent-1']]]);
+  // Nothing to leave out: the same list, so a screen that holds it does not draw again.
+  assert.equal(chatsOnly(full), full);
+});
+
+test('the phone list leaves subagent rows out on every path: live, saved and the desktop snapshot', () => {
+  const account = readFileSync(new URL('../app-ui/data/account.ts', import.meta.url), 'utf8');
+  assert.match(account, /const idle = \(list: Chat\[\]\): Chat\[\] => chatsOnly\(list\)/);
+  assert.match(account, /mergeSessionsDelta\(base, reply as /);
+  assert.match(account, /\(snap\.sessions \|\| \[\]\)\.filter\(\(s\) => !s\.parent_session_id\)/);
 });
 
 test('mergeMessagesDelta merges updated/new messages by id and falls back on full read', () => {
