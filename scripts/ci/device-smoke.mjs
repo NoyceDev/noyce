@@ -116,7 +116,8 @@ if (status.bound !== true) await fail(`status not bound: ${JSON.stringify(status
 console.log('status ok', JSON.stringify(status.binding));
 
 const shotResult = await callRaw('screenshot');
-const shot = shotResult.structuredContent;
+// An answer with a picture has its facts as the last text part (Codex would leave the picture out beside structuredContent).
+const shot = JSON.parse(shotResult.content.filter((it) => it.type === 'text').at(-1)?.text ?? 'null');
 if (!(shot?.device_content?.image_attached === true || Boolean(shot?.device_content?.png_base64))) {
   await fail(`screenshot missing image_attached metadata: ${JSON.stringify(shot)}`);
 }
