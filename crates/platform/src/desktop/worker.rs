@@ -42,13 +42,28 @@ impl<W> Calls<W> {
     }
 
     /// Hands `work` to the worker thread. [`Answer::wait`] then waits for it; a worker that
-    /// sleeps until it is woken is woken in between.
+    /// sleeps until it is woken is woken in between. Work the worker only gets to after
+    /// [`CALL_TIMEOUT`] is not done.
     pub(super) fn post<T: Send + 'static>(
         &self,
         work: impl FnOnce(&mut W) -> Result<T, Error> + Send + 'static,
     ) -> Result<Answer<T>, Error> {
+        self.post_within(CALL_TIMEOUT, work)
+    }
+
+    fn post_within<T: Send + 'static>(
+        &self,
+        timeout: Duration,
+        work: impl FnOnce(&mut W) -> Result<T, Error> + Send + 'static,
+    ) -> Result<Answer<T>, Error> {
         let (reply, answer) = mpsc::channel();
+        let asked = Instant::now();
         let job: Job<W> = Box::new(move |worker| {
+            // Whoever asked was told it took too long and is gone. A click made now would come
+            // out of nowhere, and the ones who ask next would wait behind work nobody wants.
+            if asked.elapsed() >= timeout {
+                return;
+            }
             let _ = reply.send(work(worker));
         });
         self.jobs
@@ -252,6 +267,29 @@ mod tests {
             calls.post(|count| Ok(*count)),
             Err(Error::DesktopTimeout)
         ));
+    }
+
+    #[test]
+    fn work_nobody_waits_for_any_more_is_not_done() {
+        let calls = counter();
+        let short = Duration::from_millis(50);
+        // The worker is busy for longer than anybody waits.
+        let busy = calls.post(|_| {
+            std::thread::sleep(Duration::from_millis(150));
+            Ok(())
+        });
+        let late = calls.post_within(short, |count| {
+            *count += 1;
+            Ok(*count)
+        });
+        assert!(matches!(
+            late.and_then(|answer| answer.wait_for(short)),
+            Err(Error::DesktopTimeout)
+        ));
+        assert!(matches!(busy.and_then(Answer::wait), Ok(())));
+        // It was passed over: the number is as it was, and the next to ask is answered.
+        let now = calls.post(|count| Ok(*count));
+        assert!(matches!(now.and_then(Answer::wait), Ok(0)));
     }
 
     #[test]

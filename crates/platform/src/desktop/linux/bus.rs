@@ -15,6 +15,7 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(1);
 
 pub(super) const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 pub(super) const ACTION: &str = "org.a11y.atspi.Action";
+pub(super) const APPLICATION: &str = "org.a11y.atspi.Application";
 pub(super) const COMPONENT: &str = "org.a11y.atspi.Component";
 pub(super) const EDITABLE: &str = "org.a11y.atspi.EditableText";
 pub(super) const SELECTION: &str = "org.a11y.atspi.Selection";

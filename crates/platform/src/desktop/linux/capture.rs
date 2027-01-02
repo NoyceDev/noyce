@@ -20,6 +20,12 @@ pub(super) const NO_PICTURE: Error = Error::DesktopPermission(
 /// Longest Tesseract may take; the caller waits for eight seconds.
 const OCR_TIMEOUT: Duration = Duration::from_secs(6);
 
+/// The largest picture, in pixels, that is made twice as large for Tesseract: about a full HD
+/// screen. Tesseract was made for scanned paper, and at the size of text on a screen it loses
+/// spaces and capital letters ("Row7", "save"). A larger picture would take it too long, and a
+/// screen with that many pixels shows larger text anyway.
+const ENLARGED_UP_TO: u64 = 2_400_000;
+
 /// Cuts `region` (from the picture's top left) out. Also says where the cut begins.
 pub(super) fn crop(picture: Picture, region: Option<Rect>) -> Result<(Picture, i32, i32), Error> {
     let Some(r) = region else {
@@ -91,18 +97,73 @@ pub(super) fn paste(into: &mut Picture, over: &Picture, left: i32, top: i32) {
     }
 }
 
-/// The picture in the plainest format Tesseract reads from a pipe.
-fn ppm(picture: &Picture) -> Vec<u8> {
-    let mut out = format!("P6\n{} {}\n255\n", picture.width, picture.height).into_bytes();
-    for px in picture.rgba.as_chunks::<4>().0 {
-        out.extend_from_slice(&px[..3]);
+/// How many times its size a picture is given to Tesseract.
+fn enlargement(picture: &Picture) -> u32 {
+    let pixels = u64::from(picture.width) * u64::from(picture.height);
+    if pixels <= ENLARGED_UP_TO { 2 } else { 1 }
+}
+
+/// Where each pixel of an enlarged row or column comes from: the two pixels it lies between
+/// and how near it is to the second, in parts of `2 * scale`.
+fn between(size: u32, scale: u32) -> Vec<(usize, usize, u32)> {
+    let last = size.saturating_sub(1);
+    (0..size * scale)
+        .map(|at| {
+            // The middle of the new pixel, seen from the middle of the first old one.
+            let from = (2 * at + 1).saturating_sub(scale);
+            let first = (from / (2 * scale)).min(last);
+            let second = (first + 1).min(last);
+            (first as usize, second as usize, from % (2 * scale))
+        })
+        .collect()
+}
+
+/// The picture in the plainest format Tesseract reads from a pipe, `scale` times its size,
+/// with the colors in between worked out smoothly.
+fn ppm(picture: &Picture, scale: u32) -> Vec<u8> {
+    let head = |times: u32| {
+        format!(
+            "P6\n{} {}\n255\n",
+            picture.width * times,
+            picture.height * times
+        )
+        .into_bytes()
+    };
+    let line = picture.width as usize * 4;
+    let rows: Vec<&[u8]> = picture.rgba.chunks_exact(line.max(1)).collect();
+    // As it is, also when it is shorter than it says: Tesseract then refuses it.
+    if scale <= 1 || rows.len() != picture.height as usize {
+        let mut out = head(1);
+        for px in picture.rgba.as_chunks::<4>().0 {
+            out.extend_from_slice(&px[..3]);
+        }
+        return out;
+    }
+    let mut out = head(scale);
+    out.reserve(picture.rgba.len() / 4 * 3 * (scale * scale) as usize);
+    let parts = 2 * scale;
+    let columns = between(picture.width, scale);
+    for (upper, lower, down) in between(picture.height, scale) {
+        let (upper, lower) = (rows[upper], rows[lower]);
+        for (left, right, along) in &columns {
+            for color in 0..3 {
+                let mix = |row: &[u8]| {
+                    u32::from(row[left * 4 + color]) * (parts - along)
+                        + u32::from(row[right * 4 + color]) * along
+                };
+                let sum = mix(upper) * (parts - down) + mix(lower) * down;
+                out.push(((sum + parts * parts / 2) / (parts * parts)) as u8);
+            }
+        }
     }
     out
 }
 
 /// The lines in Tesseract's table, one row per word:
 /// level, page, block, paragraph, line, word, left, top, width, height, confidence, text.
-fn lines(table: &str, left: i32, top: i32) -> Vec<OcrLine> {
+/// The table is about a picture `scale` times the size of the one that begins at `left`, `top`.
+fn lines(table: &str, scale: u32, left: i32, top: i32) -> Vec<OcrLine> {
+    let scale = i32::try_from(scale.max(1)).unwrap_or(1);
     let mut found: BTreeMap<[u32; 4], (String, Rect)> = BTreeMap::new();
     for row in table.lines() {
         let fields: Vec<&str> = row.splitn(12, '\t').collect();
@@ -136,9 +197,10 @@ fn lines(table: &str, left: i32, top: i32) -> Vec<OcrLine> {
         .map(|(text, at)| OcrLine {
             text,
             bounds: Rect {
-                x: at.x + left,
-                y: at.y + top,
-                ..at
+                x: at.x / scale + left,
+                y: at.y / scale + top,
+                w: (at.w + scale - 1) / scale,
+                h: (at.h + scale - 1) / scale,
             },
         })
         .collect()
@@ -150,8 +212,9 @@ pub(super) fn ocr(picture: &Picture, left: i32, top: i32) -> Result<Vec<OcrLine>
         "Reading text in pictures needs Tesseract. Install it (Debian and Ubuntu: sudo apt install tesseract-ocr; Fedora: sudo dnf install tesseract).",
     );
     let tool = resolve_terminal_executable("tesseract").ok_or(MISSING)?;
-    let table = ask(background_command(tool), ppm(picture), OCR_TIMEOUT)?;
-    Ok(lines(&table, left, top))
+    let scale = enlargement(picture);
+    let table = ask(background_command(tool), ppm(picture, scale), OCR_TIMEOUT)?;
+    Ok(lines(&table, scale, left, top))
 }
 
 /// Gives the picture to Tesseract and reads its table, all through pipes.
@@ -279,10 +342,56 @@ mod tests {
 
     #[test]
     fn a_picture_is_handed_over_without_its_alpha() {
-        let out = ppm(&picture());
+        let out = ppm(&picture(), 1);
         assert!(out.starts_with(b"P6\n4 2\n255\n"));
         assert_eq!(out.len(), 11 + 8 * 3);
         assert_eq!(out[11 + 3], 1);
+    }
+
+    #[test]
+    fn a_small_picture_is_enlarged_smoothly() {
+        let small = picture();
+        assert_eq!(enlargement(&small), 2);
+        let out = ppm(&small, 2);
+        assert!(out.starts_with(b"P6\n8 4\n255\n"));
+        let reds: Vec<u8> = out[11..].iter().step_by(3).copied().collect();
+        assert_eq!(reds.len(), 8 * 4);
+        // The corners stay, and what lies between two pixels is between them: 0 to 3 along the
+        // first row, 0 to 4 down the first column.
+        assert_eq!(reds[..8], [0, 0, 1, 1, 2, 2, 3, 3]);
+        assert_eq!([reds[0], reds[8], reds[16], reds[24]], [0, 1, 3, 4]);
+        assert_eq!(reds[31], 7);
+        // One color stays that color.
+        let flat = Picture {
+            rgba: [200, 100, 50, 255].repeat(6),
+            width: 3,
+            height: 2,
+        };
+        let out = ppm(&flat, 2);
+        assert!(
+            out[11..]
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .all(|px| *px == [200, 100, 50])
+        );
+        // A picture of a whole large screen is left as it is, and so is one without pixels.
+        let large = Picture {
+            rgba: Vec::new(),
+            width: 2_560,
+            height: 1_440,
+        };
+        assert_eq!(enlargement(&large), 1);
+        let none = Picture {
+            rgba: Vec::new(),
+            width: 0,
+            height: 0,
+        };
+        assert_eq!(ppm(&none, 2), b"P6\n0 0\n255\n");
+        // One that is shorter than it says is handed over as it is, not read past its end.
+        let mut short = picture();
+        short.rgba.truncate(16);
+        assert_eq!(ppm(&short, 2).len(), 11 + 4 * 3);
     }
 
     /// Runs a script in the place of Tesseract.
@@ -326,7 +435,7 @@ mod tests {
             5\t1\t2\t1\t1\t1\t10\t60\t30\t10\t91\tSave\n\
             5\t1\t3\t1\t1\t1\t10\t60\t30\t10\t91\t \n\
             broken\trow\n";
-        let read = lines(table, 100, 200);
+        let read = lines(table, 1, 100, 200);
         assert_eq!(read.len(), 2, "{read:?}");
         assert_eq!(read[0].text, "Proxy address");
         assert_eq!(
@@ -339,5 +448,16 @@ mod tests {
             }
         );
         assert_eq!(read[1].text, "Save");
+        // Read from a picture twice the size: the places are those of the picture itself.
+        let read = lines(table, 2, 100, 200);
+        assert_eq!(
+            read[0].bounds,
+            Rect {
+                x: 105,
+                y: 209,
+                w: 43,
+                h: 7
+            }
+        );
     }
 }

@@ -2,12 +2,14 @@
 
 use std::collections::HashMap;
 
-use futures_util::future::{join_all, join3, join4, join5};
+use futures_util::future::{join, join_all, join4, join5};
 use futures_util::stream::{self, StreamExt as _};
 use noyce_core::desktop::{ActionKind, DesktopNode, MAX_DEPTH, MAX_NODES, NodeStates, Rect, Role};
 use zbus::OwnedObjectPath;
 
-use super::bus::{ACCESSIBLE, ACTION, Bus, COMPONENT, EDITABLE, Obj, SELECTION, TEXT, VALUE};
+use super::bus::{
+    ACCESSIBLE, ACTION, APPLICATION, Bus, COMPONENT, EDITABLE, Obj, SELECTION, TEXT, VALUE,
+};
 use crate::Error;
 
 /// Controls asked about at the same time. Each one is about eight calls.
@@ -170,6 +172,9 @@ pub(super) const PRESS: &[&str] = &[
     "check",
     "uncheck",
     "select",
+    // All a menu of Qt's menu bar offers. Last: where there is another way, this one opens a
+    // menu beside the control.
+    "showmenu",
 ];
 pub(super) const TOGGLE: &[&str] = &[
     "toggle",
@@ -332,24 +337,51 @@ async fn children_of(bus: &Bus, obj: &Obj) -> (Vec<Obj>, bool) {
         return (bus.children(obj).await.unwrap_or_default(), false);
     }
     let first = i32::try_from(MAX_NODES).unwrap_or(i32::MAX);
-    let found = stream::iter(0..first)
-        .map(|i| async move {
-            bus.call::<_, (String, OwnedObjectPath)>(obj, ACCESSIBLE, "GetChildAtIndex", &(i,))
-                .await
-                .ok()
-        })
-        .buffered(AT_ONCE)
-        .filter_map(|o| async move { o.map(Obj::from).filter(|o| !o.is_null()) })
-        .collect()
-        .await;
+    let mut asked = std::pin::pin!(
+        stream::iter(0..first)
+            .map(|i| async move {
+                bus.call::<_, (String, OwnedObjectPath)>(obj, ACCESSIBLE, "GetChildAtIndex", &(i,))
+                    .await
+            })
+            .buffered(AT_ONCE)
+    );
+    let mut found = Vec::new();
+    while let Some(child) = asked.next().await {
+        match child.map(Obj::from) {
+            Ok(child) if !child.is_null() => found.push(child),
+            // The app stopped answering: the rest is not asked for.
+            Err(Error::DesktopTimeout) => break,
+            _ => {}
+        }
+    }
     (found, true)
+}
+
+/// What a read wants to know about every control, and whose controls they are.
+#[derive(Clone, Copy)]
+struct Asked {
+    /// Positions mean something on this display.
+    places: bool,
+    /// Values are still fetched: a read stops asking after [`MAX_VALUE_READS`].
+    values: bool,
+    /// The app is made with Qt.
+    qt: bool,
+}
+
+/// Whether the app behind a window is made with Qt, which says some things its own way.
+async fn is_qt(bus: &Bus, window: &Obj) -> bool {
+    let app = Obj::new(window.bus.as_str(), "/org/a11y/atspi/accessible/root");
+    bus.get::<String>(&app, APPLICATION, "ToolkitName")
+        .await
+        .is_ok_and(|toolkit| toolkit == "Qt")
 }
 
 /// Reads one control. The first answers decide what may be asked next: a value is asked for
 /// only once the control is known not to be a secure field.
-async fn look(bus: &Bus, next: &Next, places: bool, values: bool) -> Result<Found, Error> {
+async fn look(bus: &Bus, next: &Next, asked: Asked) -> Result<Found, Error> {
+    let Asked { places, values, qt } = asked;
     let obj = &next.obj;
-    let ((number, name, states, interfaces), attributes) = futures_util::future::join(
+    let ((number, name, states, interfaces), attributes) = join(
         join4(
             bus.call::<_, u32>(obj, ACCESSIBLE, "GetRole", &()),
             bus.get::<String>(obj, ACCESSIBLE, "Name"),
@@ -382,7 +414,9 @@ async fn look(bus: &Bus, next: &Next, places: bool, values: bool) -> Result<Foun
         && (matches!(role, Role::Edit | Role::Document)
             || editable
             || (role == Role::Text && name.is_empty()));
-    let wants_label = name.is_empty()
+    // Qt names a dropdown after what is chosen in it, and a label beside it says what it is for.
+    let named_by_choice = qt && role == Role::ComboBox && !selects;
+    let wants_label = (name.is_empty() || named_by_choice)
         && matches!(
             role,
             Role::Edit | Role::ComboBox | Role::Slider | Role::Spinner | Role::CheckBox
@@ -439,6 +473,9 @@ async fn look(bus: &Bus, next: &Next, places: bool, values: bool) -> Result<Foun
     let (mut value, bounds, actions, label, (children, more)) =
         join5(value, place, actions, label, children).await;
 
+    if named_by_choice {
+        value = Some(std::mem::take(&mut name));
+    }
     if name.is_empty() {
         name = label
             .filter(|l| !l.is_empty())
@@ -586,6 +623,7 @@ pub(super) async fn read(bus: &Bus, window: &Obj, places: bool) -> Result<Read, 
     let mut selectable: Vec<bool> = Vec::new();
     let mut truncated = false;
     let mut values = 0;
+    let qt = is_qt(bus, window).await;
     let mut level = vec![Next {
         obj: window.clone(),
         parent: None,
@@ -597,17 +635,23 @@ pub(super) async fn read(bus: &Bus, window: &Obj, places: bool) -> Result<Read, 
         if level.is_empty() {
             break;
         }
-        let with_values = values < MAX_VALUE_READS;
-        let found: Vec<(Option<usize>, Result<Found, Error>)> = stream::iter(level)
-            .map(|next| async move { (next.parent, look(bus, &next, places, with_values).await) })
-            .buffered(AT_ONCE)
-            .collect()
-            .await;
+        let asked = Asked {
+            places,
+            values: values < MAX_VALUE_READS,
+            qt,
+        };
+        let mut looked = std::pin::pin!(
+            stream::iter(level)
+                .map(|next| async move { (next.parent, look(bus, &next, asked).await) })
+                .buffered(AT_ONCE)
+        );
         let mut below = Vec::new();
-        for (parent, found) in found {
+        while let Some((parent, found)) = looked.next().await {
             let mut found = match found {
                 Ok(found) => found,
-                // The window itself must answer, and an app that hangs is not asked again.
+                // The window itself must answer, and an app that hangs is not asked again: the
+                // read ends here, without waiting for the controls not yet heard from. Each
+                // would take as long again, and a window has thousands.
                 Err(e) if parent.is_none() || matches!(e, Error::DesktopTimeout) => return Err(e),
                 // One control that went away while the window was read.
                 Err(_) => continue,
@@ -680,19 +724,17 @@ pub(super) struct Frame {
     pub(super) bounds: Option<Rect>,
 }
 
-/// The windows of one app.
+/// The windows of one app: whatever is directly inside it. The role does not tell. GTK calls a
+/// window a frame or a dialog, and Qt gives it the role of the widget it is made of, which for
+/// a plain one is a filler.
 pub(super) async fn frames(bus: &Bus, app: &Obj) -> Result<Vec<Frame>, Error> {
     let children = bus.children(app).await?;
     let found = join_all(children.into_iter().map(|obj| async move {
-        let (number, title, states) = join3(
-            bus.call::<_, u32>(&obj, ACCESSIBLE, "GetRole", &()),
+        let (title, states) = join(
             bus.get::<String>(&obj, ACCESSIBLE, "Name"),
             bus.call::<_, Vec<u32>>(&obj, ACCESSIBLE, "GetState", &()),
         )
         .await;
-        if !matches!(role_of(number.ok()?), Role::Window | Role::Dialog) {
-            return None;
-        }
         let states = States::from_words(&states.ok()?);
         let bounds = bus
             .call::<_, (i32, i32, i32, i32)>(&obj, COMPONENT, "GetExtents", &(0u32,))
@@ -821,6 +863,8 @@ mod tests {
         let names = |n: &[&str]| n.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         assert_eq!(action_named(&names(&["click"]), PRESS), Some(0));
         assert_eq!(action_named(&names(&["ShowMenu", "Press"]), PRESS), Some(1));
+        // A menu of Qt's menu bar can only be shown.
+        assert_eq!(action_named(&names(&["ShowMenu"]), PRESS), Some(0));
         assert_eq!(
             action_named(&names(&["clickAncestor", "showContextMenu"]), PRESS),
             None
