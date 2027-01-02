@@ -624,7 +624,8 @@ fn every_command_of_the_app_is_his_or_kept_for_the_person() {
     // What cannot go through a conversation: passwords and keys, new code that runs in Noyce, and
     // what only makes sense on the screen. Which apps an agent may use on this computer is the
     // person's to say (the desktop_ commands): Jake uses the computer himself, so he does not
-    // give or keep that permission.
+    // give or keep that permission. Nor does he turn a part of Noyce on or off (the features.
+    // commands, which the phone's Settings use): computer use and account sync are among them.
     const THEIRS: &str = "\
              \
            \
@@ -655,7 +656,8 @@ fn every_command_of_the_app_is_his_or_kept_for_the_person() {
         switch_target \
         chat_turns turn_diff chat_version go_back_look go_back go_back_undo \
         desktop_access desktop_grant_remove desktop_pointer_set desktop_routine_delete \
-        desktop_sensitive_set desktop_status desktop_allow_all_set desktop_step_questions_set";
+        desktop_sensitive_set desktop_status desktop_allow_all_set desktop_step_questions_set \
+        features.get features.set";
     let answers = include_str!("../remote.rs");
     // Of a line in a comparison, of the link to a phone, of a piece of a document, and an answer.
     const NO_COMMANDS: [&str; 10] = [
