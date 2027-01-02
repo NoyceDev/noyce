@@ -4,7 +4,7 @@ const http = require('node:http');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { windowFolder } = require('./window-folder.cjs');
-const { desktopOverlay, followDesktop, glowPage, parseStatus, pillPage, pillPlace, pillText, STOP_ADDRESS, takeEvents, tellDaemon, toPixels, toPoints } = require('../dist/desktop-overlay.js');
+const { desktopOverlay, followDesktop, glowPage, OVER_PILL, parseStatus, pillPage, pillPlace, pillText, STOP_ADDRESS, takeEvents, tellDaemon, toPixels, toPoints } = require('../dist/desktop-overlay.js');
 
 const status = { active: true, locked: true, chat: 'c1', agent: 'Claude', app: 'Settings', window: { x: 200, y: 100, w: 800, h: 600 }, step: 'Press "Save"', target: { x: 300, y: 200, w: 80, h: 30 }, op: 'invoke', pointer: true, seq: 7 };
 
@@ -37,7 +37,7 @@ test('the daemon counts real pixels on Windows and Linux, and points on macOS', 
 
 test('the pill says who uses what, and sits at the top centre', () => {
   assert.equal(pillText(status), 'Claude is using Settings: Press "Save"');
-  assert.equal(pillText({ agent: '', app: '', step: '', locked: false }), 'An agent is using this computer');
+  assert.equal(pillText({ agent: '', app: '', step: '', locked: false }), 'An agent is using an app');
   assert.ok(pillText({ ...status, step: 'x'.repeat(400) }).length <= 160);
   assert.deepEqual(pillPlace({ x: 0, y: 0, width: 1920, height: 1040 }), { x: 680, y: 14, width: 560, height: 48 });
   assert.equal(pillPlace({ x: 0, y: 0, width: 400, height: 700 }).width, 352);
@@ -106,7 +106,9 @@ test('a command reaches the daemon with its token, and a wrong address is only a
 function fakeWindow(bounds, clickThrough, opened) {
   const handlers = {};
   const layer = {
-    bounds, clickThrough, ran: [], loaded: '', gone: false,
+    bounds, clickThrough, ran: [], loaded: '', gone: false, place: undefined, ignores: [],
+    setIgnoreMouseEvents: (ignore, options) => { layer.ignores.push([ignore, options]); },
+    say: title => handlers['page-title-updated']({}, title),
     isDestroyed: () => layer.gone,
     destroy: () => { layer.gone = true; },
     getBounds: () => bounds,
@@ -117,7 +119,7 @@ function fakeWindow(bounds, clickThrough, opened) {
       once: () => {},
       on: (name, handler) => { handlers[name] = handler; },
       setWindowOpenHandler: () => {},
-      executeJavaScript: async code => { layer.ran.push(code); },
+      executeJavaScript: async code => { layer.ran.push(code); return layer.place; },
     },
   };
   opened.push(layer);
@@ -145,6 +147,12 @@ test('the overlay draws on the display of the app, tells the daemon where Stop i
   await until(() => got.length === 1);
   assert.deepEqual(got[0], { type: 'desktop_overlay', stop_area: { x: 690, y: 21, w: 840, h: 72 }, pid: 4242 });
 
+  // Clicks beside the pill go to the app below; on the pill they are the pill's.
+  assert.deepEqual(pill.ignores, [[true, { forward: true }]]);
+  pill.say(OVER_PILL);
+  pill.say('Noyce');
+  assert.deepEqual(pill.ignores.slice(1), [[false, { forward: true }], [true, { forward: true }]]);
+
   // The same place is not told twice, and the pill's link is the only address it follows.
   overlay.update({ ...status, seq: 8 });
   assert.equal(opened.length, 2);
@@ -153,6 +161,12 @@ test('the overlay draws on the display of the app, tells the daemon where Stop i
   assert.equal(got.length, 1);
   assert.equal(pill.navigate(STOP_ADDRESS), true);
   await until(() => got.some(command => command.type === 'desktop_stop'));
+
+  // The page says where the pill is in its window: that, not the whole window, is Stop's place.
+  pill.place = [100, 6, 300, 36];
+  overlay.update({ ...status, seq: 9 });
+  await until(() => got.some(command => command.stop_area && command.stop_area.w === 450));
+  assert.deepEqual(got.at(-1).stop_area, { x: 840, y: 30, w: 450, h: 54 });
 
   // Nobody has the screen: everything goes, and the daemon forgets where Stop was.
   overlay.update({ ...status, active: false });

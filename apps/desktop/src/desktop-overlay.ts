@@ -77,7 +77,7 @@ export function toPixels(box: Box, platform: NodeJS.Platform, scale: number): Bo
 /** What the pill says. Never what the agent types: the daemon's step text has none of it. */
 export function pillText(status: Pick<DesktopStatus, 'agent' | 'app' | 'step' | 'locked'>): string {
   const who = status.agent || 'An agent';
-  const where = status.app || 'this computer';
+  const where = status.app || 'an app';
   const doing = status.step ? `: ${status.step}` : '';
   return `${who} is using ${where}${doing}`.slice(0, 160);
 }
@@ -115,22 +115,23 @@ export function glowPage(): string {
 #glow i:nth-child(1){box-shadow:inset 0 0 0 1px rgba(187,247,208,.55),inset 0 0 22px 2px rgba(74,222,128,.6)}
 #glow i:nth-child(2){box-shadow:inset 0 0 90px 10px rgba(52,211,113,.42)}
 #glow i:nth-child(3){box-shadow:inset 0 0 220px 36px rgba(22,163,74,.3);opacity:.35}
-#frame{position:fixed;border-radius:10px;opacity:0;box-shadow:0 0 0 1.5px rgba(134,239,172,.85),0 0 22px 2px rgba(74,222,128,.35);transition:opacity 240ms ease-out,left 180ms cubic-bezier(.2,.8,.2,1),top 180ms cubic-bezier(.2,.8,.2,1),width 180ms cubic-bezier(.2,.8,.2,1),height 180ms cubic-bezier(.2,.8,.2,1)}
+#frame{position:fixed;border-radius:10px;opacity:0;box-shadow:0 0 0 1.5px rgba(134,239,172,.85),0 0 0 3px rgba(21,128,61,.8),0 0 22px 2px rgba(74,222,128,.35);transition:opacity 240ms ease-out,left 180ms cubic-bezier(.2,.8,.2,1),top 180ms cubic-bezier(.2,.8,.2,1),width 180ms cubic-bezier(.2,.8,.2,1),height 180ms cubic-bezier(.2,.8,.2,1)}
 #frame.on{opacity:.55}#frame.on.busy{opacity:1}
 #pointer{position:fixed;left:0;top:0;width:26px;height:26px;margin:-3px 0 0 -5px;opacity:0;filter:drop-shadow(0 1px 2px rgba(0,0,0,.45)) drop-shadow(0 0 7px rgba(74,222,128,.75));transition:transform 150ms cubic-bezier(.2,.8,.2,1),opacity 200ms ease-out}
 #pointer.on{opacity:1}
-#ring{position:fixed;left:0;top:0;width:36px;height:36px;margin:-18px 0 0 -18px;border-radius:50%;border:2px solid rgba(134,239,172,.95);opacity:0;pointer-events:none}
+#ring{position:fixed;left:0;top:0;width:36px;height:36px;margin:-18px 0 0 -18px;border-radius:50%;border:2px solid rgba(134,239,172,.95);box-shadow:0 0 0 1.5px rgba(21,128,61,.85),inset 0 0 0 1.5px rgba(21,128,61,.85);opacity:0;pointer-events:none}
 #ring.go{animation:ring 420ms cubic-bezier(.2,.8,.2,1)}
-#caret{position:fixed;left:0;top:0;width:2px;height:20px;margin:-10px 0 0 12px;border-radius:1px;background:#86efac;box-shadow:0 0 8px rgba(74,222,128,.9);opacity:0}
+#caret{position:fixed;left:0;top:0;width:2px;height:20px;margin:-10px 0 0 12px;border-radius:1px;background:#86efac;box-shadow:0 0 0 1px rgba(21,128,61,.9),0 0 8px rgba(74,222,128,.9);opacity:0}
 #caret.go{animation:caret 700ms steps(1,end) 2}
 @keyframes ring{from{opacity:.95;scale:.35}to{opacity:0;scale:1.25}}
 @keyframes caret{0%{opacity:1}50%{opacity:0}100%{opacity:1}}
 @keyframes breathe{from{opacity:.3}to{opacity:1}}
+@keyframes hold{from,to{opacity:.95}}
 @keyframes swell{from{opacity:.55}to{opacity:1}}
 @media(prefers-reduced-motion:no-preference){
 #glow.on i:nth-child(2){animation:swell 1600ms cubic-bezier(.45,0,.55,1) infinite alternate}
 #glow.on i:nth-child(3){animation:breathe 1600ms cubic-bezier(.45,0,.55,1) infinite alternate}}
-@media(prefers-reduced-motion:reduce){#glow i:nth-child(3){opacity:.8}#pointer,#frame{transition:opacity 200ms}#ring.go,#caret.go{animation:none}}`,
+@media(prefers-reduced-motion:reduce){#glow i:nth-child(3){opacity:.8}#pointer,#frame{transition:opacity 200ms}#ring.go{animation:hold 420ms steps(1,end)}#caret.go{animation:hold 700ms steps(1,end)}}`,
     `
 const $=id=>document.getElementById(id);let last=-1;
 function again(el){el.classList.remove('go');void el.offsetWidth;el.classList.add('go')}
@@ -150,10 +151,16 @@ mark.style.transform=at;setTimeout(()=>again(mark),150);
   );
 }
 
-/** The pill: who is using what, and Stop. While input is held, a click anywhere in its window stops the run: the daemon sees to that itself. */
+/** What the pill's page calls itself while the pointer is on the pill: the shell reads it to take clicks only there. */
+export const OVER_PILL = 'Noyce over';
+
+/**
+ * The pill: who is using what, and Stop. `show` gives back where the pill is in its window, which
+ * the daemon is told: while input is held, a click on the pill stops the run there.
+ */
 export function pillPage(): string {
   return page(
-    `<main><span id="dot" aria-hidden="true"></span><p id="say" role="status"></p><a id="stop" href="${STOP_ADDRESS}" draggable="false">Stop<kbd>Esc</kbd></a></main>`,
+    `<main><span id="dot" aria-hidden="true"></span><p id="say" role="status"></p><a id="stop" href="${STOP_ADDRESS}" draggable="false" aria-keyshortcuts="Escape">Stop<kbd aria-hidden="true">Esc</kbd></a></main>`,
     `
 body{display:flex;align-items:center;justify-content:center}
 main{display:flex;align-items:center;gap:10px;max-width:calc(100% - 12px);box-sizing:border-box;height:36px;padding:0 5px 0 14px;border-radius:18px;background:rgba(14,18,14,.92);color:#eef5ea;border:1px solid rgba(134,239,172,.32);box-shadow:0 6px 18px rgba(0,0,0,.32);opacity:0;translate:0 -6px;transition:opacity 220ms ease-out,translate 220ms cubic-bezier(.2,.8,.2,1)}
@@ -167,8 +174,11 @@ kbd{font:500 11px/1 Inter,"Segoe UI",system-ui,sans-serif;padding:3px 5px;border
 main:not(.busy) kbd{display:none}main:not(.busy) a{padding-right:12px}
 @media(prefers-reduced-motion:reduce){main{transition:opacity 200ms;translate:0 0}a{transition:none}}`,
     `
-function show(s){const m=document.querySelector('main');m.classList.toggle('on',!!s.active);m.classList.toggle('busy',!!s.locked);
-if(s.active)document.getElementById('say').textContent=s.text}`,
+const m=document.querySelector('main');
+m.addEventListener('mouseenter',()=>{document.title='${OVER_PILL}'});m.addEventListener('mouseleave',()=>{document.title='Noyce'});
+function show(s){m.classList.toggle('on',!!s.active);m.classList.toggle('busy',!!s.locked);
+if(s.active)document.getElementById('say').textContent=s.text;
+const r=m.getBoundingClientRect();return[Math.floor(r.left),Math.floor(r.top),Math.ceil(r.width),Math.ceil(r.height)]}`,
   );
 }
 
@@ -284,9 +294,10 @@ export function desktopOverlay(host: OverlayHost): { update: (status: DesktopSta
   let pill: BrowserWindow | null = null;
   let shownOn = -1;
   let told = '';
-  const run = (window: BrowserWindow | null, state: unknown): void => {
-    if (!window || window.isDestroyed()) return;
-    void window.webContents.executeJavaScript(`show(${JSON.stringify(state)})`).catch(() => {});
+  /** Shows the state in a layer; resolves to what its page gives back, or null. */
+  const run = (window: BrowserWindow | null, state: unknown): Promise<unknown> => {
+    if (!window || window.isDestroyed()) return Promise.resolve(null);
+    return window.webContents.executeJavaScript(`show(${JSON.stringify(state)})`).catch(() => null);
   };
   const close = (): void => {
     for (const window of [glow, pill]) if (window && !window.isDestroyed()) window.destroy();
@@ -305,6 +316,15 @@ export function desktopOverlay(host: OverlayHost): { update: (status: DesktopSta
       void tellDaemon(host.url(), { type: 'desktop_stop' }).then(taken => { if (!taken) host.log('could not tell the daemon to stop computer use'); });
     };
     pill.webContents.on('will-navigate', stop);
+    // The window is wider than the pill in it: clicks beside the pill go to the app below.
+    // Linux has no way to let them through and still notice the pointer, so there it takes all.
+    if (host.platform !== 'linux') {
+      const layer = pill;
+      layer.setIgnoreMouseEvents(true, { forward: true });
+      layer.webContents.on('page-title-updated', (_event, title) => {
+        if (!layer.isDestroyed()) layer.setIgnoreMouseEvents(title !== OVER_PILL, { forward: true });
+      });
+    }
     pill.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     void glow.loadURL(glowPage()).catch(() => {});
     void pill.loadURL(pillPage()).catch(() => {});
@@ -319,24 +339,28 @@ export function desktopOverlay(host: OverlayHost): { update: (status: DesktopSta
       const points = host.points ? host.points(box) : toPoints(box, host.platform, scale);
       return { ...points, x: points.x - display.bounds.x, y: points.y - display.bounds.y };
     };
-    const ready = (window: BrowserWindow | null, state: unknown): void => {
-      if (!window || window.isDestroyed()) return;
-      if (window.webContents.isLoading()) window.webContents.once('did-finish-load', () => run(window, state));
-      else run(window, state);
-    };
-    ready(glow, { active: true, locked: status.locked, window: local(status.window), target: local(status.target), op: status.op, pointer: status.pointer, seq: status.seq });
-    ready(pill, { active: true, locked: status.locked, text: pillText(status) });
-    // Clicks in the pill reach it even while the person's input is held back.
-    if (pill && !pill.isDestroyed()) {
-      const at = pill.getBounds();
-      const inPoints = { x: at.x, y: at.y, w: at.width, h: at.height };
-      const area = host.pixels ? host.pixels(pill, inPoints) : toPixels(inPoints, host.platform, scale);
+    const ready = (window: BrowserWindow | null, state: unknown): Promise<unknown> => new Promise(resolve => {
+      if (!window || window.isDestroyed()) resolve(null);
+      else if (window.webContents.isLoading()) window.webContents.once('did-finish-load', () => resolve(run(window, state)));
+      else resolve(run(window, state));
+    });
+    void ready(glow, { active: true, locked: status.locked, window: local(status.window), target: local(status.target), op: status.op, pointer: status.pointer, seq: status.seq });
+    const shown = pill;
+    void ready(pill, { active: true, locked: status.locked, text: pillText(status) }).then(place => {
+      if (!shown || shown !== pill || shown.isDestroyed()) return;
+      // Where the pill is on the screen: a click there stops the run even while the person's
+      // input is held back. A page that does not say takes its whole window.
+      const at = shown.getBounds();
+      const inside = Array.isArray(place) && place.length === 4 && place.every(n => Number.isFinite(n)) && place[2] > 0 && place[3] > 0
+        ? (place as number[]) : [0, 0, at.width, at.height];
+      const inPoints = { x: at.x + inside[0], y: at.y + inside[1], w: inside[2], h: inside[3] };
+      const area = host.pixels ? host.pixels(shown, inPoints) : toPixels(inPoints, host.platform, scale);
       const key = `${host.url()} ${JSON.stringify(area)}`;
       if (key !== told) {
         told = key;
         void tellDaemon(host.url(), { type: 'desktop_overlay', stop_area: area, pid: host.pid }).then(taken => { if (!taken) told = ''; });
       }
-    }
+    });
   };
   return { update, close };
 }
