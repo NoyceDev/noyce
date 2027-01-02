@@ -442,8 +442,10 @@ impl Worker {
     /// The display, with the window in front and on top at every point the mouse will act on.
     /// The mouse acts on whatever is there: it must be the app the person allowed.
     fn on_app(&mut self, window: WindowRef, points: &[(i32, i32)]) -> Result<&X, Error> {
-        let id = x_id(window)?;
+        // Asked first: on Wayland the answer is that Noyce cannot use the mouse there, not that
+        // the window is gone.
         let display = self.in_front(window)?;
+        let id = x_id(window)?;
         if points
             .iter()
             .any(|(x, y)| !display.point_in_app(id, *x, *y))
