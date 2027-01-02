@@ -8,9 +8,9 @@ use noyce_core::desktop::{
     Action, DesktopNode, DesktopTree, IdBook, Level, Op, PlanError, Rect, STEP_TIMEOUT_MS, Step,
     Target, WindowInfo, WindowRef, answers_consequence, check, clicks_consequence, clicks_inside,
     drops_on_consequence, is_consequential, is_navigation_key, key_words, leaves_the_app,
-    needed_level, parse_key, resolve, selector_for, status_text, to_actions,
+    needed_level, opens_a_shell, parse_key, resolve, selector_for, status_text, to_actions,
 };
-use noyce_platform::desktop::{COMMAND_KEY, DesktopBackend, InputWatch};
+use noyce_platform::desktop::{COMMAND_KEY, DesktopBackend, InputWatch, SHELL_KEYS};
 use serde::Serialize;
 
 /// How long a step without a check lets the app settle.
@@ -119,14 +119,26 @@ pub(super) fn read(
     window: &WindowInfo,
     book: &mut IdBook,
 ) -> Result<DesktopTree, String> {
+    read_fresh(backend, window, book).map(|(tree, _)| tree)
+}
+
+/// Reads the window, and says whether the id book was full and started again, so that ids
+/// from earlier reads no longer hold.
+fn read_fresh(
+    backend: &dyn DesktopBackend,
+    window: &WindowInfo,
+    book: &mut IdBook,
+) -> Result<(DesktopTree, bool), String> {
     let mut tree = backend.snapshot(window.window).map_err(|e| words(&e))?;
     if tree.window.pid != window.pid || tree.window.process_started != window.process_started {
         return Err(
             "The window now belongs to another program. List the windows again.".to_owned(),
         );
     }
-    book.assign(&mut tree.root);
-    Ok(tree)
+    // The second guard below the backend's: a secure field's value never leaves here.
+    noyce_core::desktop::hide_secure_values(&mut tree.root);
+    let restarted = book.assign(&mut tree.root);
+    Ok((tree, restarted))
 }
 
 /// The same step with targets that still hold in a later run, if they can be described.
@@ -269,7 +281,15 @@ pub(super) fn run(
             });
             report.end = End::Failed(index);
         };
-        let before = match read(backend, window, book) {
+        // An id the agent holds would now mean another control.
+        let fresh = read_fresh(backend, window, book).and_then(|(tree, restarted)| {
+            if restarted && matches!(step.target, Some(Target::Id(_))) {
+                Err("So many controls were read that the ids start again. Take a snapshot and use ids from it.".to_owned())
+            } else {
+                Ok(tree)
+            }
+        });
+        let before = match fresh {
             Ok(tree) => tree,
             Err(why) => {
                 fail(&mut report, step.op.as_str().to_owned(), why);
@@ -329,7 +349,11 @@ pub(super) fn run(
             }
         };
         let system_key = actions.iter().find_map(|action| match action {
-            Action::Key(chord) if leaves_the_app(chord, COMMAND_KEY) => Some(key_words(chord)),
+            Action::Key(chord)
+                if leaves_the_app(chord, COMMAND_KEY) || (SHELL_KEYS && opens_a_shell(chord)) =>
+            {
+                Some(key_words(chord))
+            }
             _ => None,
         });
         if let Some(key) = system_key {

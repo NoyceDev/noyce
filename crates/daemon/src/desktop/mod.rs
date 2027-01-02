@@ -208,6 +208,21 @@ fn class_of(db: &Database, window: &WindowInfo) -> AppClass {
 }
 
 /// [`class_of`] from what was read before, for where the database is out of reach.
+/// Tells the person that a card waits for them. The notice goes by the chat's agent, not by the
+/// name the card shows.
+fn notify_waiting(db: &Arc<Mutex<Database>>, agent: &str, chat: &str) {
+    let (db, agent, chat) = (Arc::clone(db), agent.to_owned(), chat.to_owned());
+    tokio::spawn(async move {
+        let by = if agent == "Jake" {
+            agent
+        } else {
+            let launch = db.lock().await.conversation_launch(&chat).ok().flatten();
+            launch.map_or(agent, |launch| launch.agent)
+        };
+        crate::automation::notify_held_approval(&db, &by, &chat).await;
+    });
+}
+
 fn class_with(window: &WindowInfo, sensitive: &[AppId], shell: Option<u32>) -> AppClass {
     // Noyce never uses itself, whatever its window is called.
     if window.pid == std::process::id() || shell == Some(window.pid) {
@@ -309,9 +324,12 @@ async fn allow(
             id: "app".to_owned(),
             header: "Computer use".to_owned(),
             text: format!(
-                "{agent} wants to {} {app} (\"{}\").{}",
+                "{agent} wants to {} {app}{}.{}",
                 level_words(wanted),
-                window.title.chars().take(80).collect::<String>(),
+                match window.title.trim() {
+                    "" => String::new(),
+                    title => format!(" (\"{}\")", title.chars().take(80).collect::<String>()),
+                },
                 // Password fields are never read, but this app may show one as plain text.
                 if matches!(class, AppClass::CappedView(CapReason::PasswordManager)) {
                     " It can only look, but it will see any password this app shows as plain text."
@@ -358,12 +376,7 @@ async fn allow(
         .map_err(|_| "Too many requests are waiting for the person in Noyce. Try again after they answer some.".to_owned())?;
     // An agent that stops waiting withdraws its request.
     let _withdraw = crate::approvals::CancelOnDrop(card.id.clone());
-    {
-        let (db, agent, chat) = (Arc::clone(db), agent.to_owned(), chat.to_owned());
-        tokio::spawn(async move {
-            crate::automation::notify_held_approval(&db, &agent, &chat).await;
-        });
-    }
+    notify_waiting(db, agent, chat);
     match registry.wait(&card.id).await {
         crate::approvals::Outcome::Allow | crate::approvals::Outcome::AllowForProviderSession => {}
         crate::approvals::Outcome::Deny => return Err("The person said no.".to_owned()),
@@ -686,12 +699,7 @@ async fn open(
         .ask(agent, chat, TOOL, &[question], ASK_HOLD_SECS)
         .map_err(|_| "Too many requests are waiting for the person in Noyce. Try again after they answer some.".to_owned())?;
     let _withdraw = crate::approvals::CancelOnDrop(card.id.clone());
-    {
-        let (db, agent, chat) = (Arc::clone(db), agent.to_owned(), chat.to_owned());
-        tokio::spawn(async move {
-            crate::automation::notify_held_approval(&db, &agent, &chat).await;
-        });
-    }
+    notify_waiting(db, agent, chat);
     match registry.wait(&card.id).await {
         crate::approvals::Outcome::Allow | crate::approvals::Outcome::AllowForProviderSession => {}
         crate::approvals::Outcome::Deny => return Err("The person said no.".to_owned()),
@@ -894,6 +902,7 @@ async fn run_steps(
     let stops = STOPS.load(Ordering::SeqCst);
     let (sensitive, shell): (Vec<AppId>, Option<u32>) =
         (pref(&*db.lock().await, SENSITIVE_PREF), desk().shell_pid);
+    let marked = sensitive.clone();
     let report = {
         let (backend, window) = (Arc::clone(backend), tree.window.clone());
         tokio::task::spawn_blocking(move || {
@@ -943,7 +952,17 @@ async fn run_steps(
         // The agent is told now; the mark is for a call that comes without one.
         desk().stopped.remove(chat);
     }
-    let after = report.tree.as_ref().map(|t| render(&t.window, &t.root));
+    // A step may have turned the window into one Noyce does not use (its own console in a
+    // browser): nothing of that is handed to the agent.
+    let hidden = report
+        .tree
+        .as_ref()
+        .is_some_and(|t| matches!(class_with(&t.window, &marked, shell), AppClass::Refused(_)));
+    let after = report
+        .tree
+        .as_ref()
+        .filter(|_| !hidden)
+        .map(|t| render(&t.window, &t.root));
     {
         let mut desk = desk();
         if let Some(session) = desk.session.as_mut().filter(|s| s.chat == chat) {
@@ -998,6 +1017,9 @@ async fn run_steps(
             } else {
                 after.text()
             }
+        }
+        None if hidden => {
+            "The window is now one Noyce does not use, so it is not shown.".to_owned()
         }
         None => "The window closed or could not be read afterwards.".to_owned(),
     };
@@ -1394,6 +1416,10 @@ pub(crate) async fn remote_command(
                 "show_pointer": show_pointer(&db),
                 "routines": routine_list(&db),
                 "available": !matches!(desktop_session(), DesktopSession::Unavailable(_)),
+                "unavailable_reason": match desktop_session() {
+                    DesktopSession::Unavailable(why) => Some(why),
+                    _ => None,
+                },
             })
         }
         "desktop_grant_remove" => {

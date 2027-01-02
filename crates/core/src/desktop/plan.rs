@@ -406,6 +406,19 @@ pub fn leaves_the_app(chord: &KeyChord, mac: bool) -> bool {
         || (chord.ctrl && chord.alt && key == "delete")
 }
 
+/// Whether the key combination opens a way to run commands on a Linux desktop: Alt+F2 (the
+/// "run a command" box), Ctrl+Alt+T (a terminal) and Ctrl+Alt with a function key (another
+/// console). A Linux backend refuses these; elsewhere they are an app's own shortcuts.
+#[must_use]
+pub fn opens_a_shell(chord: &KeyChord) -> bool {
+    let key = chord.key.as_str();
+    let function_key = key
+        .strip_prefix('f')
+        .is_some_and(|n| n.parse::<u8>().is_ok());
+    (chord.alt && !chord.ctrl && key == "f2")
+        || (chord.ctrl && chord.alt && (key == "t" || function_key))
+}
+
 /// The combination in words, such as `ctrl+enter`.
 #[must_use]
 pub fn key_words(chord: &KeyChord) -> String {
@@ -507,16 +520,19 @@ pub fn resolve<'a>(
     }
 }
 
+/// The control at a point: the deepest one there, or, when that one can do nothing itself (the
+/// icon or the label of a button), the control around it that is pressed by the click.
 fn deepest_at(node: &DesktopNode, x: i32, y: i32) -> Option<&DesktopNode> {
-    node.children
+    let here = node.bounds.is_some_and(|b| b.contains(x, y));
+    let pressed = node
+        .actions
         .iter()
-        .rev()
-        .find_map(|c| deepest_at(c, x, y))
-        .or_else(|| {
-            node.bounds
-                .is_some_and(|b| b.contains(x, y))
-                .then_some(node)
-        })
+        .any(|a| matches!(a, ActionKind::Invoke | ActionKind::Toggle));
+    match node.children.iter().rev().find_map(|c| deepest_at(c, x, y)) {
+        Some(inner) if inner.actions.is_empty() && here && pressed => Some(node),
+        Some(inner) => Some(inner),
+        None => here.then_some(node),
+    }
 }
 
 /// How an agent would name a target in words.
@@ -756,15 +772,6 @@ pub fn to_actions(
         }
         Op::WaitFor => Vec::new(),
     })
-}
-
-/// Whether the action goes through the real mouse or keyboard, so the window must be in front.
-#[must_use]
-pub fn uses_cursor(action: &Action) -> bool {
-    matches!(
-        action,
-        Action::TypeText(_) | Action::Key(_) | Action::ClickAt { .. }
-    )
 }
 
 /// A check that did not hold.
@@ -1434,8 +1441,6 @@ mod tests {
             act(&step(Op::Invoke, Some("d5"), None)),
             Err(PlanError::NoAction(_))
         ));
-        assert!(uses_cursor(&Action::ClickAt { x: 1, y: 1 }));
-        assert!(!uses_cursor(&Action::Invoke));
     }
 
     #[test]
@@ -1902,6 +1907,60 @@ mod tests {
             &[Action::ClickAt { x: 1, y: 1 }],
             Some(&body)
         ));
+    }
+
+    #[test]
+    fn a_point_on_a_buttons_icon_is_the_button() {
+        let window = window_info("Mail", "Mail");
+        let place = |x, y, w, h| Some(Rect { x, y, w, h });
+        let mut icon = node(Role::Image, "", &[]);
+        icon.bounds = place(12, 12, 16, 16);
+        let mut delete = node(Role::Button, "Delete", &[ActionKind::Invoke]);
+        delete.bounds = place(10, 10, 80, 20);
+        delete.children = vec![icon];
+        let mut root = node(Role::Window, "Mail", &[]);
+        root.bounds = Some(window.bounds);
+        root.children = vec![delete];
+        let at = Target::Point {
+            x: 15 - window.bounds.x,
+            y: 15 - window.bounds.y,
+        };
+        let found = resolve(&window, &root, &at).unwrap();
+        assert_eq!(found.name, "Delete");
+        let click = Step {
+            op: Op::Click,
+            target: Some(at),
+            value: None,
+            to: None,
+            expect: None,
+            consequential: false,
+        };
+        assert!(is_consequential(&click, Some(found), None));
+    }
+
+    #[test]
+    fn keys_that_open_a_shell_on_a_linux_desktop() {
+        let opens = |value: &str| opens_a_shell(&parse_key(value).unwrap());
+        for key in [
+            "alt+f2",
+            "ctrl+alt+t",
+            "ctrl+alt+f1",
+            "ctrl+alt+f12",
+            "ctrl+alt+shift+t",
+        ] {
+            assert!(opens(key), "{key}");
+        }
+        for key in [
+            "f2",
+            "alt+f4",
+            "ctrl+t",
+            "ctrl+alt+s",
+            "ctrl+f2",
+            "alt+t",
+            "f",
+        ] {
+            assert!(!opens(key), "{key}");
+        }
     }
 
     #[test]

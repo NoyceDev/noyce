@@ -96,6 +96,10 @@ pub struct Picture {
 /// combinations act on the whole computer (`noyce_core::desktop::leaves_the_app`).
 pub const COMMAND_KEY: bool = cfg!(target_os = "macos");
 
+/// Whether this system is a Linux desktop, where some key combinations open a way to run
+/// commands (`noyce_core::desktop::opens_a_shell`).
+pub const SHELL_KEYS: bool = cfg!(target_os = "linux");
+
 /// What a system can do for computer use. Every call may block for a short while; none is
 /// async. `handle` is [`noyce_core::desktop::DesktopNode::handle`] from the latest
 /// [`DesktopBackend::snapshot`] of that window; 0 is the window itself.

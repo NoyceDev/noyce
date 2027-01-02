@@ -185,10 +185,34 @@ const TERMINALS: &[&str] = &[
     "gnome-terminal-server",
     "ghostty",
     "warp",
+    "kgx",
+    "org.gnome.console",
+    "ptyxis",
+    "org.gnome.ptyxis",
+    "gnome-terminal",
+    "org.gnome.terminal",
+    "org.kde.konsole",
+    "xfce4-terminal",
+    "terminator",
+    "foot",
+    "footclient",
+    "lxterminal",
+    "mate-terminal",
+    "qterminal",
+    "urxvt",
+    "rxvt",
+    "st",
+    "tabby",
     "com.apple.terminal",
     "com.googlecode.iterm2",
     "com.mitchellh.ghostty",
     "dev.warp.warp-stable",
+    "net.kovidgoyal.kitty",
+    "org.alacritty",
+    "io.alacritty",
+    "com.github.wez.wezterm",
+    "co.zeit.hyper",
+    "org.tabby",
 ];
 const AGENT_APPS: &[&str] = &[
     "claude",
@@ -426,6 +450,19 @@ mod tests {
             class("com.apple.Terminal", "zsh"),
             CappedView(CapReason::Terminal)
         );
+        for terminal in [
+            "kgx",
+            "org.gnome.Ptyxis",
+            "foot",
+            "net.kovidgoyal.kitty",
+            "org.alacritty",
+        ] {
+            assert_eq!(
+                class(terminal, "~"),
+                CappedView(CapReason::Terminal),
+                "{terminal}"
+            );
+        }
         assert_eq!(
             class("claude.exe", "Claude"),
             CappedView(CapReason::AgentApp)
