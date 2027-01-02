@@ -31,7 +31,7 @@ use noyce_core::desktop_eval::Arm;
 use noyce_core::question::{Choice, Question};
 use noyce_platform::desktop::apps::{InstalledApp, installed_apps, open_app};
 use noyce_platform::desktop::{
-    CACHE_IDLE_SECS, DesktopBackend, DesktopSession, SCREENSHOT_MAX_EDGE, desktop_backend,
+    CACHE_IDLE_SECS, DesktopBackend, DesktopSession, OcrLine, SCREENSHOT_MAX_EDGE, desktop_backend,
     desktop_session,
 };
 use noyce_store::Database;
@@ -1014,6 +1014,7 @@ async fn run_steps(
 ) -> Result<Value, String> {
     let began = Instant::now();
     validate(&steps).map_err(|e| e.to_string())?;
+    let with_picture = wants_picture(request)?;
     open_session(chat, window)?;
     // Look first: what the steps mean, how far they go, and which cannot be taken back.
     let (mut book, last) = {
@@ -1021,6 +1022,7 @@ async fn run_steps(
         let session = desk.session.as_mut().ok_or(BUSY)?;
         (std::mem::take(&mut session.book), session.last.clone())
     };
+    let first_look = Instant::now();
     let looked = {
         let (backend, window) = (Arc::clone(backend), window.clone());
         tokio::task::spawn_blocking(move || {
@@ -1029,6 +1031,7 @@ async fn run_steps(
         })
         .await
     };
+    let first_look_ms = exec::millis(first_look.elapsed());
     let Ok((tree, book)) = looked else {
         return Err("Computer use failed unexpectedly.".to_owned());
     };
@@ -1071,7 +1074,9 @@ async fn run_steps(
         }
     }
     let wanted = wanted_level(request, needed.max(Level::Click))?;
+    let asking = Instant::now();
     let allowed = allow(db, chat, agent, &tree.window, wanted, &risky).await?;
+    let person_ms = exec::millis(asking.elapsed());
 
     let pointer = show_pointer(&*db.lock().await);
     let mut book = {
@@ -1219,7 +1224,70 @@ async fn run_steps(
     reply["message"] = json!(message);
     // What each step found is read from the screen, so it goes with the rest of that.
     reply["desktop_content"]["steps"] = json!(report.steps);
+    // Where the time went, in milliseconds. Numbers only, and no part of a routine.
+    let spent = report.timing;
+    let mut timing = json!({
+        "tree_read_ms": first_look_ms + spent.tree_read_ms,
+        "tree_reads": spent.tree_reads + 1,
+        "wait_ms": spent.wait_ms,
+        "act_ms": spent.act_ms,
+        "person_ms": person_ms,
+    });
+    if with_picture {
+        let taking = Instant::now();
+        // What a screenshot right after would show, without the call. The person's yes for
+        // these steps covers looking. Nothing is taken after a Stop, and nothing is shown of a
+        // window that is gone, changed hands or became one Noyce does not use: it is looked up
+        // anew for that.
+        let not_shown =
+            || Err("The window is now one Noyce does not use, so it is not shown.".to_owned());
+        let shot = if report.end == exec::End::Stopped {
+            Err("The person stopped computer use, so no picture was taken.".to_owned())
+        } else if hidden {
+            not_shown()
+        } else {
+            match window_now(backend, &tree.window).await {
+                Ok(now)
+                    if matches!(
+                        class_with(&now, &marked, shell, every_app),
+                        AppClass::Refused(_)
+                    ) =>
+                {
+                    not_shown()
+                }
+                Ok(now) => picture_of(backend, now.window, None, false)
+                    .await
+                    .map(|(png, scale, _)| picture_body(&png, scale, (0, 0))),
+                Err(why) => Err(why),
+            }
+        };
+        match (shot, reply["desktop_content"].as_object_mut()) {
+            (Ok(Value::Object(picture)), Some(content)) => content.extend(picture),
+            (Err(why), Some(content)) => {
+                content.insert("picture_missing".to_owned(), json!(why));
+            }
+            _ => {}
+        }
+        timing["picture_ms"] = json!(exec::millis(taking.elapsed()));
+    }
+    timing["total_ms"] = json!(exec::millis(began.elapsed()));
+    reply["timing"] = timing;
     Ok(reply)
+}
+
+/// The window as it is now, without its controls. Refuses one that changed hands.
+async fn window_now(backend: &Backend, window: &WindowInfo) -> Result<WindowInfo, String> {
+    let (backend, window) = (Arc::clone(backend), window.clone());
+    blocking(move || exec::glance(&*backend, &window)).await
+}
+
+/// Whether the call asks for the window's picture with its result.
+fn wants_picture(request: &Value) -> Result<bool, String> {
+    match request.get("picture") {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(on)) => Ok(*on),
+        Some(_) => Err("picture must be true or false.".to_owned()),
+    }
 }
 
 /// A picture of the window, small enough to read, and the text in it when asked.
@@ -1234,15 +1302,16 @@ fn region_of(request: &Value) -> Result<Option<Rect>, String> {
     }
 }
 
-async fn screenshot(
+/// The window's picture as a PNG small enough to read, how much it was scaled down, and the
+/// text in it when asked.
+async fn picture_of(
     backend: &Backend,
-    window: &WindowInfo,
-    request: &Value,
+    win: WindowRef,
     region: Option<Rect>,
-) -> Result<Value, String> {
-    let want_text = request.get("ocr").and_then(Value::as_bool).unwrap_or(false);
-    let (backend, win) = (Arc::clone(backend), window.window);
-    let (png, scale, lines) = blocking(move || {
+    want_text: bool,
+) -> Result<(Vec<u8>, f64, Vec<OcrLine>), String> {
+    let backend = Arc::clone(backend);
+    blocking(move || {
         let picture = backend.capture(win, region).map_err(|e| exec::words(&e))?;
         let lines = if want_text {
             backend.ocr(win, region).map_err(|e| exec::words(&e))?
@@ -1271,15 +1340,29 @@ async fn screenshot(
             .map_err(|_| "The picture could not be saved.")?;
         Ok((png.into_inner(), scale, lines))
     })
-    .await?;
-    let origin = region.map_or((0, 0), |r| (r.x, r.y));
-    let mut body = json!({
-        "png_base64": crate::device::encode_base64(&png),
+    .await
+}
+
+/// A picture for the agent, and how a point in it maps to a point of the window.
+fn picture_body(png: &[u8], scale: f64, origin: (i32, i32)) -> Value {
+    json!({
+        "png_base64": crate::device::encode_base64(png),
         "points": format!(
             "A point in the picture maps to the window point (x / {scale:.3} + {}, y / {scale:.3} + {}); use that as a target {{x, y}}.",
             origin.0, origin.1
         ),
-    });
+    })
+}
+
+async fn screenshot(
+    backend: &Backend,
+    window: &WindowInfo,
+    request: &Value,
+    region: Option<Rect>,
+) -> Result<Value, String> {
+    let want_text = request.get("ocr").and_then(Value::as_bool).unwrap_or(false);
+    let (png, scale, lines) = picture_of(backend, window.window, region, want_text).await?;
+    let mut body = picture_body(&png, scale, region.map_or((0, 0), |r| (r.x, r.y)));
     if want_text {
         body["text"] = json!(
             lines
@@ -1476,6 +1559,10 @@ async fn call(
     }
     if let Some(arm) = arm {
         bench::allows(arm, action, &request["steps"])?;
+        // A picture with the result is a screenshot: an arm without those gives none.
+        if matches!(action, "act" | "routine_run") && wants_picture(request)? {
+            bench::allows_picture(arm)?;
+        }
     }
     if action == "routines" {
         return Ok(json!({

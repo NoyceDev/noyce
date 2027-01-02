@@ -110,6 +110,16 @@ pub const SHELL_KEYS: bool = cfg!(target_os = "linux");
 pub trait DesktopBackend: Send + Sync {
     /// The windows a person can see.
     fn windows(&self) -> Result<Vec<WindowInfo>, Error>;
+    /// One window as it is now, without reading its controls: what
+    /// [`DesktopBackend::snapshot`] would give as its window, for a step that needs to know
+    /// only whose window it is, what it is called and where it is. Refuses what a snapshot
+    /// refuses; [`Error::DesktopWindowGone`] when it is gone.
+    fn window(&self, window: WindowRef) -> Result<WindowInfo, Error> {
+        self.windows()?
+            .into_iter()
+            .find(|listed| listed.window == window)
+            .ok_or(Error::DesktopWindowGone)
+    }
     /// The controls of a window. Secure fields come without their value.
     fn snapshot(&self, window: WindowRef) -> Result<DesktopTree, Error>;
     /// Does one thing to one control.

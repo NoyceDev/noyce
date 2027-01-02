@@ -111,6 +111,41 @@ fn window_list_has_real_windows() {
 }
 
 #[test]
+fn one_window_is_told_without_reading_its_controls() {
+    let _screen = screen();
+    let fx = spawn(false);
+    let b = backend();
+    let tree = b.snapshot(fx.window()).expect("snapshot");
+    // A step that reads no controls is judged by the same facts a snapshot gives.
+    let now = b.window(fx.window()).expect("window");
+    assert_eq!(
+        (&now.app, &now.title, now.pid, now.process_started),
+        (
+            &tree.window.app,
+            &tree.window.title,
+            tree.window.pid,
+            tree.window.process_started
+        )
+    );
+    assert_eq!((now.bounds, now.elevated), (tree.window.bounds, false));
+    // It is asked before every such step, so it must cost next to nothing.
+    let mut times = Vec::new();
+    for _ in 0..20 {
+        let start = Instant::now();
+        b.window(fx.window()).expect("window");
+        times.push(start.elapsed());
+    }
+    assert!(
+        median(times.clone()) < Duration::from_millis(10),
+        "{times:?}"
+    );
+    // No window has this number.
+    let gone = b.window(noyce_core::desktop::WindowRef(3));
+    assert!(matches!(gone, Err(Error::DesktopWindowGone)), "{gone:?}");
+    b.release(fx.window());
+}
+
+#[test]
 fn fixture_tree_has_controls() {
     let _screen = screen();
     let fx = spawn(false);

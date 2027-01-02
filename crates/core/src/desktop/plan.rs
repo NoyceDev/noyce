@@ -1095,6 +1095,36 @@ pub fn clicks_inside(actions: &[Action], window: &WindowInfo) -> bool {
     })
 }
 
+/// Whether the window's controls have to be read before the step runs. They say which control
+/// a name or an id means, whether the step cannot be taken back (a click lands on whatever is at
+/// its point, Enter and Space press the button that has the keyboard, a letter may be a button's
+/// shortcut), and whether it would type into a password field.
+///
+/// False only where none of that depends on a control: the pointer moved to a point or the wheel
+/// turned there, a key that only moves (Tab, Escape, the arrows, Home, End, Page Up and Down),
+/// and closing the window. Such a step is described without the name of the control it happens
+/// to be on. Every other step, and any new kind of step, is judged by the controls.
+#[must_use]
+pub fn judged_by_controls(step: &Step) -> bool {
+    // The agent's own mark is asked about in the words the person read, which name the control;
+    // a check afterwards looks at the controls.
+    if step.consequential || step.expect.is_some() {
+        return true;
+    }
+    let nowhere = step.target.is_none();
+    let at_a_point = matches!(step.target, Some(Target::Point { .. }));
+    match step.op {
+        Op::Hover | Op::Scroll => !at_a_point,
+        Op::CloseWindow => !(nowhere || at_a_point),
+        Op::Key if nowhere => !step
+            .value
+            .as_deref()
+            .and_then(|v| parse_key(v).ok())
+            .is_some_and(|k| is_navigation_key(&k) && !matches!(k.key.as_str(), "enter" | "space")),
+        _ => true,
+    }
+}
+
 /// What the person sees while the step runs. Never the text being typed.
 #[must_use]
 pub fn status_text(step: &Step, node: Option<&DesktopNode>) -> String {
@@ -2004,5 +2034,164 @@ mod tests {
             key_words(&parse_key("Ctrl+Shift+Esc").unwrap()),
             "ctrl+shift+escape"
         );
+    }
+
+    /// A window where every control is a trap: one Delete button under every point, inside a
+    /// question about deleting for good, and the keyboard in a password field.
+    fn trap() -> (WindowInfo, DesktopNode) {
+        let window = window_info("Files", "Files");
+        let everywhere = Some(window.bounds);
+        let mut delete = node(Role::Button, "Delete", &[ActionKind::Invoke]);
+        delete.bounds = everywhere;
+        let mut secret = node(Role::Edit, "Password", &[ActionKind::SetValue]);
+        secret.states.password = true;
+        secret.states.focused = true;
+        let mut root = node(Role::Window, "Files", &[]);
+        root.bounds = everywhere;
+        root.children = vec![
+            node(
+                Role::Text,
+                "Are you sure you want to permanently delete this file?",
+                &[],
+            ),
+            secret,
+            delete,
+        ];
+        (window, root)
+    }
+
+    fn at_point(op: Op, value: Option<&str>) -> Step {
+        Step {
+            target: Some(Target::Point { x: 40, y: 40 }),
+            ..step(op, None, value)
+        }
+    }
+
+    #[test]
+    fn a_step_run_without_reading_the_controls_is_one_no_control_decides() {
+        let (window, root) = trap();
+        let focused = root.focused();
+        let mut blind = vec![
+            at_point(Op::Hover, None),
+            at_point(Op::Scroll, Some("down")),
+            at_point(Op::Scroll, None),
+            at_point(Op::CloseWindow, None),
+            step(Op::CloseWindow, None, None),
+        ];
+        for key in [
+            "tab",
+            "shift+tab",
+            "escape",
+            "up",
+            "down",
+            "left",
+            "right",
+            "home",
+            "end",
+            "pageup",
+            "pagedown",
+        ] {
+            blind.push(step(Op::Key, None, Some(key)));
+        }
+        for step in &blind {
+            assert!(!judged_by_controls(step), "{step:?}");
+            // With the controls read, the step is what it is without them, and asks nobody.
+            let node = step
+                .target
+                .as_ref()
+                .and_then(|t| resolve(&window, &root, t));
+            let seen = to_actions(step, &window, node);
+            assert_eq!(seen, to_actions(step, &window, None), "{step:?}");
+            let actions = seen.unwrap();
+            assert!(!is_consequential(step, node, focused), "{step:?}");
+            assert!(!is_consequential(step, None, None), "{step:?}");
+            assert!(!clicks_consequence(&actions, node), "{step:?}");
+            assert!(!answers_consequence(step, node, focused, &root), "{step:?}");
+            assert!(!drops_on_consequence(step, &window, &root), "{step:?}");
+            // Nor does it type: the keyboard may be in a password field.
+            assert!(actions.iter().all(|action| match action {
+                Action::Key(chord) => is_navigation_key(chord),
+                Action::TypeText(_) | Action::SetValue(_) => false,
+                _ => true,
+            }));
+        }
+        // The trap is one: the same point and the same place of the keyboard stop other steps.
+        let click = at_point(Op::Click, None);
+        let on = resolve(&window, &root, click.target.as_ref().unwrap());
+        assert!(is_consequential(&click, on, focused));
+        let enter = step(Op::Key, None, Some("enter"));
+        assert!(answers_consequence(&enter, None, None, &root));
+    }
+
+    #[test]
+    fn every_other_step_is_judged_by_the_controls() {
+        let named = |op, value| Step {
+            target: Some(Target::Selector(Selector {
+                name: Some("Layers".into()),
+                ..Selector::default()
+            })),
+            ..step(op, None, value)
+        };
+        let mut read = vec![
+            // A click, a drag or a key at a point lands on whatever is there.
+            at_point(Op::Click, None),
+            at_point(Op::Click, Some("right")),
+            at_point(Op::Invoke, None),
+            at_point(Op::Select, None),
+            at_point(Op::Focus, None),
+            at_point(Op::Type, Some("a")),
+            at_point(Op::Key, Some("tab")),
+            at_point(Op::Expand, None),
+            Step {
+                to: Some(Spot { x: 50, y: 50 }),
+                ..at_point(Op::Drag, None)
+            },
+            // Typing goes where the keyboard is.
+            step(Op::Type, None, Some("a")),
+            step(Op::SetText, Some("d8"), Some("a")),
+            // A control that is named or has an id has to be found.
+            named(Op::Hover, None),
+            named(Op::Scroll, Some("down")),
+            named(Op::CloseWindow, None),
+            named(Op::Key, Some("tab")),
+            step(Op::Hover, Some("d8"), None),
+            // The agent's own mark, and a check afterwards.
+            Step {
+                consequential: true,
+                ..at_point(Op::Hover, None)
+            },
+            Step {
+                expect: Some(Expect::TitleContains { text: "x".into() }),
+                ..at_point(Op::Hover, None)
+            },
+            Step {
+                expect: Some(Expect::TitleContains { text: "x".into() }),
+                ..step(Op::WaitFor, None, None)
+            },
+        ];
+        // Keys that press a button, type, or delete; and one that is no key at all.
+        for key in [
+            "enter",
+            "space",
+            "shift+enter",
+            "ctrl+enter",
+            "a",
+            "shift+a",
+            "ctrl+v",
+            "ctrl+s",
+            "alt+f4",
+            "delete",
+            "shift+delete",
+            "backspace",
+            "f5",
+            "ctrl+tab",
+            "alt+down",
+            "nonsense",
+        ] {
+            read.push(step(Op::Key, None, Some(key)));
+        }
+        for step in &read {
+            assert!(judged_by_controls(step), "{step:?}");
+        }
     }
 }

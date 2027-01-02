@@ -649,6 +649,145 @@ async fn a_screenshot_comes_with_how_to_point() {
 }
 
 #[tokio::test]
+async fn a_picture_comes_with_the_result_only_when_asked_for() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let bench = bench().await;
+    let save = json!([{ "op": "invoke", "target": { "role": "button", "name": "Save" } }]);
+    // Not asked for: none is taken. The reply says where the time went, in numbers only.
+    let (reply, _) = bench
+        .call_answering(act(save), &[("app", "Always")], Decider::Console)
+        .await;
+    assert_eq!(reply["ended"], "done", "{reply}");
+    assert!(reply["desktop_content"].get("png_base64").is_none());
+    assert_eq!(bench.fake.pictures.load(SeqCst), 0);
+    let timing = reply["timing"].as_object().expect("timing");
+    for part in [
+        "total_ms",
+        "tree_read_ms",
+        "tree_reads",
+        "wait_ms",
+        "act_ms",
+        "person_ms",
+    ] {
+        assert!(timing[part].is_u64(), "{part}: {reply}");
+    }
+    assert!(timing.get("picture_ms").is_none());
+    // Every read of the controls is counted: the first look, before the step, and the end.
+    assert_eq!(timing["tree_reads"], 3);
+    assert_eq!(bench.fake.read_count(), 3);
+
+    // The timing is no part of what a routine keeps.
+    let saved = bench
+        .call(json!({ "action": "routine_save", "name": "save-it" }))
+        .await;
+    assert_eq!(saved["steps"], 1, "{saved}");
+    let kept = bench
+        .db
+        .lock()
+        .await
+        .conn_query_pref(ROUTINES_PREF)
+        .expect("pref")
+        .expect("saved");
+    assert!(!kept.contains("_ms") && !kept.contains("picture"), "{kept}");
+
+    // Asked for: what a screenshot would answer comes with the result of the steps.
+    let mut hover = act(json!([{ "op": "hover", "target": { "x": 300, "y": 250 } }]));
+    hover["picture"] = json!(true);
+    let reply = bench.call(hover.clone()).await;
+    assert_eq!(reply["ended"], "done", "{reply}");
+    let content = &reply["desktop_content"];
+    assert!(
+        content["png_base64"]
+            .as_str()
+            .is_some_and(|png| png.starts_with("iVBOR")),
+        "{reply}"
+    );
+    assert!(content["points"].as_str().is_some());
+    assert!(content["changes"].as_str().is_some());
+    assert_eq!(content["steps"].as_array().map(Vec::len), Some(1));
+    assert_eq!(bench.fake.pictures.load(SeqCst), 1);
+    assert!(reply["timing"]["picture_ms"].is_u64());
+    // A step that no control decides: the first look and the end, and none around the step.
+    assert_eq!(reply["timing"]["tree_reads"], 2);
+
+    // A replayed routine takes a picture too.
+    let run = json!({ "action": "routine_run", "name": "save-it", "picture": true });
+    let reply = bench.call(run.clone()).await;
+    assert_eq!(reply["ended"], "done", "{reply}");
+    assert!(reply["desktop_content"]["png_base64"].is_string());
+    assert_eq!(bench.fake.pictures.load(SeqCst), 2);
+
+    // Where screenshots are left out, the word is no way around that.
+    let backend: Backend = bench.fake.clone();
+    let refused = call(
+        &bench.db,
+        &bench.request(CHAT, run),
+        Some(backend),
+        Some(Arm::Replay),
+    )
+    .await
+    .expect_err("no pictures in the replay arm");
+    assert!(refused.contains("Pictures"), "{refused}");
+    // A word that is not yes or no is refused before anything is done.
+    let acted = bench.fake.acted().len();
+    let mut bad = hover.clone();
+    bad["picture"] = json!("yes");
+    let reply = bench.call(bad).await;
+    assert_eq!(reply["message"], "picture must be true or false.");
+    assert_eq!(bench.fake.acted().len(), acted);
+    assert_eq!(bench.fake.pictures.load(SeqCst), 2);
+
+    // The step turned the window into one Noyce does not use: it is not shown either way.
+    let mut console = bench.fake.info.clone();
+    console.title = "Noyce - Settings".to_owned();
+    *bench.fake.turns_into.lock().expect("turns") = Some(console);
+    let reply = bench.call(hover.clone()).await;
+    assert_eq!(reply["ended"], "done", "{reply}");
+    let content = &reply["desktop_content"];
+    assert!(content.get("png_base64").is_none(), "{reply}");
+    assert!(
+        content["picture_missing"]
+            .as_str()
+            .is_some_and(|why| why.contains("does not use")),
+        "{reply}"
+    );
+    assert_eq!(bench.fake.pictures.load(SeqCst), 2);
+}
+
+#[tokio::test]
+async fn no_picture_is_taken_after_stop() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let bench = bench().await;
+    let mut look = snapshot_of("w7");
+    look["access"] = json!("click");
+    bench
+        .call_answering(look, &[("app", "For 10 minutes")], Decider::Console)
+        .await;
+    let fake = Arc::clone(&bench.fake);
+    let press = tokio::spawn(async move {
+        // Esc arrives as soon as the input is being watched.
+        for _ in 0..2_000 {
+            if !fake.watches.lock().expect("watches").is_empty() {
+                fake.input.lock().expect("input").stop += 1;
+                return;
+            }
+            tokio::time::sleep(Duration::from_micros(200)).await;
+        }
+    });
+    let mut slow = act(json!([
+        { "op": "wait_for", "expect": { "kind": "title_contains", "text": "never" } },
+        { "op": "hover", "target": { "x": 300, "y": 250 } }
+    ]));
+    slow["picture"] = json!(true);
+    let reply = bench.call(slow).await;
+    press.await.expect("press");
+    assert_eq!(reply["ended"], "stopped", "{reply}");
+    assert!(bench.fake.acted().is_empty());
+    assert!(reply["desktop_content"].get("png_base64").is_none());
+    assert_eq!(bench.fake.pictures.load(SeqCst), 0);
+}
+
+#[tokio::test]
 async fn steps_that_worked_become_a_routine_without_the_value() {
     let bench = bench().await;
     let steps = json!([

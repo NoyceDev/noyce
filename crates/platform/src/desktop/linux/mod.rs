@@ -589,6 +589,11 @@ impl DesktopBackend for LinuxBackend {
         self.call(Worker::windows)
     }
 
+    // What a snapshot takes as its window, without reading the controls.
+    fn window(&self, window: WindowRef) -> Result<WindowInfo, Error> {
+        self.call(move |worker| worker.usable(window))
+    }
+
     fn snapshot(&self, window: WindowRef) -> Result<DesktopTree, Error> {
         self.call(move |worker| worker.snapshot(window, false))
     }

@@ -491,6 +491,12 @@ impl DesktopBackend for WindowsBackend {
         self.call(|_| Ok(list::list_windows()))
     }
 
+    // Asked before every step that reads no controls: one window's own facts, not the list of
+    // them all. On the worker, so it is answered in turn with the reads and the steps.
+    fn window(&self, window: WindowRef) -> Result<WindowInfo, Error> {
+        self.call(move |_| Worker::usable(window))
+    }
+
     fn snapshot(&self, window: WindowRef) -> Result<DesktopTree, Error> {
         self.call(move |worker| worker.snapshot(window))
     }

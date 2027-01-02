@@ -1,14 +1,21 @@
-//! Runs one batch of steps in a window: each step is resolved against a fresh read of the
-//! window, done the control's own way where it has one, and checked before the next begins.
+//! Runs one batch of steps in a window: each step is judged against the window as it is then,
+//! done the control's own way where it has one, and checked before the next begins.
+//!
+//! Reading a window's controls is the slow part in a large app, so they are read only where
+//! something depends on them: before a step that a control decides
+//! ([`judged_by_controls`]), after a step with a check, and once at the end for the report. A
+//! step no control decides is judged against the window alone, asked for anew each time.
 //! Blocking; call it from `spawn_blocking`.
 
+use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use noyce_core::desktop::{
     Action, DesktopNode, DesktopTree, IdBook, Level, Op, PlanError, Rect, STEP_TIMEOUT_MS, Step,
     Target, WindowInfo, WindowRef, answers_consequence, check, clicks_consequence, clicks_inside,
-    drops_on_consequence, is_consequential, is_navigation_key, key_words, leaves_the_app,
-    needed_level, opens_a_shell, parse_key, resolve, selector_for, status_text, to_actions,
+    drops_on_consequence, is_consequential, is_navigation_key, judged_by_controls, key_words,
+    leaves_the_app, needed_level, opens_a_shell, parse_key, resolve, selector_for, status_text,
+    to_actions,
 };
 use noyce_platform::desktop::{COMMAND_KEY, DesktopBackend, InputWatch, SHELL_KEYS};
 use serde::Serialize;
@@ -83,6 +90,22 @@ pub(super) enum End {
     Paused,
 }
 
+/// Where the time of a batch went, in milliseconds. Numbers only: nothing of the window.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub(super) struct Timing {
+    /// The whole batch.
+    pub(super) total_ms: u64,
+    /// Reading the window's controls.
+    pub(super) tree_read_ms: u64,
+    /// How often they were asked for. A read the backend answers from the one just before
+    /// counts too, and takes next to no time.
+    pub(super) tree_reads: u32,
+    /// Waiting: for the drawn pointer, for the app to take a step, for a check to hold.
+    pub(super) wait_ms: u64,
+    /// The actions themselves.
+    pub(super) act_ms: u64,
+}
+
 /// What a batch did.
 pub(super) struct Report {
     pub(super) steps: Vec<StepReport>,
@@ -93,6 +116,30 @@ pub(super) struct Report {
     pub(super) recorded: Vec<Step>,
     /// Whether a step that ran could not be recorded that way.
     pub(super) gaps: bool,
+    /// Where the time went.
+    pub(super) timing: Timing,
+}
+
+/// Adds up where a batch spends its time.
+#[derive(Default)]
+struct Spent {
+    read: Cell<Duration>,
+    reads: Cell<u32>,
+    wait: Cell<Duration>,
+    act: Cell<Duration>,
+}
+
+/// Runs `work` and adds the time it took to `slot`.
+fn timed<T>(slot: &Cell<Duration>, work: impl FnOnce() -> T) -> T {
+    let began = Instant::now();
+    let done = work();
+    slot.set(slot.get() + began.elapsed());
+    done
+}
+
+/// Whole milliseconds, for a report.
+pub(super) fn millis(time: Duration) -> u64 {
+    u64::try_from(time.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Plain words for a backend error, for the agent.
@@ -130,21 +177,40 @@ fn read_fresh(
     book: &mut IdBook,
 ) -> Result<(DesktopTree, bool), String> {
     let mut tree = backend.snapshot(window.window).map_err(|e| words(&e))?;
-    if tree.window.pid != window.pid || tree.window.process_started != window.process_started {
-        return Err(
-            "The window now belongs to another program. List the windows again.".to_owned(),
-        );
-    }
+    same_program(&tree.window, window)?;
     // The second guard below the backend's: a secure field's value never leaves here.
     noyce_core::desktop::hide_secure_values(&mut tree.root);
     let restarted = book.assign(&mut tree.root);
     Ok((tree, restarted))
 }
 
+/// Refuses a window that changed hands since the person allowed it.
+fn same_program(now: &WindowInfo, allowed: &WindowInfo) -> Result<(), String> {
+    if now.pid != allowed.pid || now.process_started != allowed.process_started {
+        return Err(
+            "The window now belongs to another program. List the windows again.".to_owned(),
+        );
+    }
+    Ok(())
+}
+
+/// The window as it is now, without its controls: whose it is, what it is called and where it
+/// is. Refuses what a read refuses.
+pub(super) fn glance(
+    backend: &dyn DesktopBackend,
+    window: &WindowInfo,
+) -> Result<WindowInfo, String> {
+    let now = backend.window(window.window).map_err(|e| words(&e))?;
+    same_program(&now, window)?;
+    Ok(now)
+}
+
 /// The same step with targets that still hold in a later run, if they can be described.
-fn durable(step: &Step, before: &DesktopNode, after: &DesktopNode) -> Option<Step> {
-    let fix = |target: &Target, root: &DesktopNode| match target {
-        Target::Id(id) => selector_for(root, *id).map(Target::Selector),
+/// `before` and `after` are the controls as they were read around the step; a step that was run
+/// without reading them names no control by an id.
+fn durable(step: &Step, before: Option<&DesktopNode>, after: Option<&DesktopNode>) -> Option<Step> {
+    let fix = |target: &Target, root: Option<&DesktopNode>| match target {
+        Target::Id(id) => selector_for(root?, *id).map(Target::Selector),
         other => Some(other.clone()),
     };
     let mut out = step.clone();
@@ -233,6 +299,8 @@ pub(super) fn run(
     book: &mut IdBook,
     ctx: &Ctx<'_>,
 ) -> Report {
+    let began = Instant::now();
+    let spent = Spent::default();
     let mode = || {
         if ctx.lock {
             InputWatch::Lock {
@@ -253,8 +321,34 @@ pub(super) fn run(
         tree: None,
         recorded: Vec::new(),
         gaps: false,
+        timing: Timing::default(),
     };
     let win: WindowRef = window.window;
+    // Reads the window's controls, on the clock.
+    let look = |book: &mut IdBook| {
+        spent.reads.set(spent.reads.get() + 1);
+        timed(&spent.read, || read_fresh(backend, window, book))
+    };
+    // Whether the window is gone. Then the step before it closed it (Escape or OK in a
+    // question) and did its work: its report says so.
+    let closed = |report: &mut Report| {
+        let gone = backend
+            .windows()
+            .is_ok_and(|open| open.iter().all(|w| w.window != win));
+        if gone
+            && let Some(last) = report.steps.last_mut()
+            && last.result == "done"
+        {
+            last.result = "done, and the window closed".to_owned();
+        }
+        gone
+    };
+    // The controls as they were last read, and whether a step acted since: the report carries
+    // the window as the steps left it.
+    let mut latest: Option<DesktopTree> = None;
+    let mut acted = false;
+    // Whether a step closed the window: there is nothing left to read.
+    let mut gone = false;
     // Whether the person stopped the run, or (where input cannot be held back) touched the
     // computer since Noyce's own last act.
     let halted = |held: bool, seen: u64| {
@@ -281,31 +375,71 @@ pub(super) fn run(
             });
             report.end = End::Failed(index);
         };
-        // An id the agent holds would now mean another control.
-        let fresh = read_fresh(backend, window, book).and_then(|(tree, restarted)| {
-            if restarted && matches!(step.target, Some(Target::Id(_))) {
-                Err("So many controls were read that the ids start again. Take a snapshot and use ids from it.".to_owned())
-            } else {
-                Ok(tree)
-            }
-        });
-        let before = match fresh {
-            Ok(tree) => tree,
-            Err(why) => {
-                fail(&mut report, step.op.as_str().to_owned(), why);
-                break;
-            }
+        // Typing with no target goes where the keyboard is: never into a secret.
+        let types = match step.op {
+            Op::Type => true,
+            Op::Key => step
+                .value
+                .as_deref()
+                .and_then(|v| parse_key(v).ok())
+                .is_some_and(|k| !is_navigation_key(&k)),
+            _ => false,
         };
-        let node = step
-            .target
-            .as_ref()
-            .and_then(|t| resolve(&before.window, &before.root, t));
-        let focused = before.root.focused();
+        // The controls are read for every step one of them decides, and always before typing:
+        // where the keyboard is has to be known.
+        let reads = types || judged_by_controls(step);
+        if reads {
+            // An id the agent holds would now mean another control.
+            let fresh = look(book).and_then(|(tree, restarted)| {
+                if restarted && matches!(step.target, Some(Target::Id(_))) {
+                    Err("So many controls were read that the ids start again. Take a snapshot and use ids from it.".to_owned())
+                } else {
+                    Ok(tree)
+                }
+            });
+            match fresh {
+                Ok(tree) => {
+                    latest = Some(tree);
+                    acted = false;
+                }
+                Err(why) => {
+                    if acted {
+                        closed(&mut report);
+                    }
+                    fail(&mut report, step.op.as_str().to_owned(), why);
+                    break;
+                }
+            }
+        }
+        let before = latest.as_ref().filter(|_| reads);
+        // The window as it is now, and how often it had changed by then. A step no control
+        // decides asks for the window alone, anew: never a copy from an earlier step.
+        let (now, mut seq) = match before {
+            Some(tree) => (tree.window.clone(), tree.seq),
+            None => match glance(backend, window) {
+                Ok(now) => {
+                    let seq = backend.wait_change(win, 0, Duration::ZERO).unwrap_or(0);
+                    (now, seq)
+                }
+                Err(why) => {
+                    if acted {
+                        closed(&mut report);
+                    }
+                    fail(&mut report, step.op.as_str().to_owned(), why);
+                    break;
+                }
+            },
+        };
+        let root = before.map(|tree| &tree.root);
+        let node = root
+            .zip(step.target.as_ref())
+            .and_then(|(root, target)| resolve(&now, root, target));
+        let focused = root.and_then(DesktopNode::focused);
         // A step with no target acts where the keyboard is.
         let did = status_text(step, node.or(focused.filter(|_| step.target.is_none())));
         // The window may have become another page or app since the person said yes.
         if step.op != Op::WaitFor
-            && let Err(why) = (ctx.may_act)(&before.window)
+            && let Err(why) = (ctx.may_act)(&now)
         {
             fail(&mut report, did, why);
             break;
@@ -323,16 +457,7 @@ pub(super) fn run(
             );
             break;
         }
-        // Typing with no target goes where the keyboard is: never into a secret.
-        let types = match step.op {
-            Op::Type => true,
-            Op::Key => step
-                .value
-                .as_deref()
-                .and_then(|v| parse_key(v).ok())
-                .is_some_and(|k| !is_navigation_key(&k)),
-            _ => false,
-        };
+        // The controls were read just now for this: `types` always reads.
         if types && node.is_none() && focused.is_some_and(|n| n.states.password) {
             fail(
                 &mut report,
@@ -341,7 +466,7 @@ pub(super) fn run(
             );
             break;
         }
-        let actions = match to_actions(step, &before.window, node) {
+        let actions = match to_actions(step, &now, node) {
             Ok(actions) => actions,
             Err(why) => {
                 fail(&mut report, did, why.to_string());
@@ -360,7 +485,7 @@ pub(super) fn run(
             fail(&mut report, did, PlanError::SystemKey(key).to_string());
             break;
         }
-        if !clicks_inside(&actions, &before.window) {
+        if !clicks_inside(&actions, &now) {
             fail(
                 &mut report,
                 did,
@@ -369,10 +494,13 @@ pub(super) fn run(
             break;
         }
         // The yes was for this step as the person read it: the same place and the same words.
+        // A step that came without the controls is one that none of them can make risky.
         let risky = is_consequential(step, node, focused)
             || clicks_consequence(&actions, node)
-            || answers_consequence(step, node, focused, &before.root)
-            || drops_on_consequence(step, &before.window, &before.root);
+            || root.is_some_and(|root| {
+                answers_consequence(step, node, focused, root)
+                    || drops_on_consequence(step, &now, root)
+            });
         if risky
             && !ctx
                 .approved
@@ -395,8 +523,8 @@ pub(super) fn run(
         }
         let place = match &step.target {
             Some(Target::Point { x, y }) => Some(Rect {
-                x: before.window.bounds.x + x,
-                y: before.window.bounds.y + y,
+                x: now.bounds.x + x,
+                y: now.bounds.y + y,
                 w: 1,
                 h: 1,
             }),
@@ -406,11 +534,11 @@ pub(super) fn run(
             text: did.clone(),
             target: place,
             op: step.op,
-            window: before.window.bounds,
+            window: now.bounds,
             locked: held,
         });
         if place.is_some() && !ctx.glide.is_zero() {
-            std::thread::sleep(ctx.glide);
+            timed(&spent.wait, || std::thread::sleep(ctx.glide));
         }
         // The person may have said stop while the pointer was on its way.
         if let Some(end) = halted(held, seen) {
@@ -429,9 +557,12 @@ pub(super) fn run(
             }
             stop.is_none()
         };
-        let acted = actions.iter().try_for_each(|action| match action {
-            Action::TypeText(text) => type_parts(backend, win, handle, text, &mut between),
-            other => backend.act(win, handle, other),
+        acted = true;
+        let done = timed(&spent.act, || {
+            actions.iter().try_for_each(|action| match action {
+                Action::TypeText(text) => type_parts(backend, win, handle, text, &mut between),
+                other => backend.act(win, handle, other),
+            })
         });
         if let Some(end) = stop {
             report.steps.push(StepReport {
@@ -442,50 +573,58 @@ pub(super) fn run(
             report.end = end;
             break;
         }
-        if let Err(error) = acted {
+        if let Err(error) = done {
             fail(&mut report, did, words(&error));
             break;
         }
         seen = backend.input().user;
 
-        // Let the app answer, then look.
-        let started = Instant::now();
-        let mut seq = before.seq;
-        let after = loop {
-            let wait = if step.expect.is_some() { POLL } else { SETTLE };
-            if let Ok(next) = backend.wait_change(win, seq, wait) {
-                seq = next;
+        // Let the app answer. A step with a check is looked at until the check holds. Any other
+        // gets the moment to take the input before the next step goes, and its window must
+        // still be there; its controls are read by whatever needs them next.
+        let mut missed = None;
+        let after = match &step.expect {
+            None => {
+                let _ = timed(&spent.wait, || backend.wait_change(win, seq, SETTLE));
+                glance(backend, window).map(|_| None)
             }
-            let tree = match read(backend, window, book) {
-                Ok(tree) => tree,
-                Err(why) => break Err(why),
-            };
-            let Some(expect) = &step.expect else {
-                break Ok(tree);
-            };
-            match check(expect, &tree.window, &tree.root) {
-                Ok(()) => break Ok(tree),
-                Err(miss) if started.elapsed() >= Duration::from_millis(STEP_TIMEOUT_MS) => {
-                    report.tree = Some(tree);
-                    break Err(format!(
-                        "Done, but the check did not hold: expected {}, found {}.",
-                        miss.expected, miss.found
-                    ));
-                }
-                Err(_) => {
-                    if matches!(halted(true, seen), Some(End::Stopped)) {
-                        break Err(String::new());
+            Some(expect) => {
+                let started = Instant::now();
+                loop {
+                    if let Ok(next) = timed(&spent.wait, || backend.wait_change(win, seq, POLL)) {
+                        seq = next;
                     }
-                    // A long wait: keep the hold, and learn where Stop is by now.
-                    if ctx.lock {
-                        let _ = backend.watch_input(mode());
+                    let tree = match look(book) {
+                        Ok((tree, _)) => tree,
+                        Err(why) => break Err(why),
+                    };
+                    match check(expect, &tree.window, &tree.root) {
+                        Ok(()) => break Ok(Some(tree)),
+                        Err(miss)
+                            if started.elapsed() >= Duration::from_millis(STEP_TIMEOUT_MS) =>
+                        {
+                            missed = Some(tree);
+                            break Err(format!(
+                                "Done, but the check did not hold: expected {}, found {}.",
+                                miss.expected, miss.found
+                            ));
+                        }
+                        Err(_) => {
+                            if matches!(halted(true, seen), Some(End::Stopped)) {
+                                break Err(String::new());
+                            }
+                            // A long wait: keep the hold, and learn where Stop is by now.
+                            if ctx.lock {
+                                let _ = backend.watch_input(mode());
+                            }
+                        }
                     }
                 }
             }
         };
         match after {
             Ok(tree) => {
-                match durable(step, &before.root, &tree.root) {
+                match durable(step, root, tree.as_ref().map(|tree| &tree.root)) {
                     Some(kept) => report.recorded.push(kept),
                     None => report.gaps = true,
                 }
@@ -494,7 +633,11 @@ pub(super) fn run(
                     did,
                     result: "done".to_owned(),
                 });
-                report.tree = Some(tree);
+                // What the check saw is the window as this step left it.
+                if let Some(tree) = tree {
+                    latest = Some(tree);
+                    acted = false;
+                }
             }
             Err(why) if why.is_empty() => {
                 report.end = End::Stopped;
@@ -519,10 +662,16 @@ pub(super) fn run(
                     });
                     report.end = End::Failed(index + 1);
                 }
+                gone = true;
                 break;
             }
             Err(why) => {
                 fail(&mut report, did, why);
+                // What the check last saw is the window as the step left it.
+                if let Some(tree) = missed {
+                    latest = Some(tree);
+                    acted = false;
+                }
                 break;
             }
         }
@@ -531,9 +680,25 @@ pub(super) fn run(
     if report.end == End::Done && matches!(halted(true, seen), Some(End::Stopped)) {
         report.end = End::Stopped;
     }
-    if report.tree.is_none() {
-        report.tree = read(backend, window, book).ok();
-    }
+    // The window as the steps left it: read once more when a step acted since the last read.
+    report.tree = match latest {
+        _ if gone => None,
+        Some(tree) if !acted => Some(tree),
+        _ => match look(book) {
+            Ok((tree, _)) => Some(tree),
+            Err(_) => {
+                closed(&mut report);
+                None
+            }
+        },
+    };
+    report.timing = Timing {
+        total_ms: millis(began.elapsed()),
+        tree_read_ms: millis(spent.read.get()),
+        tree_reads: spent.reads.get(),
+        wait_ms: millis(spent.wait.get()),
+        act_ms: millis(spent.act.get()),
+    };
     report
 }
 
@@ -545,6 +710,7 @@ pub(super) mod tests {
     };
     use noyce_platform::desktop::{InputSeq, OcrLine, Picture};
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     type OnAct = Box<dyn Fn(&mut DesktopNode, u32, &Action) + Send + Sync>;
 
@@ -559,6 +725,16 @@ pub(super) mod tests {
         pub(in crate::desktop) can_hold: bool,
         /// The longest text this system types in one go.
         pub(in crate::desktop) type_max: usize,
+        /// How often the window's controls were read.
+        pub(in crate::desktop) reads: AtomicUsize,
+        /// How often the window alone was asked for, without its controls.
+        pub(in crate::desktop) glances: AtomicUsize,
+        /// What the window is now, once it is no longer what it was when the test began.
+        pub(in crate::desktop) became: Mutex<Option<WindowInfo>>,
+        /// What the next thing done to the window turns it into.
+        pub(in crate::desktop) turns_into: Mutex<Option<WindowInfo>>,
+        /// How often a picture of the window was taken.
+        pub(in crate::desktop) pictures: AtomicUsize,
         /// Whether the window was closed.
         gone: std::sync::atomic::AtomicBool,
         on_act: OnAct,
@@ -634,6 +810,11 @@ pub(super) mod tests {
                 input: Mutex::new(InputSeq::default()),
                 can_hold: true,
                 type_max: usize::MAX,
+                reads: AtomicUsize::new(0),
+                glances: AtomicUsize::new(0),
+                became: Mutex::new(None),
+                turns_into: Mutex::new(None),
+                pictures: AtomicUsize::new(0),
                 gone: std::sync::atomic::AtomicBool::new(false),
                 on_act: Box::new(|root, handle, action| {
                     let Some(node) = root.children.iter_mut().find(|n| n.handle == handle) else {
@@ -654,6 +835,24 @@ pub(super) mod tests {
         pub(in crate::desktop) fn acted(&self) -> Vec<(u32, Action)> {
             self.acts.lock().expect("acts").clone()
         }
+
+        /// How often the controls were read so far.
+        pub(in crate::desktop) fn read_count(&self) -> usize {
+            self.reads.load(Ordering::SeqCst)
+        }
+
+        /// The window as it is now.
+        fn now(&self) -> WindowInfo {
+            let became = self.became.lock().expect("became").clone();
+            became.unwrap_or_else(|| self.info.clone())
+        }
+
+        fn open(&self, window: WindowRef) -> Result<(), noyce_platform::Error> {
+            if window != self.info.window || self.gone.load(Ordering::Relaxed) {
+                return Err(noyce_platform::Error::DesktopWindowGone);
+            }
+            Ok(())
+        }
     }
 
     impl DesktopBackend for Fake {
@@ -661,14 +860,18 @@ pub(super) mod tests {
             if self.gone.load(std::sync::atomic::Ordering::Relaxed) {
                 return Ok(Vec::new());
             }
-            Ok(vec![self.info.clone()])
+            Ok(vec![self.now()])
+        }
+        fn window(&self, window: WindowRef) -> Result<WindowInfo, noyce_platform::Error> {
+            self.open(window)?;
+            self.glances.fetch_add(1, Ordering::SeqCst);
+            Ok(self.now())
         }
         fn snapshot(&self, window: WindowRef) -> Result<DesktopTree, noyce_platform::Error> {
-            if window != self.info.window || self.gone.load(std::sync::atomic::Ordering::Relaxed) {
-                return Err(noyce_platform::Error::DesktopWindowGone);
-            }
+            self.open(window)?;
+            self.reads.fetch_add(1, Ordering::SeqCst);
             Ok(DesktopTree {
-                window: self.info.clone(),
+                window: self.now(),
                 root: self.root.lock().expect("root").clone(),
                 truncated: false,
                 seq: self.acts.lock().expect("acts").len() as u64 + 1,
@@ -693,6 +896,9 @@ pub(super) mod tests {
                 self.gone.store(true, std::sync::atomic::Ordering::Relaxed);
             }
             (self.on_act)(&mut self.root.lock().expect("root"), handle, action);
+            if let Some(next) = self.turns_into.lock().expect("turns").take() {
+                *self.became.lock().expect("became") = Some(next);
+            }
             Ok(())
         }
         fn wait_change(
@@ -713,6 +919,7 @@ pub(super) mod tests {
             _window: WindowRef,
             _region: Option<Rect>,
         ) -> Result<Picture, noyce_platform::Error> {
+            self.pictures.fetch_add(1, Ordering::SeqCst);
             Ok(Picture {
                 rgba: vec![255; 4 * 4 * 2],
                 width: 4,
@@ -1183,5 +1390,352 @@ pub(super) mod tests {
         let report = go(&fake, &[press], Level::Full, &[]);
         assert_eq!(report.end, End::Failed(0));
         assert!(report.steps[0].result.contains("not in the window"));
+    }
+
+    /// A step at a point of the settings window, counted from its top left corner. Nothing is
+    /// at (300, 250); "Delete account" is at (50, 160) and the password field at (50, 100).
+    fn at(op: Op, x: i32, y: i32, value: Option<&str>) -> Step {
+        step(op, Some(Target::Point { x, y }), value)
+    }
+
+    /// Runs `steps` with a `may_act` and an `on_step` of the test's own.
+    fn go_with(
+        fake: &Fake,
+        steps: &[Step],
+        may_act: &(dyn Fn(&WindowInfo) -> Result<(), String> + Sync),
+        stopped: &(dyn Fn() -> bool + Sync),
+        on_step: &(dyn Fn(StepEvent) + Sync),
+    ) -> Report {
+        let ctx = Ctx {
+            level: Level::Full,
+            approved: &[],
+            may_act,
+            lock: true,
+            stop_area: &|| None,
+            glide: Duration::ZERO,
+            stopped,
+            on_step,
+        };
+        run(fake, &fake.info, steps, &mut IdBook::new(), &ctx)
+    }
+
+    #[test]
+    fn steps_no_control_decides_read_the_controls_once() {
+        let fake = Fake::settings();
+        let steps = [
+            at(Op::Hover, 300, 250, None),
+            at(Op::Scroll, 300, 250, Some("down")),
+            // The pointer over a button presses nothing.
+            at(Op::Hover, 50, 160, None),
+        ];
+        let report = go(&fake, &steps, Level::Click, &[]);
+        assert_eq!(report.end, End::Done);
+        assert!(report.steps.iter().all(|s| s.result == "done"));
+        assert_eq!(fake.acted().len(), 3);
+        // One read, for the report. It was one before and one after every step: six.
+        assert_eq!(fake.read_count(), 1);
+        assert_eq!(report.timing.tree_reads, 1);
+        assert!(report.tree.is_some());
+        // The window itself was asked for before each step, and after it.
+        assert_eq!(fake.glances.load(Ordering::SeqCst), 6);
+        // Recorded as they are: a point holds in a later run.
+        assert_eq!(report.recorded, steps);
+        assert!(!report.gaps);
+
+        // So are keys that only move.
+        let fake = Fake::settings();
+        let keys = ["tab", "shift+tab", "escape", "down"].map(|key| step(Op::Key, None, Some(key)));
+        let report = go(&fake, &keys, Level::Click, &[]);
+        assert_eq!(report.end, End::Done);
+        assert_eq!((fake.acted().len(), fake.read_count()), (4, 1));
+    }
+
+    #[test]
+    fn a_click_on_a_point_is_judged_by_the_control_under_it() {
+        // A click lands on whatever is there, so the controls are read before each: three
+        // reads and one for the report, where it was six.
+        let fake = Fake::settings();
+        let click = at(Op::Click, 300, 250, None);
+        let steps = [click.clone(), click.clone(), click];
+        let report = go(&fake, &steps, Level::Click, &[]);
+        assert_eq!(report.end, End::Done);
+        assert_eq!(fake.acted().len(), 3);
+        assert_eq!(fake.read_count(), 4);
+        assert_eq!(report.recorded, steps);
+
+        // On a button that cannot be taken back, it waits for the person as before.
+        let fake = Fake::settings();
+        for op in [Op::Click, Op::Invoke] {
+            let report = go(&fake, &[at(op, 50, 160, None)], Level::Full, &[]);
+            assert_eq!(report.end, End::NeedsOk(0), "{op:?}");
+        }
+        // And so does a drag that ends on one.
+        let mut drag = at(Op::Drag, 300, 250, None);
+        drag.to = Some(noyce_core::desktop::Spot { x: 50, y: 160 });
+        assert_eq!(go(&fake, &[drag], Level::Full, &[]).end, End::NeedsOk(0));
+        assert!(fake.acted().is_empty());
+        // With the person's yes for these words, it runs.
+        let yes = [(0, "Clicking Delete account")];
+        let report = go(&fake, &[at(Op::Click, 50, 160, None)], Level::Full, &yes);
+        assert_eq!(report.end, End::Done);
+        assert_eq!(fake.acted().len(), 1);
+    }
+
+    #[test]
+    fn a_named_control_is_read_before_its_step_and_not_again_after() {
+        let fake = Fake::settings();
+        let tick = step(Op::Invoke, by_name(Role::CheckBox, "Use a proxy"), None);
+        let report = go(&fake, std::slice::from_ref(&tick), Level::Full, &[]);
+        assert_eq!(report.end, End::Done);
+        // Before the step and for the report.
+        assert_eq!(fake.read_count(), 2);
+        let proxy = |report: &Report| {
+            let tree = report.tree.as_ref().expect("tree");
+            tree.root.children[0].states.checked
+        };
+        assert_eq!(
+            proxy(&report),
+            Some(true),
+            "the report has the window afterwards"
+        );
+
+        // Two named steps: before each, and once for the report. It was four.
+        let fake = Fake::settings();
+        let report = go(&fake, &[tick.clone(), tick.clone()], Level::Full, &[]);
+        assert_eq!(report.end, End::Done);
+        assert_eq!(fake.read_count(), 3);
+        assert_eq!(proxy(&report), Some(false));
+        // A control that is not there is found out before anything is done.
+        let fake = Fake::settings();
+        let apply = step(Op::Invoke, by_name(Role::Button, "Apply"), None);
+        let hover = at(Op::Hover, 300, 250, None);
+        let report = go(&fake, &[hover, apply, tick], Level::Full, &[]);
+        assert_eq!(report.end, End::Failed(1));
+        assert_eq!(fake.acted().len(), 1);
+        // What was read for the step that failed is what the report carries.
+        assert_eq!(fake.read_count(), 1);
+        assert!(report.tree.is_some());
+    }
+
+    #[test]
+    fn a_step_with_a_check_is_looked_at_until_it_holds() {
+        let fake = Fake::settings();
+        let mut tick = step(Op::Invoke, by_name(Role::CheckBox, "Use a proxy"), None);
+        tick.expect = Some(Expect::Checked {
+            target: by_name(Role::CheckBox, "Use a proxy").expect("target"),
+            on: true,
+        });
+        let report = go(&fake, &[tick], Level::Full, &[]);
+        assert_eq!(report.end, End::Done);
+        // Before the step and after it; what the check saw is the report's window.
+        assert_eq!(fake.read_count(), 2);
+        assert_eq!(report.timing.tree_reads, 2);
+
+        // A step at a point with a check reads too, and a check that fails still ends the run.
+        let fake = Fake::settings();
+        let mut hover = at(Op::Hover, 300, 250, None);
+        hover.expect = Some(Expect::TitleContains {
+            text: "Settings".to_owned(),
+        });
+        let mut miss = at(Op::Hover, 300, 250, None);
+        miss.expect = Some(Expect::TitleContains {
+            text: "Saved".to_owned(),
+        });
+        let last = at(Op::Hover, 300, 250, None);
+        let report = go(&fake, &[hover, miss, last], Level::Full, &[]);
+        assert_eq!(report.end, End::Failed(1));
+        assert!(report.steps[1].result.contains("expected"));
+        assert_eq!(
+            fake.acted().len(),
+            2,
+            "the step after the failed check did not run"
+        );
+        assert!(fake.read_count() >= 4);
+        assert!(report.tree.is_some());
+    }
+
+    #[test]
+    fn typing_reads_where_the_keyboard_is_and_never_types_into_a_password_field() {
+        // The keyboard is in the address field: typing there is fine, and was looked up first.
+        let fake = Fake::settings();
+        fake.root.lock().expect("root").children[1].states.focused = true;
+        let report = go(&fake, &[step(Op::Type, None, Some("hi"))], Level::Full, &[]);
+        assert_eq!(report.end, End::Done);
+        assert_eq!(typed(&fake), ["hi"]);
+        assert_eq!(fake.read_count(), 2);
+
+        // In the password field nothing is typed: not text, not a key that types or pastes,
+        // not after steps that read nothing, and not at the point of the field.
+        let fake = Fake::settings();
+        {
+            let mut root = fake.root.lock().expect("root");
+            root.children[1].states.focused = false;
+            root.children[2].states.focused = true;
+        }
+        let tab = step(Op::Key, None, Some("tab"));
+        for secret in [
+            step(Op::Type, None, Some("hunter2")),
+            step(Op::Key, None, Some("ctrl+v")),
+            step(Op::Key, None, Some("a")),
+            at(Op::Type, 50, 100, Some("hunter2")),
+        ] {
+            let before = fake.acted().len();
+            let report = go(&fake, &[tab.clone(), secret.clone()], Level::Full, &[]);
+            assert_eq!(report.end, End::Failed(1), "{secret:?}");
+            assert!(
+                report.steps[1].result.contains("password field"),
+                "{:?}",
+                report.steps
+            );
+            // Only the Tab before it ran.
+            assert_eq!(fake.acted().len(), before + 1, "{secret:?}");
+            assert!(!format!("{:?}", report.steps).contains("hunter2"));
+        }
+    }
+
+    #[test]
+    fn the_window_is_asked_about_anew_before_every_step() {
+        let hover = at(Op::Hover, 300, 250, None);
+        let steps = [hover.clone(), hover.clone(), hover];
+        let refuse_a_bank = |asked: &AtomicUsize, now: &WindowInfo| {
+            asked.fetch_add(1, Ordering::SeqCst);
+            if now.title.contains("Bank") {
+                Err("This window can only be looked at.".to_owned())
+            } else {
+                Ok(())
+            }
+        };
+        // Nothing changes: asked once for each step, although no step read the controls.
+        let fake = Fake::settings();
+        let asked = AtomicUsize::new(0);
+        let report = go_with(
+            &fake,
+            &steps,
+            &|now| refuse_a_bank(&asked, now),
+            &|| false,
+            &|_| {},
+        );
+        assert_eq!(report.end, End::Done);
+        assert_eq!(asked.load(Ordering::SeqCst), 3);
+
+        // The window turns into one that is only looked at while the first step runs: the
+        // second is not run, and it is the window as it is now that was judged.
+        let fake = Fake::settings();
+        let asked = AtomicUsize::new(0);
+        let report = go_with(
+            &fake,
+            &steps,
+            &|now| refuse_a_bank(&asked, now),
+            &|| false,
+            &|_| {
+                let mut bank = fake.info.clone();
+                bank.title = "My Bank - Sign in".to_owned();
+                *fake.became.lock().expect("became") = Some(bank);
+            },
+        );
+        assert_eq!(report.end, End::Failed(1));
+        assert_eq!(report.steps[1].result, "This window can only be looked at.");
+        assert_eq!(fake.acted().len(), 1);
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+
+        // A window that another program took over is refused without its controls being read.
+        let fake = Fake::settings();
+        let mut other = fake.info.clone();
+        other.pid = 43;
+        *fake.became.lock().expect("became") = Some(other);
+        let report = go(&fake, &steps, Level::Full, &[]);
+        assert_eq!(report.end, End::Failed(0));
+        assert!(report.steps[0].result.contains("another program"));
+        assert!(fake.acted().is_empty());
+    }
+
+    #[test]
+    fn stop_ends_a_run_of_steps_that_read_nothing() {
+        let hover = at(Op::Hover, 300, 250, None);
+        let steps = [hover.clone(), hover.clone(), hover];
+        // Esc while the second step is about to run.
+        let fake = Fake::settings();
+        let calls = AtomicUsize::new(0);
+        let report = go_with(&fake, &steps, &|_| Ok(()), &|| false, &|_| {
+            if calls.fetch_add(1, Ordering::SeqCst) == 1 {
+                fake.input.lock().expect("input").stop += 1;
+            }
+        });
+        assert_eq!(report.end, End::Stopped);
+        assert_eq!(fake.acted().len(), 1);
+        assert_eq!(
+            fake.watches.lock().expect("watches").last(),
+            Some(&InputWatch::Off)
+        );
+        // Stop in the app between the first step and the second.
+        let fake = Fake::settings();
+        let report = go_with(
+            &fake,
+            &steps,
+            &|_| Ok(()),
+            &|| !fake.acted().is_empty(),
+            &|_| {},
+        );
+        assert_eq!(report.end, End::Stopped);
+        assert_eq!(fake.acted().len(), 1);
+        // Where input cannot be held back, the person's own touch pauses such a run too.
+        let mut fake = Fake::settings();
+        fake.can_hold = false;
+        let report = go_with(&fake, &steps, &|_| Ok(()), &|| false, &|_| {
+            fake.input.lock().expect("input").user += 1;
+        });
+        assert_eq!(report.end, End::Paused);
+        assert!(fake.acted().is_empty());
+    }
+
+    #[test]
+    fn a_step_that_reads_nothing_and_closes_the_window_is_done() {
+        // Closing the window reads no controls; that it closed is still told.
+        let fake = Fake::settings();
+        let close = at(Op::CloseWindow, 300, 250, None);
+        let hover = at(Op::Hover, 300, 250, None);
+        let report = go(&fake, &[hover.clone(), close, hover], Level::Full, &[]);
+        assert_eq!(report.end, End::Failed(2));
+        assert_eq!(report.steps[1].result, "done, and the window closed");
+        assert!(report.steps[2].result.contains("window is gone"));
+        assert_eq!(fake.acted().len(), 2);
+        assert_eq!(fake.read_count(), 0, "a closed window is not read");
+        assert!(report.tree.is_none());
+    }
+
+    #[test]
+    fn the_report_says_where_the_time_went() {
+        let fake = Fake::settings();
+        let tick = step(Op::Invoke, by_name(Role::CheckBox, "Use a proxy"), None);
+        let ctx = Ctx {
+            level: Level::Full,
+            approved: &[],
+            may_act: &|_| Ok(()),
+            lock: true,
+            stop_area: &|| None,
+            // The pointer is drawn on its way: that is waiting.
+            glide: Duration::from_millis(30),
+            stopped: &|| false,
+            on_step: &|_| {},
+        };
+        let steps = [tick, at(Op::Hover, 300, 250, None)];
+        let report = run(&fake, &fake.info, &steps, &mut IdBook::new(), &ctx);
+        assert_eq!(report.end, End::Done);
+        let timing = report.timing;
+        assert_eq!(timing.tree_reads as usize, fake.read_count());
+        assert!(timing.wait_ms >= 60, "{timing:?}");
+        assert!(
+            timing.total_ms >= timing.tree_read_ms + timing.wait_ms + timing.act_ms,
+            "{timing:?}"
+        );
+        // Numbers only, and nothing of it in what a routine keeps.
+        let said = serde_json::to_value(timing).expect("json");
+        assert!(
+            said.as_object()
+                .expect("object")
+                .values()
+                .all(|v| v.is_u64())
+        );
+        assert_eq!(report.recorded, steps);
     }
 }

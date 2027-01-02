@@ -402,6 +402,18 @@ impl DesktopBackend for MacBackend {
         })
     }
 
+    fn window(&self, window: WindowRef) -> Result<WindowInfo, Error> {
+        self.call(move |worker| {
+            let info = worker.look_up(window)?.info;
+            if info.title.is_empty() {
+                // Without the Screen Recording permission the window list has no titles, and
+                // the title says what the window shows: it is read with the controls, as before.
+                return worker.snapshot(window).map(|tree| tree.window);
+            }
+            Ok(info)
+        })
+    }
+
     fn snapshot(&self, window: WindowRef) -> Result<DesktopTree, Error> {
         self.call(move |worker| worker.snapshot(window))
     }

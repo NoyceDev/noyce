@@ -59,6 +59,13 @@ pub(super) fn allows(arm: Arm, action: &str, steps: &Value) -> Result<(), String
     .to_owned())
 }
 
+/// Whether a call may have the window's picture with its result: only in an arm that lets the
+/// agent take a screenshot, so that `picture` is no way around an arm without pictures.
+pub(super) fn allows_picture(arm: Arm) -> Result<(), String> {
+    allows(arm, "screenshot", &Value::Null)
+        .map_err(|_| "Pictures are not available here: leave picture out.".to_owned())
+}
+
 /// An answer without the controls that changed: in the screenshot arm the agent sees pictures only.
 pub(super) fn without_tree(mut reply: Value) -> Value {
     if let Some(changes) = reply.pointer_mut("/desktop_content/changes") {
