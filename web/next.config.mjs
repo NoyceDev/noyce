@@ -1,5 +1,6 @@
-import { PHASE_DEVELOPMENT_SERVER } from 'next/constants.js';
+import { PHASE_DEVELOPMENT_SERVER, PHASE_PRODUCTION_BUILD } from 'next/constants.js';
 import { securityHeaders } from './security-headers.mjs';
+import { assertUpdateManifest, downloadRedirects } from './static-downloads.mjs';
 
 /** @type {(phase: string) => import('next').NextConfig} */
 const nextConfig = (phase) => ({
@@ -25,6 +26,8 @@ const nextConfig = (phase) => ({
       { source: "/remote", destination: "/console", permanent: true },
       { source: "/remote/:path*", destination: "/console", permanent: true },
       { source: "/settings", destination: "/console#settings", permanent: true },
+      // Installers and archives are on the GitHub release; no request runs code to be sent there.
+      ...downloadRedirects(),
     ];
   },
   // Every fixed response header (security-headers.mjs). The site has no middleware: it would run on
@@ -37,10 +40,6 @@ const nextConfig = (phase) => ({
       {
         source: "/win",
         destination: "/downloads/install.ps1",
-      },
-      {
-        source: "/download",
-        destination: "/downloads/Noyce-Setup.exe",
       },
       {
         source: "/sh",
@@ -59,4 +58,8 @@ const nextConfig = (phase) => ({
   },
 });
 
-export default nextConfig;
+export default (phase) => {
+  // Every installed Noyce asks the production site for updates: it is never built without the signed manifest.
+  if (phase === PHASE_PRODUCTION_BUILD && process.env.VERCEL_ENV === 'production') assertUpdateManifest();
+  return nextConfig(phase);
+};

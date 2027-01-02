@@ -43,5 +43,13 @@ for(const route of ['downloads','docs']) {
  const stale=[...html.matchAll(/v1\.\d+\.\d+/g)].map(m=>m[0]).filter(v=>v!==`v${version}`);
  assert.deepEqual(stale,[],'no obsolete product version in rendered routes');
 }
+// The built site sends download links to the release from its routing table, and builds no function under /downloads:
+// one would run for every download link and, since every install reads /downloads/latest.json, for every update check.
+const built=async name=>JSON.parse(await read(`web/.next/${name}`));
+assert.deepEqual(Object.keys(await built('server/app-paths-manifest.json')).filter(page=>/^\/downloads?\//.test(page)),['/downloads/page'],'only the downloads page is built under /downloads');
+assert.ok(Object.hasOwn((await built('prerender-manifest.json')).routes,'/downloads'),'the downloads page is static');
+const {redirects,dynamicRoutes}=await built('routes-manifest.json');
+assert.deepEqual(dynamicRoutes.filter(route=>/^\/downloads?\//.test(route.page)),[],'no dynamic route under /downloads');
+for(const source of ['/download','/downloads/Noyce-Setup.exe']) assert.equal(redirects.find(rule=>rule.source===source)?.destination,`https://github.com/NoyceDev/noyce/releases/download/v${version}/Noyce-Setup.exe`,`${source}: redirect to the release`);
 if(process.argv.includes('--artifacts')) for(const name of [`Noyce-v${version}-windows-x64.zip`,`noyce-v${version}-linux-x86_64.tar.gz`,`noyce-v${version}-linux-aarch64.tar.gz`,`SHA256SUMS-v${version}.txt`]) await access(new URL('web/public/downloads/'+name,root));
 console.log(`PASS: v${version} version consistency${process.argv.includes("--artifacts") ? " and release artifact availability" : " (release artifact availability not checked)"}`);

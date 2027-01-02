@@ -23,9 +23,9 @@
 use super::account::{follow, new_id};
 use super::house::{House, house};
 use crate::connections::{
-    BrokerError, ConnError, Connection, Endpoints, Provider, Tokens, broker_post, connection,
-    delete_tokens, load_tokens, needs_sign_in, refresh_lock, save_tokens, set_connection, sync_gh,
-    tokens_from,
+    BrokerError, ConnError, Connection, Endpoints, Provider, Tokens, connection, delete_tokens,
+    load_tokens, needs_sign_in, refresh_lock, renew_post, renewal_waits, save_tokens,
+    set_connection, sync_gh, tokens_from,
 };
 use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
@@ -586,10 +586,13 @@ async fn round(
         let here = connection(&*db.lock().await, profile, provider)
             .filter(|here| here.shared && version(here) >= version(&it.record));
         let done = match (here, load_tokens(profile, provider)) {
+            // A renewal that failed is asked for again after its wait, not at every look.
+            (Some(_), Ok(Some(tokens))) if held_back(profile, provider, &tokens) => continue,
             // With the tokens here, which may be newer.
             (Some(record), Ok(Some(tokens))) => {
                 renew_here(db, account, profile, provider, endpoints, record, tokens).await
             }
+            _ if held_back(profile, provider, &it.tokens) => continue,
             // This computer has one of its own, and looks after the shared one all the same.
             _ => renew(db, account, profile, provider, endpoints, *it, false).await,
         };
@@ -598,6 +601,12 @@ async fn round(
         }
     }
     waits
+}
+
+/// Whether the renewal with these tokens failed a short while ago and is not asked for again yet.
+fn held_back(profile: &str, provider: Provider, tokens: &Tokens) -> bool {
+    let refresh = tokens.refresh.as_deref();
+    refresh.is_some_and(|refresh| renewal_waits(profile, provider, refresh).is_some())
 }
 
 /// Whether a sign-in or sign-out of this computer is not in the account yet.
@@ -687,6 +696,11 @@ async fn renew(
         let why = format!("The {name} sign-in expired.");
         return Err(broken(db, account, profile, provider, it, here, why).await);
     };
+    // A use of the sign-in comes here as well as the look every minute: neither asks the service
+    // again before the wait after a failed renewal is over, and the mark is left as it is.
+    if let Some(waits) = renewal_waits(profile, provider, &refresh) {
+        return Err(ConnError::Unavailable(waits.message(provider)));
+    }
     // From here on the token may be used up, and every computer can see that. One that no longer
     // has Jake is refused, and has used up nothing.
     it.renewing = Some(Renewing { at: now, by: me });
@@ -698,8 +712,7 @@ async fn renew(
             )));
         }
     }
-    let body = json!({"refresh_token": refresh});
-    match broker_post(endpoints, provider, "refresh", &body).await {
+    match renew_post(endpoints, profile, provider, &refresh).await {
         Ok(reply) => {
             let now = Utc::now();
             it.tokens = tokens_from(&reply, now.timestamp(), Some(&it.tokens))?;

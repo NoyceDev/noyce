@@ -52,7 +52,8 @@ setTimeout(() => {
 }
 
 const port = 9333;
-const child = spawn(path.join(app, 'Contents', 'MacOS', 'noyce-desktop'), [`--remote-debugging-port=${port}`], { stdio: 'ignore', detached: true });
+// No update check and no price list download: this run asks the website for nothing.
+const child = spawn(path.join(app, 'Contents', 'MacOS', 'noyce-desktop'), [`--remote-debugging-port=${port}`], { stdio: 'ignore', detached: true, env: { ...process.env, NOYCE_AUTO_UPDATE: '0' } });
 let browser;
 try {
   for (let i = 0; i < 60 && !browser; i++) {

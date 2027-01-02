@@ -20,6 +20,7 @@
 - In a diff pane of middling width, Close no longer drops to a second row of the header: the file name shortens instead. In the header of any pane whose buttons wrap, such as a file's in a narrow pane or on a phone, Close stays at the end of the first row.
 - In a narrow terminal or Workers pane, the buttons of the header no longer push its name away and then Close past the pane's edge: End shell, Pause all, Resume all and New plan wrap under the name, and Close stays at the end of the first row.
 - A signed-in computer with Remote on sent the times its limits are expected to reset to noyce.dev every 5 seconds, also when nothing had changed. It now sends them when they change, and again every 6 hours.
+- A GitHub, GitLab, Linear, Jira or Bitbucket sign-in whose renewal the sign-in service refused was asked for again every minute, for as long as it was refused. Noyce now waits longer after each refusal, from a minute up to an hour, and says so when the sign-in is used meanwhile.
 
 ## 2.7.1 - 2027-01-01
 

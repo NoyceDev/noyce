@@ -432,6 +432,149 @@ async fn the_background_renewal_renews_tokens_that_expire_soon() {
     );
 }
 
+#[tokio::test]
+async fn a_renewal_the_service_keeps_refusing_is_not_asked_for_at_every_look() {
+    let id = profile("refresh-refused");
+    let db = db_with_profile(&id).await;
+    let fake = fake("down").await;
+    sign_in(&db, Provider::Github, &fake).await;
+    // Record and token both say five minutes left.
+    expiring(&db, &id, 300).await;
+    {
+        let guard = db.lock().await;
+        update_record(&guard, &id, Provider::Github, |r| {
+            r.expires_at = Some(chrono::Utc::now().timestamp() + 300);
+        })
+        .expect("record");
+    }
+    // The background renewal looks every minute, and the sign-in is used meanwhile.
+    for _ in 0..5 {
+        refresh_due(&db, &fake.endpoints, 600).await;
+        let bearer = access_token_with(&db, &id, Provider::Github, &fake.endpoints)
+            .await
+            .expect("still valid")
+            .expect("connected");
+        assert_eq!(bearer.token, "access-1");
+    }
+    assert_eq!(fake.refreshes.load(Ordering::SeqCst), 1);
+    // Once it has run out every use is told why, and still nobody asks the service.
+    expiring(&db, &id, -10).await;
+    for _ in 0..3 {
+        let error = access_token_with(&db, &id, Provider::Github, &fake.endpoints)
+            .await
+            .expect_err("expired");
+        assert!(
+            matches!(&error, ConnError::Unavailable(m) if m.contains("waits 1 minute before it asks again")),
+            "{error}"
+        );
+    }
+    refresh_due(&db, &fake.endpoints, 600).await;
+    assert_eq!(fake.refreshes.load(Ordering::SeqCst), 1);
+    let record = connection(&*db.lock().await, &id, Provider::Github).expect("record");
+    assert_eq!(record.status, "error");
+    // Settings shows what the service said, not a wait that is soon out of date.
+    assert_eq!(
+        record.last_error.as_deref(),
+        Some("GitHub sign-in failed (upstream_error, HTTP 500). Try again.")
+    );
+}
+
+#[test]
+fn a_refused_renewal_waits_longer_each_time_until_it_works() {
+    const MINUTE: Duration = Duration::from_secs(60);
+    let refused = || {
+        Err(BrokerError::Rejected {
+            code: "upstream_rate_limited".to_owned(),
+            message: "GitHub is limiting sign-ins right now.".to_owned(),
+        })
+    };
+    let key = renewal_key("p", Provider::Github, "refresh-1");
+    let mut failed = FailedRenewals::default();
+    let start = Instant::now();
+    let mut at = start;
+    let mut waits = Vec::new();
+    for _ in 0..9 {
+        assert!(failed.waits(key, at).is_none(), "due after the wait");
+        failed.ended(key, Provider::Github, &refused(), at);
+        let wait = failed.waits(key, at).expect("waits").left;
+        assert!(
+            failed
+                .waits(key, at + wait - Duration::from_secs(1))
+                .is_some()
+        );
+        waits.push(wait.as_secs() / 60);
+        at += wait;
+    }
+    assert_eq!(waits, [1, 2, 4, 8, 16, 32, 60, 60, 60]);
+    let told = failed.waits(key, at - 4 * MINUTE).expect("waits");
+    assert_eq!(
+        told.message(Provider::Github),
+        "Renewing the GitHub sign-in failed, so Noyce waits 4 minutes before it asks again. The answer was: GitHub is limiting sign-ins right now."
+    );
+    // Another sign-in, and this one signed in again, are asked for at once.
+    for other in [
+        renewal_key("p", Provider::Gitlab, "refresh-1"),
+        renewal_key("q", Provider::Github, "refresh-1"),
+        renewal_key("p", Provider::Github, "refresh-2"),
+    ] {
+        assert!(failed.waits(other, start).is_none());
+    }
+    // A renewal that works starts over, and so does a sign-in the provider no longer accepts.
+    failed.ended(key, Provider::Github, &Ok(json!({})), at);
+    assert!(failed.waits(key, at).is_none());
+    failed.ended(key, Provider::Github, &refused(), at);
+    assert_eq!(failed.waits(key, at).expect("waits").left, MINUTE);
+    let gone = Err(BrokerError::Rejected {
+        code: "invalid_grant".to_owned(),
+        message: String::new(),
+    });
+    failed.ended(key, Provider::Github, &gone, at);
+    assert!(failed.waits(key, at).is_none());
+
+    // The look every minute on a day the service refuses: a few requests, not 1,440.
+    let mut day = FailedRenewals::default();
+    let mut posts = 0;
+    for minute in 0..24 * 60 {
+        let now = start + minute * MINUTE;
+        if day.waits(key, now).is_none() {
+            day.ended(key, Provider::Github, &refused(), now);
+            posts += 1;
+        }
+    }
+    assert_eq!(posts, 29);
+}
+
+#[test]
+fn a_renewal_that_did_not_reach_the_service_waits_a_minute_and_no_longer() {
+    const MINUTE: Duration = Duration::from_secs(60);
+    let offline = || Err(BrokerError::Unreachable("no route".to_owned()));
+    let key = renewal_key("p", Provider::Github, "refresh-1");
+    let mut failed = FailedRenewals::default();
+    let mut at = Instant::now();
+    // A laptop that was offline for hours is asked for again a minute after it is back.
+    for _ in 0..200 {
+        assert!(failed.waits(key, at).is_none());
+        failed.ended(key, Provider::Github, &offline(), at);
+        assert_eq!(failed.waits(key, at).expect("waits").left, MINUTE);
+        at += MINUTE;
+    }
+    // It does not shorten the wait the service itself asked for by refusing.
+    let refused = Err(BrokerError::Rejected {
+        code: "upstream_error".to_owned(),
+        message: String::new(),
+    });
+    let limited = renewal_key("p", Provider::Github, "refresh-2");
+    for _ in 0..3 {
+        failed.ended(limited, Provider::Github, &refused, at);
+    }
+    failed.ended(limited, Provider::Github, &offline(), at);
+    assert_eq!(failed.waits(limited, at).expect("waits").left, 4 * MINUTE);
+    // What was not asked for again in hours was replaced, and is forgotten.
+    let other = renewal_key("p", Provider::Gitlab, "refresh-9");
+    failed.ended(other, Provider::Gitlab, &offline(), at + 3 * 60 * MINUTE);
+    assert_eq!(failed.0.len(), 1);
+}
+
 #[test]
 fn oauth_credentials_are_told_apart_from_pasted_tokens() {
     assert_eq!(split_oauth("oauth:abc"), Some("abc"));

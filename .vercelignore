@@ -20,7 +20,7 @@ fixtures/
 **/.next/
 **/.env*
 
-# Installers and archives are served from this repository's GitHub release; web/app/downloads/[asset] redirects there.
+# Installers and archives are served from this repository's GitHub release; the redirects in web/static-downloads.mjs go there.
 # The release script copies every platform's files here, and Vercel refuses any file over 100 MB.
 web/public/downloads/*.exe
 web/public/downloads/*.zip

@@ -142,6 +142,8 @@ export async function up() {
     NOYCE_SUPABASE_URL: sb.url,
     NOYCE_SUPABASE_KEY: sb.anonKey,
     NOYCE_REMOTE_RELAY_URL: state.relayUrl,
+    // Notifications for phones go to the site started above, not to the real one.
+    NOYCE_PUSH_URL: `http://${LOCAL_HOST}:${ports.console}`,
     NOYCE_TEST_ALLOW_LOOPBACK_HTTP: '1',
     HARNESS_FAKE_LOG: path.join(outDir, 'fake-agent.log'),
   };

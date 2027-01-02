@@ -116,6 +116,8 @@ enum Mood {
     Lost,
     /// Answers when the test says so.
     Waits,
+    /// Refuses, and has not renewed.
+    Down,
 }
 
 #[derive(Clone)]
@@ -183,6 +185,10 @@ impl Service {
                     if mood == Mood::Waits {
                         it.stuck.notify_one();
                         it.goes_on.notified().await;
+                    }
+                    if mood == Mood::Down {
+                        let no = json!({"error": "upstream_error"});
+                        return (StatusCode::SERVICE_UNAVAILABLE, Json(no));
                     }
                     let old = body["refresh_token"].as_str().unwrap().to_owned();
                     if !it.good.lock().unwrap().remove(&old) {
@@ -517,6 +523,26 @@ async fn cut_off_before_the_service_heard_of_it_only_that_computer_tries_again()
     assert!(in_account(&account)["renewing"].is_null());
     vm.look(0).await;
     assert_eq!(laptop.token().await.unwrap(), vm.token().await.unwrap());
+}
+
+/// Its own mark makes the renewal due at every look, and the service may have renewed all the
+/// same, so the mark stays: the wait is what keeps the look every minute from asking each time.
+#[tokio::test]
+async fn a_renewal_the_service_refuses_is_not_asked_for_again_at_every_look() {
+    let (service, account, laptop, _vm) = two("refused").await;
+    service.is(Mood::Down);
+    laptop.look(SOON).await;
+    assert_eq!(service.asked(), 1);
+    assert_eq!(in_account(&account)["renewing"]["by"], laptop.name.as_str());
+    let writes = laptop.side.writes.load(Ordering::SeqCst);
+    for _ in 0..5 {
+        laptop.look(SOON).await;
+        assert!(laptop.token().await.is_ok(), "the old one still holds");
+    }
+    assert_eq!(service.asked(), 1, "asked again within the wait");
+    assert_eq!(laptop.side.writes.load(Ordering::SeqCst), writes);
+    assert_eq!(laptop.record().await.unwrap().status, "ok");
+    assert_eq!(in_account(&account)["renewing"]["by"], laptop.name.as_str());
 }
 
 #[tokio::test]

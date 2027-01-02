@@ -120,7 +120,6 @@ fn an_idle_daemon_on_a_heavy_database_stays_idle() {
     let daemon = Stop(
         common::noyce(home.path())
             .args(["daemon", "--headless", "--port", &port.to_string()])
-            .env("NOYCE_AUTO_UPDATE", "0")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
