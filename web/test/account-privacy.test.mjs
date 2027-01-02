@@ -106,6 +106,8 @@ function loadRoute({account,rpcError=null,env={},tableErrors={}}){
     '@supabase/supabase-js':{createClient:(url,key)=>{log.push(['admin',key]);return admin;}},
     '../../../../lib/push-account':{pushAccount:async()=>account&&{client,user:account}},
     '../../../../lib/supabase':{supabaseUrl:'https://project.example'},
+    // The check itself is tested in api-routes.test.mjs; these calls carry no Origin.
+    '../../../../lib/same-origin':{crossOrigin:()=>null},
   };
   const context={exports:{},require:(name)=>modules[name],process:{env},Response,JSON};
   vm.runInNewContext(compile('../app/api/account/delete/route.ts'),context);

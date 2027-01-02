@@ -1,6 +1,7 @@
 import {createClient} from '@supabase/supabase-js';
 import {pushAccount} from '../../../../lib/push-account';
 import {supabaseUrl} from '../../../../lib/supabase';
+import {crossOrigin} from '../../../../lib/same-origin';
 
 // Deletes the signed-in account (Settings > Account on the website and phone). The database function
 // delete_my_account() does it with the caller's own token. SUPABASE_SERVICE_ROLE_KEY, server-only, is
@@ -13,6 +14,7 @@ const TABLES=['noyce_lost','noyce_jake_inbox','noyce_jake_items','noyce_jake_key
 const MISSING=new Set(['42P01','PGRST205']);
 
 export async function POST(request:Request){
+  const refused=crossOrigin(request);if(refused)return refused;
   const account=await pushAccount(request);
   if(!account)return Response.json({error:'Your sign-in has ended. Sign in again, then delete your account.'},{status:401});
   let typed:unknown;try{typed=(await request.json())?.email;}catch{typed=undefined;}

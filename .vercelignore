@@ -42,4 +42,4 @@ web/web-test-results/
 test-results/
 
 # Local launch-video exports are not website deployment inputs.
-brag-output-*/
+brag-output*/
