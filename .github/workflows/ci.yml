@@ -415,14 +415,17 @@ jobs:
           node -e "require('electron')"
           sudo chown root:root node_modules/electron/dist/chrome-sandbox
           sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
-      # Three test files start Electron at once. Just unpacked, its program is still held by the runner's
-      # scanner, and starting it then fails with EBUSY: start it once first, until it answers.
-      - name: Start Electron once
-        if: runner.os == 'Windows'
+      # Electron's package fetches its program when it is first loaded. Three test files do that at
+      # once, and one then starts a program another is still writing (EBUSY): load it once first, and
+      # start it until it answers, since a scanner may hold a new program for a moment.
+      - name: Get Electron and start it once
+        if: runner.os != 'Linux'
         shell: bash
         run: |
+          node -e "require('electron')"
+          program=$(node -p "require('electron')")
           for try in 1 2 3 4 5 6 7 8; do
-            ./node_modules/electron/dist/electron.exe --version && exit 0
+            "$program" --version && exit 0
             sleep 5
           done
           exit 1
