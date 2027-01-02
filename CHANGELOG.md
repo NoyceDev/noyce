@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.8.0 - 2027-01-02
 
 ### New
 
@@ -30,6 +30,8 @@
 - A GitHub, GitLab, Linear, Jira or Bitbucket sign-in whose renewal the sign-in service refused was asked for again every minute, for as long as it was refused. Noyce now waits longer after each refusal, from a minute up to an hour, and says so when the sign-in is used meanwhile.
 - `noyce evals desktop`: the first run starts in seconds instead of waiting up to five minutes for the agents' whole history to be read. What an agent asks in the middle of a run (to run a command, say) is refused, so the run goes on; a question only its own terminal shows ends the run at once, and the report says why. Model calls and tokens are read once the agent's log has been read to its end.
 - On a phone or in a browser over Remote, a chat's subagents are no longer listed as chats of their own on the home screen and in the list of chats. As on the computer, they are inside their chat. It happened to the subagents of every chat started in Noyce, and to those of a chat turned off for the phone when all chats are shown. When only picked chats are shown, a chat started in Noyce now has its subagents on the phone too.
+- On a Mac, `NOYCE_AUTO_UPDATE=0` still counts after an update has restarted Noyce. Before, the checks it turns off came back until you opened Noyce yourself.
+- On Linux, an app that has just opened and is slow to answer is asked a second time, so an agent is no longer told that its window does not respond.
 
 ## 2.7.1 - 2027-01-01
 
