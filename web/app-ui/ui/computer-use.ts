@@ -17,6 +17,8 @@ export type DesktopAccess = {
   routines: DesktopRoutine[];
   /** False: this computer has no screen Noyce can use. */
   available: boolean;
+  /** Why it has none, when the computer says. */
+  unavailable_reason?: string | null;
 };
 
 export type DesktopStatus = { active: boolean; locked: boolean; chat: string; agent: string; app: string; step: string };
@@ -27,9 +29,20 @@ const LEVELS = { view: 'Look', click: 'Look and click', full: 'Look, click and t
 export function grantText(grant: DesktopGrant): string {
   const { kind, expires_at: until } = grant.scope;
   const long = kind === 'always' ? 'Always'
-    : kind === 'minutes' && until ? `Until ${new Date(until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })}`
+    : kind === 'minutes' && until ? `Until ${new Date(until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
       : kind === 'once' ? 'Once' : 'For a short time';
   return `${LEVELS[grant.level] ?? grant.level} · ${grant.grantee === 'jake' ? 'Jake' : 'Agents'} · ${long}`;
+}
+
+const APP_NAMES: Record<string, string> = { windows: 'outlook.exe', macos: 'com.apple.mail', linux: 'thunderbird' };
+
+/** An example of how this computer names a program; all three when its system is not known. */
+export function appNameHint(platform?: string): string {
+  return APP_NAMES[platform ?? ''] ?? 'outlook.exe, com.apple.mail or thunderbird';
+}
+
+export function unavailableText(why: string | null | undefined): string {
+  return why ? `Not available here: ${why}` : 'Not available on this computer.';
 }
 
 /** Permissions by app: Remove takes all of an app's permissions, so an app has one row. */

@@ -38,7 +38,7 @@ test('turning it on stays after a reload', async ({ page }) => {
   const one = page.getByRole('switch', { name: SWITCH });
   // A computer with no screen Noyce can use (a server) says so and keeps the switch off.
   await expect(page.getByText('No routines yet.')).toBeVisible();
-  if (await page.getByText('This computer has no screen Noyce can use.').isVisible()) {
+  if (await page.getByText(/^Not available (here:|on this computer)/).isVisible()) {
     await expect(one).toBeDisabled();
     return;
   }
@@ -70,6 +70,10 @@ test('an app can be marked look-only and unmarked', async ({ page }) => {
   await expect(remove).toBeVisible();
   await expect(page.getByRole('textbox', { name: 'Program name' })).toHaveValue('');
   await reopen(page);
+  // Taking an app off the list loosens protection, so it asks first.
   await remove.click();
+  const ask = page.getByRole('alertdialog', { name: 'Allow actions in outlook.exe?' });
+  await ask.getByRole('button', { name: 'Remove', exact: true }).click();
   await expect(remove).toBeHidden();
+  await expect(page.getByRole('heading', { name: 'Apps to look at only' })).toBeFocused();
 });

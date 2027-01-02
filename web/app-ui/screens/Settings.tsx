@@ -6,7 +6,7 @@ import { AgentToolsRow, type AgentToolProvider } from './AgentToolsRow';
 import { onRovingKey } from '../ui/roving';
 import { useFocusTrap } from '../ui/focus-trap';
 import { Select, SelectOption } from '../ui/Select';
-import { Fragment, type ReactNode, createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { Fragment, type ReactNode, type Ref, createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { DesktopApi, RemoteToggleState, Source } from '../data/source';
 import { PHONE_CHATS, phoneChatsText, REMOTE_ON_LOCK, REMOTE_SWITCH } from '../ui/remote-toggle';
 import { ProjectTrustList } from '../ui/ProjectTrust';
@@ -174,11 +174,12 @@ function hibernationOptions(minutes: number): [string, string][] {
   return ([...HIBERNATE_STEPS, [String(minutes), label]] as [string, string][]).sort((a, b) => Number(a[0]) - Number(b[0]));
 }
 
-export function Group({ title, children }: { title?: string; children: ReactNode }) {
+export function Group({ title, headingRef, note, children }: { title?: string; /** Set when focus can be sent to the heading. */ headingRef?: Ref<HTMLHeadingElement>; /** Words under the card. */ note?: ReactNode; children: ReactNode }) {
   return (
     <section className="set-group">
-      {title && <h2>{title}</h2>}
+      {title && <h2 ref={headingRef} tabIndex={headingRef ? -1 : undefined}>{title}</h2>}
       <div className="set-card">{children}</div>
+      {note && <p className="set-desc">{note}</p>}
     </section>
   );
 }

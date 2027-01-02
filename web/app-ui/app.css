@@ -989,6 +989,7 @@ a.btn { text-decoration: none; cursor: pointer; }
 .set-card { border: 1px solid var(--hairline); border-radius: var(--r-md); }
 .set-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3) var(--s4); padding: 14px 18px; border-bottom: 1px solid var(--hairline); }
 .set-card-note { margin: 0; padding: 10px 18px 14px; }
+.set-group > .set-desc { margin: var(--s2) 0 0; }
 .set-row:last-child { border-bottom: 0; }
 .set-row > .grow { flex: 1 1 260px; }
 .set-desc { color: var(--muted); font-size: calc(13.5px * var(--text-scale, 1)); margin-top: 2px; overflow-wrap: anywhere; }
@@ -1991,7 +1992,8 @@ button.tool-line:hover { color: var(--text-2); }
 .desktop-strip-who { font-weight: 600; }
 .desktop-strip-step { flex: 1 1 120px; min-width: 0; color: var(--muted); }
 .desktop-strip .btn { margin-inline-start: auto; }
-@media (max-width: 760px) { .desktop-strip .btn { min-height: 44px; } }
+@media (max-width: 760px) { .desktop-strip-step { flex-basis: 100%; white-space: normal; } }
+@media (max-width: 760px), (pointer: coarse) { .desktop-strip .btn { min-height: 44px; } }
 .desktop-add { display: flex; gap: var(--s2); width: 340px; max-width: 100%; min-width: 0; }
 .desktop-add input { flex: 1; min-width: 0; }
 .approval-bar { display: flex; flex-direction: column; gap: var(--s2); margin: 0 var(--s3) var(--s2); }
@@ -4261,7 +4263,7 @@ html[data-resizing='true'] body { user-select: none; }
 /* Question cards: an agent's questions answered above the composer. */
 .question-card { flex-direction: column; align-items: stretch; }
 .question-card .question { border: 0; margin: 0; padding: 0; display: grid; gap: 6px; min-width: 0; }
-.question-card legend { padding: 0; margin-bottom: 4px; }
+.question-card legend { padding: 0; margin-bottom: 4px; white-space: pre-line; overflow-wrap: anywhere; }
 .question-option { display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; border-radius: var(--r-md); cursor: pointer; }
 .question-option:hover { background: var(--hover); }
 .question-option input { margin-top: 3px; }

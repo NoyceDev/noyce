@@ -67,8 +67,8 @@ export function QuestionCard({ approval, busy, onAnswer, onSkip }: {
         );
       })}
       <div className="question-actions">
-        <button type="submit" className="btn primary" disabled={!answers || busy}>{busy ? 'Sending...' : 'Send answer'}</button>
-        <button type="button" className="btn" disabled={busy} onClick={onSkip}>Skip</button>
+        <button type="submit" className="btn primary" disabled={!answers || busy}>{busy ? 'Sending...' : approval.desktop ? 'Confirm' : 'Send answer'}</button>
+        <button type="button" className="btn" disabled={busy} onClick={onSkip}>{approval.desktop ? "Don't allow" : 'Skip'}</button>
       </div>
     </form>
   );

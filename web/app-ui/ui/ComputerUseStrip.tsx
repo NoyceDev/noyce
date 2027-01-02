@@ -9,6 +9,9 @@ import { agentName, reason } from './format';
 export function ComputerUseStrip({ source }: { source: Source }) {
   const [status, setStatus] = useState<DesktopStatus | null>(null);
   const [error, setError] = useState('');
+  const [stopping, setStopping] = useState(false);
+  // What a screen reader is told; its region stays on the page so the change is heard.
+  const [said, setSaid] = useState('');
   // Only the newest answer may land: a read from before Stop must not bring the line back.
   const latest = useRef(0);
   const ask = useCallback(async (type: 'desktop_status' | 'desktop_stop') => {
@@ -18,21 +21,34 @@ export function ComputerUseStrip({ source }: { source: Source }) {
   }, [source]);
   // A computer without computer use (an older Noyce, the demo) answers an error: no line.
   const load = useCallback(() => { ask('desktop_status').catch(() => undefined); }, [ask]);
-  useEffect(() => { setStatus(null); load(); }, [load]);
+  useEffect(() => { setStatus(null); setSaid(''); load(); }, [load]);
   useDataChanged(source, ['desktop'], load);
 
-  if (!status?.active) return null;
+  const active = status?.active === true;
+  const who = status?.agent ? agentName(status.agent) : 'An agent';
+  const using = `${who} is using ${status?.app || 'an app'}`;
+  useEffect(() => { setSaid((before) => (active ? using : before && 'Computer use ended')); }, [active, using]);
+  useEffect(() => { if (!active) setError(''); }, [active]);
+
   const stop = () => {
     setError('');
-    ask('desktop_stop').catch((e: unknown) => setError(`Could not stop: ${reason(e, 'the computer did not answer')}.`));
+    setStopping(true);
+    ask('desktop_stop')
+      .catch((e: unknown) => setError(`Could not stop: ${reason(e, 'the computer did not answer')}.`))
+      .finally(() => setStopping(false));
   };
   return (
-    <section className="desktop-strip" aria-label="Computer use">
-      <span className="desktop-strip-who" role="status">{status.agent ? agentName(status.agent) : 'An agent'} is using {status.app || 'an app'}</span>
-      {status.step && <span className="desktop-strip-step ellipsis" title={status.step}>{status.step}</span>}
-      {status.locked && <span role="status">Your mouse and keyboard are held back.</span>}
-      {error && <span className="error" role="alert">{error}</span>}
-      <button type="button" className="btn outline sm" onClick={stop}>Stop</button>
-    </section>
+    <>
+      <span className="sr-only" role="status">{said}</span>
+      {status?.active && (
+        <section className="desktop-strip" aria-label="Computer use">
+          <span className="desktop-strip-who">{using}</span>
+          {status.step && <span className="desktop-strip-step ellipsis" title={status.step}>{status.step}</span>}
+          {status.locked && <span>{source.kind === 'account' ? "The computer's mouse and keyboard are paused." : 'Your mouse and keyboard are paused. Press Esc to take over.'}</span>}
+          {error && <span className="error" role="alert">{error}</span>}
+          <button type="button" className="btn outline sm" disabled={stopping} onClick={stop}>{stopping ? 'Stopping...' : 'Stop'}</button>
+        </section>
+      )}
+    </>
   );
 }
