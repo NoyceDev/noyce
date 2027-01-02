@@ -4,8 +4,16 @@
 
 ### New
 
-- Computer use: an agent can use another app on this computer, such as a settings window, an installer or a desktop app it is building. Turn it on in Settings > Computer use; it is off until you do. The agent asks for each app (once, for 10 minutes or always) and again for every step that cannot be taken back. It can open an installed app after you say yes. It reads an app's controls as text and acts on them by name, which is faster and cheaper than pictures, and takes a picture only when it has to; in apps that draw their own interface it clicks, drags and scrolls with the mouse. Files are handled in the file manager as you would; deleting past the Recycle Bin asks first. While it works, the screen edges glow green, the window is outlined, a pointer shows where it acts and a bar at the top says what it does; your mouse and keyboard are held back for those seconds. Esc or Stop ends it at once. Password managers, banking apps and terminals can only be looked at, passwords are never read or typed, and Noyce itself and administrator windows are refused. Steps that worked can be saved as a routine and replayed. On Windows, macOS and Linux (X11); on Wayland it reads and acts by name only. The macOS part has not been run on a Mac yet.
+- Computer use: an agent can use another app on this computer, such as a settings window, an installer or a desktop app it is building. Turn it on in Settings > Computer use; it is off until you do. The agent asks for each app (once, for 10 minutes or always) and again for every step that cannot be taken back. It can open an installed app after you say yes. It reads an app's controls as text and acts on them by name, which is faster and cheaper than pictures, and takes a picture only when it has to; in apps that draw their own interface it clicks, drags and scrolls with the mouse. Files are handled in the file manager as you would; deleting past the Recycle Bin asks first. While it works, the screen edges glow green, the window is outlined, a pointer shows where it acts and a bar at the top says what it does; your mouse and keyboard are held back for those seconds. Esc or Stop ends it at once, and Ctrl+Alt+Esc (Control+Option+Esc on a Mac) from anywhere. The agent's question also shows on top of the screen, so you can answer without going back to Noyce. Settings has two switches to be asked less, both off: one for every app, and one, after a warning, for steps that cannot be undone. The agent graph shows each use of the computer. Password managers, banking apps and terminals can only be looked at, passwords are never read or typed, and Noyce itself and administrator windows are refused. Steps that worked can be saved as a routine and replayed. On Windows, macOS and Linux (X11); on Wayland it reads and acts by name only. The macOS part has not been run on a Mac yet.
 - `noyce evals desktop` measures how well agents do small tasks in desktop apps, by method (pictures only, one step per call, lists of steps, replay). Antigravity is started through its protocol there, so it uses the tools of the Noyce that runs the benchmark.
+
+### Improvements
+
+- Antigravity gets Noyce's tools from the Noyce that started it, with the launch, as Claude Code and Codex do. Nothing in Antigravity's own settings is changed. In a project you trust, it uses them without asking each time. Needs agy 1.6.7 or later.
+
+### Fixes
+
+- The desktop app no longer says "Noyce could not start" when Noyce was already running in the background.
 
 ## 2.7.1 - 2027-01-01
 
