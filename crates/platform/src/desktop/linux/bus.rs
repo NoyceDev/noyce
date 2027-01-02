@@ -70,6 +70,31 @@ fn failed(call: &'static str, error: &zbus::Error) -> Error {
     }
 }
 
+/// Whether the accessibility setting of the desktop is known to be off. Chromium, Electron and
+/// Qt apps describe their controls only with it on. A desktop that cannot be asked counts as on.
+pub(super) fn setting_off() -> bool {
+    let on = zbus::block_on(async {
+        let session = Builder::session()
+            .method_timeout(CALL_TIMEOUT)
+            .build()
+            .await
+            .ok()?;
+        let reply = session
+            .call_method(
+                Some("org.a11y.Bus"),
+                "/org/a11y/bus",
+                Some("org.freedesktop.DBus.Properties"),
+                "Get",
+                &("org.a11y.Status", "IsEnabled"),
+            )
+            .await
+            .ok()?;
+        let value = reply.body().deserialize::<OwnedVariant>().ok()?;
+        bool::try_from(value).ok()
+    });
+    on == Some(false)
+}
+
 /// A connection to the accessibility bus.
 pub(super) struct Bus {
     pub(super) conn: Connection,

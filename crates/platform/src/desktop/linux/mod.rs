@@ -31,6 +31,10 @@ use tree::{Element, Frame, Read};
 use x11::X;
 
 /// Whether this is a desktop a person can see, unlocked.
+pub(super) fn accessibility_setting_off() -> bool {
+    bus::setting_off()
+}
+
 pub(super) fn session() -> DesktopSession {
     session::session()
 }

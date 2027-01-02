@@ -1369,3 +1369,13 @@ async fn calls_are_recorded_for_the_agent_graph_without_what_was_typed() {
     assert_eq!(bench.call(snapshot_of("w7")).await["message"], OFF);
     assert_eq!(uses::load(&*bench.db.lock().await)[0].calls, 4);
 }
+
+#[test]
+fn a_window_without_controls_says_when_the_desktop_keeps_apps_silent() {
+    let plain = sparse_hint(false);
+    assert!(!plain.contains("gsettings"));
+    let told = sparse_hint(true);
+    assert!(told.starts_with(&plain));
+    assert!(told.contains("toolkit-accessibility true"));
+    assert!(told.contains("Noyce does not change it"));
+}

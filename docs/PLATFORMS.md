@@ -229,7 +229,7 @@ Noyce reads and uses the windows of other apps through the accessibility service
 | Hold your keys and clicks back while an agent works | Yes | No. Wayland lets no program do this, so Noyce only watches |
 | Esc stops the agent | Yes | No: use Stop in Noyce |
 
-- **Apps that say nothing:** Chromium, Electron and Qt apps may describe themselves only when the accessibility setting of the desktop is on (`gsettings set org.gnome.desktop.interface toolkit-accessibility true`, then start the app again). Noyce does not change that setting. Until then their windows are listed and, on X11, can be pictured, but have no controls, and Noyce does not type into them, because it cannot rule out a password field.
+- **Apps that say nothing:** Chromium, Electron and Qt apps may describe themselves only when the accessibility setting of the desktop is on (`gsettings set org.gnome.desktop.interface toolkit-accessibility true`, then start the app again). Noyce does not change that setting; it tells the agent when the setting is off, so that the agent can tell you. Until then their windows are listed and, on X11, can be pictured, but have no controls, and Noyce does not type into them, because it cannot rule out a password field.
 - **Password fields** are never read and never typed into.
 - **Apps of another user** (run with `sudo`, for example) are refused.
 - **The hold on X11** ends at once with Esc, by itself after ten seconds unless it is asked for again, and when Noyce ends for any reason. The pointer still moves and Stop can still be clicked. If a mouse or keyboard cannot be held, none is, and Noyce only watches.

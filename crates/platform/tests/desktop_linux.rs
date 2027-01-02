@@ -851,6 +851,39 @@ mod clicks {
     }
 }
 
+/// Turns the accessibility setting of the desktop on or off, as its settings app does.
+fn set_accessibility(on: bool) {
+    let done = std::process::Command::new("dbus-send")
+        .args([
+            "--session",
+            "--print-reply",
+            "--dest=org.a11y.Bus",
+            "/org/a11y/bus",
+            "org.freedesktop.DBus.Properties.Set",
+            "string:org.a11y.Status",
+            "string:IsEnabled",
+        ])
+        .arg(format!("variant:boolean:{on}"))
+        .stdout(std::process::Stdio::null())
+        .status()
+        .expect("dbus-send");
+    assert!(done.success());
+}
+
+#[test]
+fn the_accessibility_setting_of_the_desktop_is_read() {
+    let Some(_screen) = screen() else { return };
+    // Only on a bus of its own: the person's own setting is never changed by a test.
+    if std::env::var("NOYCE_DESKTOP_MUST_RUN").as_deref() != Ok("1") {
+        eprintln!("skipped: set NOYCE_DESKTOP_MUST_RUN=1 under dbus-run-session");
+        return;
+    }
+    set_accessibility(false);
+    assert!(noyce_platform::desktop::accessibility_setting_off());
+    set_accessibility(true);
+    assert!(!noyce_platform::desktop::accessibility_setting_off());
+}
+
 #[test]
 fn clicks_in_the_stop_area_pass_the_lock() {
     if !real_input() {

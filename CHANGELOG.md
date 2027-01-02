@@ -14,6 +14,9 @@
 ### Fixes
 
 - The desktop app no longer says "Noyce could not start" when Noyce was already running in the background.
+- Windows Settings no longer stops responding when an agent opens System > Advanced.
+- On a Linux desktop whose accessibility setting is off, an agent is told why a Chromium, Electron or Qt app shows no controls and how the person can turn the setting on. Noyce does not change it.
+- A Codex turn that could not run (a model the account may not use, for example) now says why in the chat.
 - In a diff pane of middling width, Close no longer drops to a second row of the header: the file name shortens instead. In the header of any pane whose buttons wrap, such as a file's in a narrow pane or on a phone, Close stays at the end of the first row.
 - In a narrow terminal or Workers pane, the buttons of the header no longer push its name away and then Close past the pane's edge: End shell, Pause all, Resume all and New plan wrap under the name, and Close stays at the end of the first row.
 

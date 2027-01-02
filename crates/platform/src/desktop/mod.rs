@@ -171,6 +171,21 @@ pub fn desktop_session() -> DesktopSession {
     }
 }
 
+/// Whether apps are known to be told not to describe their controls: on Linux, the accessibility
+/// setting of the desktop is off, and Chromium, Electron and Qt apps then show none. Asks the
+/// desktop, so not for an async thread. `false` on the other systems, whose apps always do.
+#[must_use]
+pub fn accessibility_setting_off() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        linux::accessibility_setting_off()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
 /// The backend of this system, started on first use.
 pub fn desktop_backend() -> Result<Arc<dyn DesktopBackend>, Error> {
     #[cfg(target_os = "windows")]

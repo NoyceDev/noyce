@@ -938,6 +938,20 @@ async fn open(
     Ok(reply)
 }
 
+/// What an agent is told with a window that shows next to no controls. `told_not_to`: the
+/// accessibility setting of a Linux desktop is off, which only the person can change.
+fn sparse_hint(told_not_to: bool) -> String {
+    let mut hint =
+        "This app shows few controls. Take a screenshot with ocr and use points {x, y} as targets."
+            .to_owned();
+    if told_not_to {
+        hint.push_str(
+            " The accessibility setting of this desktop is off, and Chromium, Electron and Qt apps describe their controls only with it on. Noyce does not change it. Tell the person they can turn it on with `gsettings set org.gnome.desktop.interface toolkit-accessibility true` and start the app again.",
+        );
+    }
+    hint
+}
+
 /// Reads the chat's window and answers with its controls, or with what changed.
 async fn snapshot(backend: &Backend, chat: &str, full: bool) -> Result<Value, String> {
     let (window, mut book) = {
@@ -954,11 +968,14 @@ async fn snapshot(backend: &Backend, chat: &str, full: bool) -> Result<Value, St
         let window = window.clone();
         tokio::task::spawn_blocking(move || {
             let tree = exec::read(&*backend, &window, &mut book);
-            (tree, book)
+            // An app that describes nothing at all: the desktop may have told it not to.
+            let told_not_to = tree.as_ref().is_ok_and(|t| t.root.children.is_empty())
+                && noyce_platform::desktop::accessibility_setting_off();
+            (tree, book, told_not_to)
         })
         .await
     };
-    let Ok((tree, book)) = read else {
+    let Ok((tree, book, told_not_to)) = read else {
         return Err("Computer use failed unexpectedly.".to_owned());
     };
     let mut desk = desk();
@@ -990,9 +1007,7 @@ async fn snapshot(backend: &Backend, chat: &str, full: bool) -> Result<Value, St
             json!("The window has more controls than fit; the first ones are shown.");
     }
     if sparse {
-        body["hint"] = json!(
-            "This app shows few controls. Take a screenshot with ocr and use points {x, y} as targets."
-        );
+        body["hint"] = json!(sparse_hint(told_not_to));
     }
     let mut reply = content(&tree.window, body);
     reply["type"] = json!("desktop_ack");
