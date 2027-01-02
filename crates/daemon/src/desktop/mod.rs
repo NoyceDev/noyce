@@ -1752,6 +1752,8 @@ pub(crate) async fn remote_command(
                     DesktopSession::Unavailable(why) => Some(why),
                     _ => None,
                 },
+                // When the keyboard and mouse are not held back here although an agent works.
+                "hold_limit": noyce_platform::desktop::input_hold_limit(),
             })
         }
         "desktop_grant_remove" => {

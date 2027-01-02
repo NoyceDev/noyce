@@ -17,6 +17,17 @@ pub(super) const ACCESSIBILITY: &str = "Noyce may not use other apps yet. Allow 
 /// As [`ACCESSIBILITY`], for pictures of windows.
 pub(super) const SCREEN_RECORDING: &str = "Noyce may not take pictures of windows yet. Allow Noyce (or the terminal you started it from) in System Settings > Privacy & Security > Screen Recording, then restart Noyce.";
 
+/// What the person is told about the hold on their keyboard and mouse.
+pub(super) const SECURE_ENTRY: &str = "While a password field has the keyboard, or Secure Keyboard Entry is on in Terminal, macOS shows key presses to no other app: the keyboard and mouse are then not held back, and Esc does not stop the agent. Click Stop.";
+
+/// Whether the person's keyboard and mouse can be held back now. Not while an app has secure
+/// keyboard entry on: macOS then shows key presses to no tap, so they would be neither held
+/// back nor noticed, and Esc would not stop the run. Nothing is held then, as on a system
+/// that cannot hold input back: the person's mouse pauses the run and Stop ends it.
+pub(super) fn lock_holds(tap_works: bool, secure_entry: bool) -> bool {
+    tap_works && !secure_entry
+}
+
 /// What `CGSessionCopyCurrentDictionary` and the Accessibility permission say together.
 /// `on_console` is none when there is no login session at all.
 pub(super) fn session_state(
@@ -580,6 +591,17 @@ mod tests {
         );
         assert!(ACCESSIBILITY.contains("Privacy & Security > Accessibility"));
         assert!(SCREEN_RECORDING.contains("Privacy & Security > Screen Recording"));
+    }
+
+    #[test]
+    fn nothing_is_held_while_keys_cannot_be_seen() {
+        assert!(lock_holds(true, false));
+        // A password field has the keyboard: Esc would not be seen, so nothing is held.
+        assert!(!lock_holds(true, true));
+        // The tap is off: the permission was taken away meanwhile.
+        assert!(!lock_holds(false, false));
+        assert!(!lock_holds(false, true));
+        assert!(SECURE_ENTRY.contains("Esc does not stop the agent. Click Stop."));
     }
 
     #[test]

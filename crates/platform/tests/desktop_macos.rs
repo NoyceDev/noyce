@@ -524,6 +524,61 @@ fn the_lock_holds_the_person_back_until_esc() {
 }
 
 #[test]
+fn a_password_field_with_the_keyboard_ends_the_hold() {
+    let Some(fx) = open_for_input() else { return };
+    let b = &fx.backend;
+    let root = fx.now();
+    let check = find(&root, Role::CheckBox, "Use a proxy server")
+        .bounds
+        .expect("bounds");
+    let on_box = (check.x + 10, check.y + check.h / 2);
+    let lock = InputWatch::Lock { stop_area: None };
+    // Asks for the hold until the answer is as wanted, for three seconds: macOS turns secure
+    // keyboard entry on and off a moment after the keyboard moves.
+    let held = |wanted: bool| {
+        let until = Instant::now() + Duration::from_secs(3);
+        loop {
+            let held = b.watch_input(lock).expect("lock");
+            if held == wanted || Instant::now() > until {
+                return held;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let focus = |name: &str| {
+        let root = fx.now();
+        fx.act(find(&root, Role::Edit, name), &Action::Focus)
+            .expect("focus");
+    };
+    b.bring_to_front(fx.window).expect("front");
+    fx.focus_proxy();
+    assert!(held(true), "not held: {}", macos_diagnostics());
+
+    // The keyboard goes to the password field while the hold is on. Within the second after
+    // which the watch looks, nothing is held any more: a person's click goes through.
+    focus("Password");
+    std::thread::sleep(Duration::from_millis(2_500));
+    person::clicks(on_box);
+    let root = fx.read(|r| ticked(r) == Some(true));
+    assert_eq!(
+        ticked(&root),
+        Some(true),
+        "the mouse is still held while a password field has the keyboard: {}",
+        macos_diagnostics()
+    );
+    // Asking again says so: Esc would not be seen now.
+    assert!(
+        !held(false),
+        "said to be held while a password field has the keyboard: {}",
+        macos_diagnostics()
+    );
+
+    // Back in an ordinary field, the hold can be had again.
+    focus("Proxy address");
+    assert!(held(true), "not held again: {}", macos_diagnostics());
+}
+
+#[test]
 fn watch_toggles_cleanly() {
     let Some(b) = backend() else { return };
     let _screen = SCREEN.lock().unwrap_or_else(PoisonError::into_inner);
@@ -538,8 +593,9 @@ fn watch_toggles_cleanly() {
     }
     // Locked for a moment only: nothing is typed or clicked here, and it is lifted at once.
     let lock = InputWatch::Lock { stop_area: None };
-    assert!(b.watch_input(lock).expect("lock"));
+    let held = b.watch_input(lock).expect("lock");
     assert!(!b.watch_input(InputWatch::Off).expect("unlock"));
+    assert!(held, "not held: {}", macos_diagnostics());
 }
 
 #[test]

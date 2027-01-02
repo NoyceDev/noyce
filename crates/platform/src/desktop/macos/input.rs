@@ -46,6 +46,29 @@ static WORKS: AtomicBool = AtomicBool::new(false);
 static QUIT: AtomicBool = AtomicBool::new(false);
 static WATCHER: Mutex<Option<(Loop, JoinHandle<()>)>> = Mutex::new(None);
 
+// `CarbonEventsCore.h` of HIToolbox, which no binding in use here has.
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    fn IsSecureEventInputEnabled() -> u8;
+}
+
+/// Whether an app has secure keyboard entry on: a password field has the keyboard, or
+/// Terminal's option is set. Key presses then reach no tap.
+fn secure_entry() -> bool {
+    // SAFETY: takes nothing and only reads a setting of the login session.
+    unsafe { IsSecureEventInputEnabled() != 0 }
+}
+
+/// Ends a hold that cannot be kept any more, so that nothing is held when it was last said
+/// that it is: with secure keyboard entry on, the mouse would be held while the keys, Esc
+/// among them, go by unseen. Whoever asks for the hold again is told.
+fn let_go() {
+    let holds = rules::lock_holds(WORKS.load(Ordering::Relaxed), secure_entry());
+    if !holds {
+        let _ = MODE.compare_exchange(LOCK, WATCH, Ordering::Relaxed, Ordering::Relaxed);
+    }
+}
+
 /// The watcher's run loop, to stop it from another thread.
 struct Loop(CFRetained<CFRunLoop>);
 // SAFETY: only `stop` is called on it, which Apple documents as safe from any thread, and
@@ -169,6 +192,9 @@ fn run(ready: &mpsc::Sender<Option<Loop>>) {
     while !QUIT.load(Ordering::Relaxed) {
         CFRunLoop::run_in_mode(mode, CHECK_SECS, false);
         keep_on();
+        if MODE.load(Ordering::Relaxed) == LOCK {
+            let_go();
+        }
     }
     WORKS.store(false, Ordering::Relaxed);
     TAP.store(std::ptr::null_mut(), Ordering::Relaxed);
@@ -179,7 +205,8 @@ fn run(ready: &mpsc::Sender<Option<Loop>>) {
 
 /// Starts, changes or stops the watch, and says whether input is now held back. Asking for
 /// the same thing again is fine, and asking for the lock again keeps it for another
-/// [`INPUT_LOCK_SECS`].
+/// [`INPUT_LOCK_SECS`]. While an app has secure keyboard entry on, nothing is held and the
+/// answer is no ([`rules::lock_holds`]).
 pub(super) fn watch(mode: InputWatch) -> Result<bool, Error> {
     let mut watcher = WATCHER.lock().unwrap_or_else(PoisonError::into_inner);
     if mode == InputWatch::Off {
@@ -216,8 +243,9 @@ pub(super) fn watch(mode: InputWatch) -> Result<bool, Error> {
         slot.store(value, Ordering::Relaxed);
     }
     LOCK_UNTIL.store(now_ms() + INPUT_LOCK_SECS * 1_000, Ordering::Relaxed);
-    MODE.store(LOCK, Ordering::Relaxed);
-    Ok(WORKS.load(Ordering::Relaxed))
+    let holds = rules::lock_holds(WORKS.load(Ordering::Relaxed), secure_entry());
+    MODE.store(if holds { LOCK } else { WATCH }, Ordering::Relaxed);
+    Ok(holds)
 }
 
 /// The watch as it is now, in one line: for a failing test or a report of a problem. Counts
@@ -232,9 +260,10 @@ pub(super) fn report() -> String {
     // The keys the system takes to be held down, as a click made now would carry them.
     let held = CGEventSource::flags_state(CGEventSourceStateID::CombinedSessionState).0;
     format!(
-        "input watch {mode}, holding {}, {left} ms of the lock left, tap works {}, stop area {:?}, {:?}, modifier flags {held:#x}",
+        "input watch {mode}, holding {}, {left} ms of the lock left, tap works {}, secure keyboard entry {}, stop area {:?}, {:?}, modifier flags {held:#x}",
         locked(),
         WORKS.load(Ordering::Relaxed),
+        secure_entry(),
         stop_area(),
         seq(),
     )

@@ -23,6 +23,8 @@ export type DesktopAccess = {
   available: boolean;
   /** Why it has none, when the computer says. */
   unavailable_reason?: string | null;
+  /** When the keyboard and mouse are not held back on that computer although an agent works, in its own words. */
+  hold_limit?: string | null;
 };
 
 export type DesktopStatus = { active: boolean; locked: boolean; chat: string; agent: string; app: string; step: string };

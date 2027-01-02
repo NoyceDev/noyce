@@ -70,3 +70,8 @@ test('asking less is turned on through the warning only, and off at once',()=>{
   assert.match(page,/access\.allow_all && <p className="set-card-note desktop-all-note" role="note">/);
   assert.match(page,/While the agent is thinking between steps, press Ctrl\+Alt\+Esc \(Control\+Option\+Esc on a Mac\) or Stop\./);
 });
+
+test('what the computer says about its own limits is shown in its words',()=>{
+  // When the keyboard and mouse are not held back there (a Mac with a password field in use).
+  assert.match(page,/\$\{access\.hold_limit \? ` \$\{access\.hold_limit\}` : ''\}/);
+});

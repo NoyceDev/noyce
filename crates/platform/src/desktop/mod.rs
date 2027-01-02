@@ -69,7 +69,8 @@ pub enum InputWatch {
     /// Hold back key presses, clicks and the wheel for [`INPUT_LOCK_SECS`]; ask again to
     /// keep it. The pointer still moves, a click inside `stop_area` (screen pixels; the Stop
     /// bar) goes through and, like Esc, ends the lock at once and counts as stop. Where the
-    /// system cannot hold input back, this behaves as [`InputWatch::Watch`].
+    /// system cannot hold input back, or cannot now ([`input_hold_limit`]), this behaves as
+    /// [`InputWatch::Watch`].
     Lock {
         /// Where a click goes through and stops the run.
         stop_area: Option<Rect>,
@@ -188,6 +189,21 @@ pub fn accessibility_setting_off() -> bool {
     #[cfg(not(target_os = "linux"))]
     {
         false
+    }
+}
+
+/// When the person's keyboard and mouse are not held back on this system although an agent
+/// has the screen, in words for the person. None where there is nothing of the kind to tell:
+/// a system that can never hold them says so with every [`DesktopBackend::watch_input`].
+#[must_use]
+pub fn input_hold_limit() -> Option<&'static str> {
+    #[cfg(target_os = "macos")]
+    {
+        Some(macos_rules::SECURE_ENTRY)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
     }
 }
 
